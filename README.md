@@ -4,4 +4,4 @@ SudaGureum is an IRC client and web server designed to stay connected to IRC on 
 
 ## Plans
 
-See the [0.1 product plan](Docs/product-plan-0.1.md).
+See the [0.1 product plan](Docs/product-plan-0.1.md) and [implementation plan](Docs/implementation-plan-0.1.md).
