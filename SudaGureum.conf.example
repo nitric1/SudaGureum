@@ -1,6 +1,18 @@
-# SSL Certificates
+# One user, one IRC server, and one channel (UTF-8).
+# Keep user_id and irc_server_name unchanged across restarts: they identify
+# archived history independently of the host and nickname.
+user_id=owner
+irc_server_name=local
+irc_host=127.0.0.1
+irc_port=6667
+irc_tls=false
+irc_nickname=SudaGureum
+irc_channel=#sudagureum
+
+# HTTPS certificates for the web server on port 44444.
+# Paths are relative to the process working directory, or absolute.
 # ssl_certificate_chain_file=
-ssl_certificate_file=
-ssl_private_key_file=
-data_path=
-log_path=
+ssl_certificate_file=./cert.pem
+ssl_private_key_file=./key.pem
+data_path=./Data
+log_path=./Data/Log

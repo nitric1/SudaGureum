@@ -116,7 +116,7 @@ namespace SudaGureum
         ~Users() {}
 
     public:
-        void load(IrcClientPool &ircClientPool);
+        void load(IrcClientPool &ircClientPool, const UserEntry &entry);
         std::shared_ptr<User> user(const std::string &userId) const;
         bool checkPassword(const std::string &userId, const std::string &password) const;
 

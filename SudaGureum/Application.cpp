@@ -21,6 +21,56 @@ namespace SudaGureum
 
     namespace
     {
+        UserEntry configuredUserEntry(const Configure &configure)
+        {
+            auto required = [&configure](const std::string &name)
+            {
+                auto value = configure.get(name);
+                if(!value || value->empty())
+                    throw std::runtime_error(std::format("Missing required configuration value: {}", name));
+                return *value;
+            };
+            auto token = [&required](const std::string &name)
+            {
+                auto value = required(name);
+                if(std::ranges::any_of(value, [](unsigned char c) { return c <= ' ' || c == 127; }))
+                    throw std::runtime_error(std::format("Invalid configuration value: {} must be a single token", name));
+                return value;
+            };
+
+            UserEntry entry;
+            entry.userId_ = required("user_id");
+            UserServerInfo info;
+            info.name_ = required("irc_server_name");
+            info.host_ = token("irc_host");
+
+            auto portText = required("irc_port");
+            unsigned int port = 0;
+            auto result = std::from_chars(portText.data(), portText.data() + portText.size(), port);
+            if(result.ec != std::errc() || result.ptr != portText.data() + portText.size() || port == 0 || port > 65535)
+                throw std::runtime_error("Invalid irc_port: expected an integer from 1 to 65535");
+            info.port_ = static_cast<uint16_t>(port);
+
+            auto tls = required("irc_tls");
+            if(tls != "true" && tls != "false")
+                throw std::runtime_error("Invalid irc_tls: expected true or false");
+            info.ssl_ = (tls == "true");
+            info.encoding_ = "UTF-8";
+
+            auto nickname = token("irc_nickname");
+            if(nickname.find_first_of(",:") != std::string::npos)
+                throw std::runtime_error("Invalid irc_nickname: expected one IRC nickname");
+            info.nicknames_ = {std::move(nickname)};
+
+            auto channel = token("irc_channel");
+            if(channel.size() < 2 || std::string_view("#&+!").find(channel.front()) == std::string_view::npos ||
+                channel.find_first_of(",:") != std::string::npos)
+                throw std::runtime_error("Invalid irc_channel: expected one IRC channel, such as #sudagureum");
+            info.channels_ = {std::move(channel)};
+            entry.servers_.insert(std::move(info));
+            return entry;
+        }
+
         void setupLogger()
         {
             Log::instance();
@@ -55,6 +105,7 @@ namespace SudaGureum
 
     int Application::run(int argc, native_char_t **argv)
     {
+        UserEntry userEntry;
         try // before logger setup
         {
             namespace boostpo = boost::program_options;
@@ -92,13 +143,21 @@ namespace SudaGureum
                 return EXIT_SUCCESS;
             }
 
-            if(vm.find("config") != vm.end())
+            if(vm.find("config") == vm.end())
+            {
+                std::cerr << "A configuration file is required; use --config <file>." << std::endl;
+                return EXIT_FAILURE;
+            }
+            else
             {
                 if(!Configure::instance().load(std::filesystem::path(vm["config"].as<std::wstring>())))
                 {
-                    std::cerr << "Failed to load the configure file; ignore." << std::endl;
+                    std::cerr << "Failed to load the configuration file." << std::endl;
+                    return EXIT_FAILURE;
                 }
             }
+
+            userEntry = configuredUserEntry(Configure::instance());
 
             daemonized_ = (vm.find("daemon") != vm.end());
 
@@ -116,17 +175,16 @@ namespace SudaGureum
             HttpServer server(44444, true);
             registerHttpResourceProcessors(server);
 
-            // auto client1 = pool.connect("altirc.ozinger.org", 80, "UTF-8", {"SudaGureum1", "SudaGureum2"});
-            Users::instance().load(pool);
+            Users::instance().load(pool, userEntry);
 
             pool.run(4);
             server.run(4);
 
             // Sleep(100);
 
-            auto user = Users::instance().user("SudaGureum");
-            auto servers = user->servers();
-            auto client1 = servers.find("Ozinger")->ircClient_;
+            auto user = Users::instance().user(userEntry.userId_);
+            const auto &serverInfo = *user->servers().begin();
+            auto client1 = serverInfo.ircClient_;
 
             while(std::cin)
             {
@@ -147,9 +205,11 @@ namespace SudaGureum
                 MultiByteToWideChar(CP_ACP, 0,
                     line.c_str(), static_cast<int>(line.size() + 1), wbuf.data(), static_cast<int>(wlen));
 
-                client1.lock()->privmsg("#HNO3", encodeUtf8(wbuf.data()));
+                if(auto client = client1.lock())
+                    client->privmsg(serverInfo.channels_.front(), encodeUtf8(wbuf.data()));
 #else
-                client1.lock()->privmsg("#HNO3", boost::locale::conv::to_utf<char>(line, std::locale()));
+                if(auto client = client1.lock())
+                    client->privmsg(serverInfo.channels_.front(), boost::locale::conv::to_utf<char>(line, std::locale()));
 #endif
             }
 

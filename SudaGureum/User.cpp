@@ -187,18 +187,11 @@ namespace SudaGureum
         return sessionKey_;
     }
 
-    void Users::load(IrcClientPool &ircClientPool)
+    void Users::load(IrcClientPool &ircClientPool, const UserEntry &entry)
     {
-        // TODO: temporary; load from db
-
-        UserServerInfo info = {"Ozinger", "irc.ozinger.org", 16666, "UTF-8", {"SudaGureum1", "SudaGureum2"}, true, {"#HNO3"}};
-        std::shared_ptr<User> user(new User(
-            "SudaGureum",
-            ircClientPool,
-            {info}));
+        auto user = std::make_shared<User>(entry, ircClientPool);
         user->connectToServers();
-
-        userMap_.emplace("SudaGureum", std::move(user));
+        userMap_.emplace(entry.userId_, std::move(user));
     }
 
     std::shared_ptr<User> Users::user(const std::string &userId) const
