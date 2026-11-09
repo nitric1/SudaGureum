@@ -114,6 +114,34 @@ namespace SudaGureum
         return connectionId_;
     }
 
+    bool IrcClient::sameChannel(std::string_view lhs, std::string_view rhs) const
+    {
+        auto option = serverOptions_.find("CASEMAPPING");
+        std::string_view mapping = option == serverOptions_.end() ? std::string_view("rfc1459") : option->second;
+        if(mapping != "ascii" && mapping != "rfc1459" &&
+            mapping != "rfc1459-strict" && mapping != "strict-rfc1459")
+        {
+            return lhs == rhs;
+        }
+        auto fold = [mapping](unsigned char c)
+        {
+            if(c >= 'A' && c <= 'Z')
+                return static_cast<unsigned char>(c + ('a' - 'A'));
+            if(mapping != "ascii")
+            {
+                if(c == '[' || c == ']' || c == '\\')
+                    return static_cast<unsigned char>(c + ('{' - '['));
+                if(mapping == "rfc1459" && c == '^')
+                    return static_cast<unsigned char>('~');
+            }
+            return c;
+        };
+        return std::ranges::equal(lhs, rhs, [&fold](unsigned char a, unsigned char b)
+        {
+            return fold(a) == fold(b);
+        });
+    }
+
     // self
     void IrcClient::nickname(const std::string &nickname)
     {
@@ -572,17 +600,21 @@ namespace SudaGureum
             for(auto it = ++ message.params_.begin(), end = -- message.params_.end(); it != end; ++ it)
             {
                 size_t equalPos = it->find("=");
+                name = it->substr(0, equalPos);
+                if(name.starts_with('-'))
+                {
+                    serverOptions_.erase(name.substr(1));
+                    continue;
+                }
                 if(equalPos != std::string::npos)
                 {
-                    name = it->substr(0, equalPos);
                     value = it->substr(equalPos + 1);
-                    serverOptions_.emplace(name, value);
                 }
                 else
                 {
                     value.clear();
-                    serverOptions_.emplace(name, value);
                 }
+                serverOptions_.insert_or_assign(name, value);
 
                 if(name == "CHANTYPES")
                 {

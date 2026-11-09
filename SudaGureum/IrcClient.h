@@ -142,6 +142,7 @@ namespace SudaGureum
 
     public:
         size_t connectionId() const;
+        bool sameChannel(std::string_view lhs, std::string_view rhs) const;
 
         // self
         void nickname(const std::string &nickname);

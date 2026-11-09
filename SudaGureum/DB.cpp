@@ -26,7 +26,7 @@ namespace SudaGureum
 
     namespace
     {
-        std::string databaseFile(const std::string &dbName)
+        std::filesystem::path databaseFile(const std::string &dbName)
         {
             std::filesystem::path dataPath = decodeUtf8(Configure::instance().get("data_path").value_or("./Data"));
             std::error_code ec;
@@ -36,14 +36,14 @@ namespace SudaGureum
                 return {};
             }
 
-            return (dataPath / (dbName + ".db")).string();
+            return dataPath / (dbName + ".db");
         }
     }
 
     const std::string ArchiveDB::DBName = "Archive";
 
     ArchiveDB::ArchiveDB()
-        : db_(databaseFile(DBName).c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)
+        : db_(databaseFile(DBName), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)
     {
         SQLite::Transaction tran(db_);
 
@@ -163,7 +163,7 @@ namespace SudaGureum
     const std::string UserDB::DBName = "User";
 
     UserDB::UserDB()
-        : db_(databaseFile(DBName).c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)
+        : db_(databaseFile(DBName), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)
     {
         SQLite::Transaction tran(db_);
 

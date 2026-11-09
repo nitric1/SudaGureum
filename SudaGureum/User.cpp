@@ -4,6 +4,7 @@
 
 #include "DB.h"
 #include "IrcClient.h"
+#include "Log.h"
 #include "SCrypt.h"
 #include "Session.h"
 
@@ -132,6 +133,48 @@ namespace SudaGureum
 
     void User::onIrcClientChannelMessage(const IrcClient::ChannelMessageArgs &args)
     {
+        auto ircClient = args.ircClient_.lock();
+        if(!ircClient)
+        {
+            return;
+        }
+
+        auto info = serverInfo(ircClient.get());
+        if(info == nullptr)
+        {
+            return;
+        }
+
+        auto channel = std::ranges::find_if(info->channels_, [&args, &ircClient](const auto &configured)
+        {
+            return ircClient->sameChannel(configured, args.channel_);
+        });
+        if(channel == info->channels_.end())
+        {
+            return;
+        }
+
+        LogLine logLine =
+        {
+            std::chrono::system_clock::now(),
+            args.nickname_,
+            LogLine::PRIVMSG,
+            args.message_,
+        };
+
+        try
+        {
+            if(!archive_.insert(info->name_, *channel, logLine))
+            {
+                Log::instance().error("Archive write failed for user '{}' server '{}' channel '{}': no row inserted",
+                    userId_, info->name_, *channel);
+            }
+        }
+        catch(const std::exception &e)
+        {
+            Log::instance().error("Archive write failed for user '{}' server '{}' channel '{}': {}",
+                userId_, info->name_, *channel, e.what());
+        }
     }
 
     void User::onIrcClientChannelNotice(const IrcClient::ChannelMessageArgs &args)
