@@ -42,8 +42,11 @@ namespace SudaGureum
     public:
         std::vector<UserEntry> fetchUserEntries();
         std::string fetchPasswordHash(const std::string &userId);
+        bool hasAccount();
+        bool initializeAccount(const std::string &userId, const std::string &passwordHash);
 
     private:
+        std::mutex lock_;
         SQLite::Database db_;
 
         friend class Singleton<UserDB>;

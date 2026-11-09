@@ -5,6 +5,7 @@
 #include "Archive.h"
 #include "Configure.h"
 #include "Default.h"
+#include "DB.h"
 #include "IrcClient.h"
 #include "Log.h"
 #include "SCrypt.h"
@@ -21,6 +22,73 @@ namespace SudaGureum
 
     namespace
     {
+        std::string readPassword(const char *prompt)
+        {
+            std::cout << prompt << std::flush;
+#ifdef _WIN32
+            HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+            DWORD mode;
+            if(GetConsoleMode(input, &mode))
+            {
+                if(!SetConsoleMode(input, mode & ~ENABLE_ECHO_INPUT))
+                    throw std::runtime_error("Cannot disable password echo");
+                Finally restore([input, mode]() { SetConsoleMode(input, mode); std::cout << '\n'; });
+                std::wstring password;
+                wchar_t character;
+                DWORD read;
+                while(ReadConsoleW(input, &character, 1, &read, nullptr) && read == 1)
+                {
+                    if(character == L'\n')
+                    {
+                        if(!password.empty() && password.back() == L'\r') password.pop_back();
+                        return encodeUtf8(password);
+                    }
+                    password += character;
+                    if(password.size() > 4096) break;
+                }
+                throw std::runtime_error("Password input was interrupted or too long");
+            }
+#else
+            termios mode{};
+            bool terminal = isatty(STDIN_FILENO);
+            if(terminal && (tcgetattr(STDIN_FILENO, &mode) != 0))
+                throw std::runtime_error("Cannot read terminal settings");
+            auto hidden = mode;
+            hidden.c_lflag &= ~ECHO;
+            if(terminal && tcsetattr(STDIN_FILENO, TCSAFLUSH, &hidden) != 0)
+                throw std::runtime_error("Cannot disable password echo");
+            Finally restore([terminal, mode]() { if(terminal) { tcsetattr(STDIN_FILENO, TCSAFLUSH, &mode); std::cout << '\n'; } });
+#endif
+            // Redirected standard input is supported for local automation; never use arguments.
+            std::string password;
+            if(!std::getline(std::cin, password) || password.size() > 4096)
+                throw std::runtime_error("Password input was interrupted or too long");
+            if(!password.empty() && password.back() == '\r') password.pop_back();
+            return password;
+        }
+
+        int setupAccount(const std::string &userId)
+        {
+            auto &db = UserDB::instance();
+            if(db.hasAccount())
+            {
+                std::cout << "An account already exists; it was left unchanged.\n";
+                return EXIT_SUCCESS;
+            }
+            auto password = readPassword("Password: ");
+            auto confirm = readPassword("Confirm password: ");
+            if(password.empty() || password != confirm)
+                throw std::runtime_error("Passwords must be nonempty and match; no account was created");
+            auto hash = Scrypt::crypt(password);
+            if(hash.empty())
+                throw std::runtime_error("Password hashing failed; no account was created");
+            if(db.initializeAccount(userId, hash))
+                std::cout << "Account created. Start the server without --setup-account to sign in.\n";
+            else
+                std::cout << "An account already exists; it was left unchanged.\n";
+            return EXIT_SUCCESS;
+        }
+
         UserEntry configuredUserEntry(const Configure &configure)
         {
             auto required = [&configure](const std::string &name)
@@ -120,6 +188,7 @@ namespace SudaGureum
                 ("help,h", "show help message")
                 ("version,V", "show version info")
                 ("config,c", boostpo::wvalue<std::wstring>(), "specify configure file")
+                ("setup-account", "initialize the configured user's local web account and exit")
 #ifndef _WIN32
                 ("daemon,d", "run as daemonized mode")
 #endif
@@ -158,6 +227,9 @@ namespace SudaGureum
             }
 
             userEntry = configuredUserEntry(Configure::instance());
+
+            if(vm.find("setup-account") != vm.end())
+                return setupAccount(userEntry.userId_);
 
             daemonized_ = (vm.find("daemon") != vm.end());
 

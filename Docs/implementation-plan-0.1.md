@@ -50,6 +50,8 @@ Expose the stage 2 archive through the web interface. Use the authenticated acco
 
 Item 3.1 is complete. The test-only [password checks](../Test/password_check.cpp) verify generated s1 hashes, the existing s0 format, the older s1 padding, wrong and empty passwords, malformed encodings, invalid lengths, and bounded scrypt parameters. Build [PasswordCheck.vcxproj](../Test/PasswordCheck.vcxproj) with the same dependency settings as the application, then run `x64/PasswordCheck/Debug/PasswordCheck.exe` (or its Release counterpart).
 
+Item 3.2 is complete. Run `python Test/stage3_setup.py <executable>` to check the real `--setup-account` command in temporary directories. It checks empty, mismatched and interrupted input, retry, a password containing spaces, plus and Unicode, hash verification from a new process, repeated setup, a changed user identifier, and simultaneous setup processes. Existing accounts are preserved atomically.
+
 ## Stage 4. Read earlier history without losing messages at page boundaries
 
 Extend the authenticated view from stage 3. Stored receipt times have one-second resolution. Use `Log.idx` as the page boundary so messages received in the same second can be distinguished.

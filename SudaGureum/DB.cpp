@@ -165,6 +165,7 @@ namespace SudaGureum
     UserDB::UserDB()
         : db_(databaseFile(DBName), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)
     {
+        db_.setBusyTimeout(5000);
         SQLite::Transaction tran(db_);
 
         db_.exec(
@@ -205,6 +206,7 @@ namespace SudaGureum
 
     std::string UserDB::fetchPasswordHash(const std::string &userId)
     {
+        std::lock_guard<std::mutex> lock(lock_);
         SQLite::Statement query(db_,
             "SELECT userId, passwordHash FROM User"
             " WHERE userId = @userId"
@@ -217,6 +219,28 @@ namespace SudaGureum
             return {};
         }
 
-        return query.getColumn("passwordHash");
+        std::string hash = query.getColumn("passwordHash");
+        // An ambiguous preexisting account must never authenticate arbitrarily.
+        return query.executeStep() ? std::string() : hash;
+    }
+
+    bool UserDB::hasAccount()
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        SQLite::Statement query(db_, "SELECT 1 FROM User LIMIT 1");
+        return query.executeStep();
+    }
+
+    bool UserDB::initializeAccount(const std::string &userId, const std::string &passwordHash)
+    {
+        if(userId.empty() || passwordHash.empty())
+            throw std::invalid_argument("Account identifier and password hash are required");
+        std::lock_guard<std::mutex> lock(lock_);
+        // One write statement serializes setup processes and preserves any existing account.
+        SQLite::Statement query(db_, "INSERT INTO User (userId, passwordHash)"
+            " SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM User)");
+        query.bind(1, userId);
+        query.bind(2, passwordHash);
+        return query.exec() == 1;
     }
 }

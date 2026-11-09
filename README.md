@@ -6,17 +6,20 @@ SudaGureum is an IRC client and web server designed to stay connected to IRC on 
 
 Copy [SudaGureum.conf.example](SudaGureum.conf.example) to a local configuration file. Configure the IRC server, TLS, nickname and channel, the local `user_id`, HTTPS certificate and private key, and writable data and log directories. Relative paths are resolved from the process working directory.
 
-Start the server:
+Initialize the web account, then start the server:
 
 ```text
+SudaGureum --config <file> --setup-account
 SudaGureum --config <file>
 ```
+
+Account setup prompts for a password; do not put it in command arguments or configuration. Use the same `user_id` when running the server.
 
 Open `https://localhost:44444/`, or use your server's hostname remotely. Use a certificate trusted by the browser. Stop with Ctrl+C, Ctrl+Break on Windows, or SIGTERM on systems that support it.
 
 ## Data
 
-The configured `data_path` contains `Archive.db` for messages. Keep `user_id`, `irc_server_name`, and the spelling of `irc_channel` stable: together they identify the stored history. IRC text uses UTF-8.
+The configured `data_path` contains `User.db` for the account and `Archive.db` for messages. Keep `user_id`, `irc_server_name`, and the spelling of `irc_channel` stable: together they identify the stored history. IRC text uses UTF-8.
 
 ## Testing
 
@@ -24,6 +27,7 @@ Integration tests require Python 3, OpenSSL on PATH, and an unused HTTPS port 44
 
 ```text
 python Test/stage1_integration.py <executable>
+python Test/stage3_setup.py <executable>
 ```
 
 Archive tests also require the test reader. Build it in a Visual Studio developer shell using the application's dependency settings:
