@@ -46,8 +46,10 @@ namespace SudaGureum
     {
         for(auto &thread: threads_)
         {
-            thread->join();
+            if(thread->joinable())
+                thread->join();
         }
+        threads_.clear();
     }
 
     void MtIoService::stop()

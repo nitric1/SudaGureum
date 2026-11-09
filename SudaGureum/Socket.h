@@ -17,6 +17,7 @@ namespace SudaGureum
         virtual void asyncConnect(asio::ip::tcp::resolver::results_type endpoints,
             std::function<void (const std::error_code &, asio::ip::tcp::endpoint)> handler) = 0;
         virtual std::error_code close() = 0;
+        virtual std::error_code abort() { return close(); }
     };
 
     class TcpSocket : public SocketBase
@@ -60,6 +61,7 @@ namespace SudaGureum
         virtual void asyncConnect(asio::ip::tcp::resolver::results_type endpoints,
             std::function<void (const std::error_code &, asio::ip::tcp::endpoint)> handler);
         virtual std::error_code close();
+        virtual std::error_code abort();
 
     public:
         asio::ssl::stream<asio::ip::tcp::socket>::lowest_layer_type &socket();
@@ -117,6 +119,10 @@ namespace SudaGureum
         virtual std::error_code close()
         {
             return socket_.close();
+        }
+        virtual std::error_code abort()
+        {
+            return socket_.abort();
         }
 
         virtual void asyncWrite(std::vector<uint8_t> data,

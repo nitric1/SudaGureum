@@ -12,14 +12,14 @@ Start the server:
 SudaGureum --config <file>
 ```
 
-Open `https://localhost:44444/`, or use your server's hostname remotely. Use a certificate trusted by the browser.
+Open `https://localhost:44444/`, or use your server's hostname remotely. Use a certificate trusted by the browser. Stop with Ctrl+C, Ctrl+Break on Windows, or SIGTERM on systems that support it.
 
 ## Testing
 
 Integration tests require Python 3, OpenSSL on PATH, and an unused HTTPS port 44444. They use temporary data directories and local IRC fixtures. Run them sequentially:
 
 ```text
-python Test/stage1_integration.py <executable> --console
+python Test/stage1_integration.py <executable>
 ```
 
 ## Plans

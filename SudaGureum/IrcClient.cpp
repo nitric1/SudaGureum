@@ -104,8 +104,8 @@ namespace SudaGureum
         , connectBeginning_(false)
         , currentNicknameIndex_(0)
         , quitReady_(false)
+        , connected_(false)
         , closeTimer_(ioc_)
-        , clearMe_(false)
     {
     }
 
@@ -173,19 +173,22 @@ namespace SudaGureum
         else
             socket_ = std::make_shared<TcpSocket>(ioc_);
         socket_->asyncConnect(endpoints,
-            [&](const std::error_code &ec, asio::ip::tcp::endpoint endpoint)
+            [self = shared_from_this()](const std::error_code &ec, asio::ip::tcp::endpoint endpoint)
             {
+                if(self->quitReady_)
+                    return;
                 if(ec)
                 {
-                    Log::instance().warn("IrcClient[{}]: connect failed: {}", static_cast<void *>(this), ec.message());
+                    Log::instance().warn("IrcClient[{}]: connect failed: {}", static_cast<void *>(self.get()), ec.message());
                     // TODO: retry
                 }
                 else
                 {
-                    connectBeginning_ = true;
-                    sendMessage(IrcMessage("USER", {nicknameCandidates_[0], "0", "*", nicknameCandidates_[0]}));
-                    nickname(nicknameCandidates_[0]);
-                    read();
+                    self->connected_ = true;
+                    self->connectBeginning_ = true;
+                    self->sendMessage(IrcMessage("USER", {self->nicknameCandidates_[0], "0", "*", self->nicknameCandidates_[0]}));
+                    self->nickname(self->nicknameCandidates_[0]);
+                    self->read();
                 }
             });
     }
@@ -269,10 +272,16 @@ namespace SudaGureum
         }
     }
 
-    void IrcClient::close(bool clearMe)
+    void IrcClient::close()
     {
+        if(quitReady_)
+            return;
         quitReady_ = true;
-        clearMe_ = clearMe;
+        if(!connected_)
+        {
+            forceClose();
+            return;
+        }
         sendMessage(IrcMessage("QUIT", {"Bye!"}));
         closeTimer_.expires_after(std::chrono::seconds(
             Configure::instance().getAs("irc_client_close_timeout_sec", DefaultConfigureValue::IrcClientCloseTimeoutSec)
@@ -286,7 +295,10 @@ namespace SudaGureum
 
     void IrcClient::forceClose()
     {
-        socket_->close();
+        quitReady_ = true;
+        connected_ = false;
+        closeTimer_.cancel();
+        socket_->abort();
         pool_.closed(shared_from_this());
     }
 
@@ -330,8 +342,8 @@ namespace SudaGureum
             if(!quitReady_)
             {
                 Log::instance().warn("IrcClient[{}]: read failed: {}", static_cast<void *>(this), ec.message());
-                forceClose();
             }
+            forceClose();
             return;
         }
 
@@ -343,7 +355,7 @@ namespace SudaGureum
             return;
         }
 
-        // if(!quitReady_)
+        if(connected_)
         {
             read();
         }
@@ -359,8 +371,8 @@ namespace SudaGureum
             if(!quitReady_)
             {
                 Log::instance().warn("IrcClient[{}]: write failed: {}", static_cast<void *>(this), ec.message());
-                forceClose();
             }
+            forceClose();
             return;
         }
 
@@ -389,11 +401,7 @@ namespace SudaGureum
         {
             if(quitReady_) // graceful quit
             {
-                socket_->close();
-                if(clearMe_)
-                {
-                    pool_.closed(shared_from_this());
-                }
+                forceClose();
             }
         }
         else if(message.command_ == "JOIN")
@@ -714,10 +722,14 @@ namespace SudaGureum
 #ifdef SIGQUIT
         signals_.add(SIGQUIT);
 #endif
+#ifdef SIGBREAK
+        signals_.add(SIGBREAK);
+#endif
 
-        signals_.async_wait([this](const std::error_code &/*ec*/, int /*signo*/)
+        signals_.async_wait([this](const std::error_code &ec, int /*signo*/)
         {
-            closeAll();
+            if(!ec)
+                closeAll();
         });
     }
 
@@ -740,12 +752,16 @@ namespace SudaGureum
 
     void IrcClientPool::closeAll()
     {
-        std::lock_guard<std::mutex> lock(clientsLock_);
-        for(auto &p: clients_)
+        signals_.cancel();
+        decltype(clients_) clients;
         {
-            p.second->close(false);
+            std::lock_guard<std::mutex> lock(clientsLock_);
+            clients.swap(clients_);
         }
-        clients_.clear();
+        for(auto &p: clients)
+        {
+            p.second->close();
+        }
     }
 
     void IrcClientPool::closed(const std::shared_ptr<IrcClient> &client)

@@ -30,6 +30,7 @@ class LocalIrc:
         self.port = self.listener.getsockname()[1]
         self.frames = []
         self.connections = []
+        self.closed = []
         self.changed = threading.Condition()
         self.sending = threading.Lock()
         threading.Thread(target=self.accept, daemon=True).start()
@@ -82,6 +83,9 @@ class LocalIrc:
             pass
         finally:
             conn.close()
+            with self.changed:
+                self.closed.append(conn)
+                self.changed.notify_all()
 
     def wait(self, nickname, command, timeout=8):
         deadline = time.monotonic() + timeout
@@ -99,16 +103,17 @@ class LocalIrc:
                 conn.close()
 
 
-def signal_child(pid):
+def signal_child(pid, ctrl_break=False):
     if os.name == "nt":
         # A helper attaches only to the child's hidden dedicated console.
         # It never broadcasts a control event to the invoking terminal.
-        subprocess.run([sys.executable, __file__, "--signal-child", str(pid)], check=True)
+        subprocess.run([sys.executable, __file__, "--signal-child", str(pid),
+                        "break" if ctrl_break else "interrupt"], check=True)
     else:
         os.kill(pid, signal.SIGTERM)
 
 
-def launch(executable, config, directory, console):
+def launch(executable, config, directory):
     kwargs = {}
     if os.name == "nt":
         startup = subprocess.STARTUPINFO()
@@ -117,7 +122,7 @@ def launch(executable, config, directory, console):
         kwargs.update(creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=startup)
     return subprocess.Popen(
         [str(executable), "--config", str(config)], cwd=directory,
-        stdin=subprocess.PIPE if console else subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kwargs)
 
 
@@ -145,40 +150,44 @@ def assert_https():
             check(b"200 OK" in response, repr(response))
 
 
-def connection_case(executable, directory, tls_context, tls, nickname, channel, console, ignore_quit=False):
-    irc = LocalIrc(tls_context if tls else None, ignore_quit)
-    config = directory / "test.conf"
-    write_config(config, config_text(directory, irc.port, tls, nickname, channel))
-    process = launch(executable, config, directory, console)
+def connection_case(executable, directory, irc, config, nickname, channel):
+    with irc.changed:
+        irc.frames.clear()
+    connection_index = len(irc.connections)
+    process = launch(executable, config, directory)
+    held_http = None
     try:
         irc.wait(nickname, f"NICK :{nickname}")
         irc.wait(nickname, f"JOIN :{channel}")
-        conn = irc.connections[0]
+        conn = irc.connections[connection_index]
+        # EOF must leave the client connected after the old console loop would end.
+        time.sleep(1.2)
         irc.send(conn, b"PING :stage1-probe\r\n")
         irc.wait(nickname, "PONG :stage1-probe")
         check(process.poll() is None, "Client exited while its input was closed")
         assert_https()
+        held_http = ssl._create_unverified_context().wrap_socket(
+            socket.create_connection(("127.0.0.1", 44444), timeout=3), server_hostname="localhost")
 
         # A separate IRC client sends through the server's normal receive path.
         with socket.create_connection(("127.0.0.1", irc.port), timeout=3) as raw:
             sender = raw
-            if tls:
+            if irc.context:
                 sender = ssl._create_unverified_context().wrap_socket(raw, server_hostname="localhost")
             with sender:
                 sender.sendall(f"USER sender 0 * :sender\r\nNICK sender\r\nJOIN {channel}\r\nPRIVMSG {channel} :stage1 incoming\r\n".encode())
                 irc.wait("sender", f"PRIVMSG {channel} :stage1 incoming")
 
-        if console:
-            process.stdin.write(b"stage1 outgoing\n")
-            process.stdin.flush()
-            irc.wait(nickname, f"PRIVMSG {channel} :stage1 outgoing")
-            process.stdin.write(b"\n")
-            process.stdin.flush()
-        signal_child(process.pid)
+        started_shutdown = time.monotonic()
+        signal_child(process.pid, ctrl_break=irc.ignore_quit)
         irc.wait(nickname, "QUIT :Bye!")
         output = process.communicate(timeout=8)[0].decode(errors="replace")
         check(process.returncode == 0, output)
+        check(time.monotonic() - started_shutdown < 5, "Shutdown exceeded the configured close timeout plus test allowance")
         check("stage1 incoming" in output, output)
+        check(held_http.recv(1) == b"", "Active HTTPS connection survived shutdown")
+        with irc.changed:
+            check(irc.changed.wait_for(lambda: conn in irc.closed, timeout=2), "IRC transport survived shutdown")
         with socket.socket() as probe:
             probe.settimeout(1)
             check(probe.connect_ex(("127.0.0.1", 44444)) != 0, "HTTPS is still listening after shutdown")
@@ -189,7 +198,8 @@ def connection_case(executable, directory, tls_context, tls, nickname, channel, 
             output = process.communicate()[0]
             if output:
                 print(output.decode(errors="replace"))
-        irc.close()
+        if held_http:
+            held_http.close()
 
 
 def invalid_cases(executable, directory):
@@ -220,10 +230,36 @@ def invalid_cases(executable, directory):
     print(f"PASS: {len(cases) + 2} invalid/missing configuration cases")
 
 
+def pending_tls_case(executable, directory):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(5)
+        config = directory / "pending.conf"
+        write_config(config, config_text(directory, listener.getsockname()[1], True, "Pending", "#pending"))
+        process = launch(executable, config, directory)
+        try:
+            # Accept TCP but never answer the client's TLS handshake.
+            with listener.accept()[0] as conn:
+                conn.settimeout(3)
+                assert_https()
+                signal_child(process.pid)
+                output = process.communicate(timeout=5)[0].decode(errors="replace")
+                check(process.returncode == 0, output)
+                check(">>> USER" not in output and ">>> QUIT" not in output,
+                      "IRC commands were sent before the TLS handshake completed")
+                while conn.recv(4096):
+                    pass
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+    print("PASS: shutdown during a stalled TLS handshake")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
-    parser.add_argument("--console", action="store_true", help="Test the stage 1.1 console sender")
     parser.add_argument("--openssl", default="openssl")
     args = parser.parse_args()
     executable = args.executable.resolve()
@@ -241,21 +277,37 @@ def main():
         invalid_cases(executable, directory)
         for tls, nickname, channel in ((False, "StageOne", "#plain-test"),
                                        (True, "\uc218\ub2e4\uad6c\ub984", "#tls-test")):
-            for _ in range(2):
-                connection_case(executable, directory, context, tls, nickname, channel, args.console)
-            print(f"PASS: {'TLS' if tls else 'plain'} registration, configured target, PING, HTTPS, shutdown, restart")
-        if not args.console:
-            connection_case(executable, directory, context, True, "SlowPeer", "#slow-peer", False, True)
-            print("PASS: shutdown with an unresponsive TLS peer")
+            irc = LocalIrc(context if tls else None)
+            config = directory / "test.conf"
+            write_config(config, config_text(directory, irc.port, tls, nickname, channel))
+            original_config = config.read_bytes()
+            try:
+                for _ in range(2):
+                    connection_case(executable, directory, irc, config, nickname, channel)
+                    check(config.read_bytes() == original_config, "Restart configuration changed")
+            finally:
+                irc.close()
+            print(f"PASS: {'TLS' if tls else 'plain'} configured JOIN, EOF/PING, HTTPS, shutdown, unchanged-config restart")
+        irc = LocalIrc(context, ignore_quit=True)
+        write_config(config, config_text(directory, irc.port, True, "SlowPeer", "#slow-peer"))
+        try:
+            connection_case(executable, directory, irc, config, "SlowPeer", "#slow-peer")
+        finally:
+            irc.close()
+        print("PASS: bounded shutdown with an unresponsive TLS peer (Ctrl+Break on Windows)")
+        pending_tls_case(executable, directory)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--signal-child":
+    if len(sys.argv) == 4 and sys.argv[1] == "--signal-child":
         kernel = ctypes.windll.kernel32
         kernel.FreeConsole()
         check(kernel.AttachConsole(int(sys.argv[2])), "Cannot attach the isolated child console")
-        kernel.SetConsoleCtrlHandler(None, True)
-        check(kernel.GenerateConsoleCtrlEvent(0, 0), "Cannot signal the isolated child console")
+        handler_type = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_uint)
+        ignore_signal = handler_type(lambda _event: 1)
+        check(kernel.SetConsoleCtrlHandler(ignore_signal, True), "Cannot protect the signal helper")
+        check(kernel.GenerateConsoleCtrlEvent(1 if sys.argv[3] == "break" else 0, 0),
+              "Cannot signal the isolated child console")
         # Give the console subsystem time to deliver the event before detaching.
         time.sleep(0.1)
         kernel.FreeConsole()

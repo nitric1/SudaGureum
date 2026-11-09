@@ -177,47 +177,18 @@ namespace SudaGureum
 
             Users::instance().load(pool, userEntry);
 
-            pool.run(4);
-            server.run(4);
-
-            // Sleep(100);
-
-            auto user = Users::instance().user(userEntry.userId_);
-            const auto &serverInfo = *user->servers().begin();
-            auto client1 = serverInfo.ircClient_;
-
-            while(std::cin)
+            Finally stopWorkers([&pool, &server]()
             {
-                std::string line;
-                std::getline(std::cin, line);
+                pool.stop();
+                server.stop();
+                pool.join();
+                server.join();
+            });
 
-                boost::algorithm::trim(line);
-
-                if(line.empty())
-                {
-                    break;
-                }
-
-#ifdef _WIN32
-                size_t wlen = static_cast<size_t>(MultiByteToWideChar(CP_ACP, 0,
-                    line.c_str(), static_cast<int>(line.size() + 1), nullptr, 0));
-                std::vector<wchar_t> wbuf(wlen);
-                MultiByteToWideChar(CP_ACP, 0,
-                    line.c_str(), static_cast<int>(line.size() + 1), wbuf.data(), static_cast<int>(wlen));
-
-                if(auto client = client1.lock())
-                    client->privmsg(serverInfo.channels_.front(), encodeUtf8(wbuf.data()));
-#else
-                if(auto client = client1.lock())
-                    client->privmsg(serverInfo.channels_.front(), boost::locale::conv::to_utf<char>(line, std::locale()));
-#endif
-            }
-
-            pool.closeAll();
+            // Keep IRC state changes and signal-triggered shutdown on one worker.
+            pool.run(1);
+            server.run(4);
             pool.join();
-
-            server.stop();
-            server.join();
         }
         catch(...)
         {

@@ -111,6 +111,13 @@ namespace SudaGureum
     {
         std::error_code ec;
         stream_.shutdown(ec);
+        return abort();
+    }
+
+    std::error_code TcpSslSocket::abort()
+    {
+        // The IRC close timeout must not wait for the peer's TLS close_notify.
+        std::error_code ec;
         socket().shutdown(asio::ip::tcp::socket::shutdown_both, ec);
         socket().close(ec);
         return ec;

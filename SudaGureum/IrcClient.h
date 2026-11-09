@@ -172,7 +172,7 @@ namespace SudaGureum
         void read();
         void sendMessage(const IrcMessage &message);
         void write();
-        void close(bool clearMe = true);
+        void close();
         void forceClose();
         bool isMyPrefix(const std::string &prefix) const;
         bool isChannel(const std::string &str) const;
@@ -214,8 +214,8 @@ namespace SudaGureum
         ChannelMap channels_;
 
         bool quitReady_;
+        bool connected_;
         asio::basic_waitable_timer<std::chrono::steady_clock> closeTimer_;
-        bool clearMe_;
 
         friend class IrcClientPool;
     };
@@ -238,7 +238,7 @@ namespace SudaGureum
         void closed(const std::shared_ptr<IrcClient> &client);
 
     private:
-        asio::signal_set signals_; // TODO: temporary
+        asio::signal_set signals_;
         std::mutex clientsLock_;
         std::unordered_map<size_t, std::shared_ptr<IrcClient>> clients_;
         std::atomic<size_t> nextConnectionId_;
