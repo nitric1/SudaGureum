@@ -6,6 +6,10 @@ Write all new and updated SudaGureum project documentation in English. This appl
 
 Omit Git commit IDs, both abbreviated and full, from documentation and commit messages. When citing earlier work, use the source branch, file, or function name.
 
+## README scope
+
+Keep the README concise and organized by topic. Focus on the project's purpose, setup and operation requirements, essential data-management notes, test commands, and links to plans. Do not document behavior that readers can discover by running or testing the program, such as individual message rendering rules. Do not append feature-by-feature implementation notes or detailed test-case inventories.
+
 ## C++ includes
 
 Place angle-bracket includes (`#include <...>`) used by the SudaGureum application or its C++ tests in `SudaGureum/Common.h`. This includes standard library, platform, and third-party headers. Keep platform guards around platform-specific headers there. The sole exception is `SudaGureum/RapidJson.h`, the shared header for RapidJSON configuration and `<rapidjson/...>` includes. In individual headers and source files, use quoted includes for project headers.
