@@ -4,6 +4,26 @@
 
 namespace SudaGureum
 {
+    bool fillSecureRandomBytes(std::span<uint8_t> bytes)
+    {
+        try
+        {
+            std::random_device source;
+            while(!bytes.empty())
+            {
+                const auto value = source();
+                const auto count = std::min(bytes.size(), sizeof(value));
+                std::memcpy(bytes.data(), &value, count);
+                bytes = bytes.subspan(count);
+            }
+            return true;
+        }
+        catch(const std::exception &)
+        {
+            return false;
+        }
+    }
+
     std::string encodeUtf8(const std::wstring &str)
     {
         return boost::locale::conv::utf_to_utf<char>(str, boost::locale::conv::stop);

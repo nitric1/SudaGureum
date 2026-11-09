@@ -45,6 +45,8 @@ namespace SudaGureum
         return value;
     }
 
+    bool fillSecureRandomBytes(std::span<uint8_t> bytes);
+
     std::string encodeUtf8(const std::wstring &str);
     std::wstring decodeUtf8(const std::string &str);
 
@@ -65,7 +67,7 @@ namespace SudaGureum
         static_assert(std::is_same<ConstIterT, ConstEndIterT>::value, "type of cbegin(Range) and cend(Range) is not same");
 
         std::string encoded(ToBase64Iterator<ConstIterT>(std::ranges::cbegin(data)), ToBase64Iterator<ConstIterT>(std::ranges::cend(data)));
-        size_t padLen = (3 - encoded.size() % 3) % 3;
+        size_t padLen = (4 - encoded.size() % 4) % 4;
         encoded.append(padLen, '=');
         return encoded;
     }

@@ -48,6 +48,8 @@ Expose the stage 2 archive through the web interface. Use the authenticated acco
 | 3.3 Connect sign-in and sign-out | Use existing HTTPS form handling, `UserContext::authorize`, and `UserSessions`. Issue a session cookie, invalidate the server-side session on sign-out, and handle concurrent session lookup and removal safely. | Check successful and failed sign-ins, session recognition on a subsequent HTTPS request, and rejection of the old cookie after sign-out. The IRC connection stays active throughout. |
 | 3.4 Show recent messages after sign-in | Connect authentication and channel history to the existing HTTP resource handler. Use the recent-message query to display ordinary messages in receipt order. Support empty history and manual refresh. Render nicknames and message bodies as text. | A and B from before the first sign-in and C from the signed-out period appear once each. Direct unauthenticated access reveals no message text. Check an empty channel and a message containing HTML characters. |
 
+Item 3.1 is complete. The test-only [password checks](../Test/password_check.cpp) verify generated s1 hashes, the existing s0 format, the older s1 padding, wrong and empty passwords, malformed encodings, invalid lengths, and bounded scrypt parameters. Build [PasswordCheck.vcxproj](../Test/PasswordCheck.vcxproj) with the same dependency settings as the application, then run `x64/PasswordCheck/Debug/PasswordCheck.exe` (or its Release counterpart).
+
 ## Stage 4. Read earlier history without losing messages at page boundaries
 
 Extend the authenticated view from stage 3. Stored receipt times have one-second resolution. Use `Log.idx` as the page boundary so messages received in the same second can be distinguished.

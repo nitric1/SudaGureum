@@ -19,10 +19,13 @@ namespace SudaGureum
             static const uint32_t Param = (Log2N << 16) | (R << 8) | P;
             static const size_t SaltLen = 16;
             static const size_t BufferLen = 64;
+
         }
 
         std::string crypt(const std::string &password)
         {
+            if(password.empty())
+                return {};
             // $s0$ format (used by https://github.com/wg/scrypt):
             // $s0$Nrrpp$salt$hash
 
@@ -52,12 +55,8 @@ namespace SudaGureum
 
             uint8_t salt[SaltLen];
 
-            std::random_device rd;
-            std::random_device::result_type *p = reinterpret_cast<std::random_device::result_type *>(salt);
-            for(size_t i = 0; i < sizeof(salt) / sizeof(std::random_device::result_type); ++ i, ++ p)
-            {
-                *p = rd();
-            }
+            if(!fillSecureRandomBytes(salt))
+                return {};
 
             uint8_t buffer[BufferLen];
             if(crypto_scrypt(reinterpret_cast<const uint8_t *>(password.data()), password.size(),
@@ -82,30 +81,54 @@ namespace SudaGureum
         {
             std::vector<std::string> parts;
             boost::split(parts, hash, boost::is_any_of("$"));
-            if(parts.size() != 5 || parts[1] != "s0" || parts[1] != "s1")
+            if(password.empty() || parts.size() != 5 || !parts[0].empty() ||
+                (parts[1] != "s0" && parts[1] != "s1") ||
+                (parts[1] == "s1" ? parts[2].size() != 6 : (parts[2].size() < 5 || parts[2].size() > 6)))
             {
-                throw(std::invalid_argument("hash format is not valid"));
                 return false;
             }
 
-            uint32_t param = static_cast<uint32_t>(std::stoul(parts[2], nullptr, 16));
-            std::vector<uint8_t> salt = decodeBase64(std::move(parts[3]));
-            std::vector<uint8_t> derived0 = decodeBase64(std::move(parts[4]));
-            if(derived0.size() > BufferLen)
-            {
-                throw(std::invalid_argument("hash length is not valid"));
+            uint32_t param = 0;
+            auto parsed = std::from_chars(parts[2].data(), parts[2].data() + parts[2].size(), param, 16);
+            if(parsed.ec != std::errc() || parsed.ptr != parts[2].data() + parts[2].size())
                 return false;
-            }
 
-            uint64_t N = 1ull << (param >> 16);
+            auto log2N = param >> 16;
             uint32_t r = (param >> 8) & 0xFF;
             uint32_t p = param & 0xFF;
+            // Bound work and memory before shifting or passing untrusted parameters to scrypt.
+            if(log2N < 1 || log2N > 20 || r == 0 || p == 0)
+                return false;
+            uint64_t N = 1ull << log2N;
+            if(N * r > (1ull << 20) || N * r * p > (1ull << 22))
+                return false;
+
+            std::vector<uint8_t> salt, derived0;
+            try
+            {
+                // Canonical Base64 rejects invalid padding, truncated and nonalphabet input.
+                // Older s1 hashes omitted the second '='; accept only that exact legacy form.
+                if(parts[1] == "s1" && parts[4].size() == 87 && parts[4].back() == '=')
+                    parts[4] += '=';
+                if(parts[3].empty() || parts[3].size() > 24 || parts[3].size() % 4 != 0 ||
+                    parts[4].size() != (parts[1] == "s0" ? 44 : 88))
+                    return false;
+                salt = decodeBase64(parts[3]);
+                derived0 = decodeBase64(parts[4]);
+                if(salt.empty() || salt.size() > SaltLen ||
+                    derived0.size() != (parts[1] == "s0" ? 32 : BufferLen) ||
+                    encodeBase64(salt) != parts[3] || encodeBase64(derived0) != parts[4])
+                    return false;
+            }
+            catch(const std::exception &)
+            {
+                return false;
+            }
 
             uint8_t derived1[BufferLen];
             if(crypto_scrypt(reinterpret_cast<const uint8_t *>(password.data()), password.size(),
                 salt.data(), salt.size(), N, r, p, derived1, derived0.size()) != 0)
             {
-                throw(std::runtime_error("crypto_scrypt failed"));
                 return false;
             }
 

@@ -23,6 +23,7 @@
 #include <charconv>
 #include <chrono>
 #include <concepts>
+#include <cstring>
 #include <deque>
 #include <filesystem>
 #include <format>
@@ -36,6 +37,7 @@
 #include <ranges>
 #include <regex>
 #include <set>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
