@@ -32,6 +32,7 @@ namespace SudaGureum
             std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end);
         std::vector<LogLine> read(const std::string &serverName, const std::string &channel,
             std::chrono::system_clock::time_point end, size_t lines, bool includeEnd);
+        std::vector<LogLine> readRecentMessages(const std::string &serverName, const std::string &channel, size_t lines);
         bool insert(const std::string &serverName, const std::string &channel, const LogLine &logLine);
 
     private:

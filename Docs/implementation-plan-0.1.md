@@ -10,7 +10,7 @@ Stage the change and its related tests, inspect `git diff --cached`, and build f
 
 ### Existing code for the remaining stages
 
-- **Stages 3 and 4.** Use the existing HTTPS routes, form and query parsers, password hashing, user database, and in-memory sessions for sign-in and authenticated history. SQLite record IDs distinguish messages received in the same second. [HttpParser.cpp](../SudaGureum/HttpParser.cpp) · [Session.cpp](../SudaGureum/Session.cpp) · [DB.cpp](../SudaGureum/DB.cpp)
+- **Stage 4.** Extend the authenticated history page and its archive query to read older pages. SQLite record IDs distinguish messages received in the same second. [Application.cpp](../SudaGureum/Application.cpp) · [Archive.cpp](../SudaGureum/Archive.cpp) · [DB.cpp](../SudaGureum/DB.cpp)
 - **Stage 5.** The IRC client handles its own JOIN separately from the `onJoinChannel` event it emits for another participant. Use the client's own JOIN to mark the start of collection and the connection pool to schedule retries. [IrcClient.cpp](../SudaGureum/IrcClient.cpp)
 
 ## Stage 1. Stay in the channel with the browser closed
@@ -53,6 +53,8 @@ Item 3.1 is complete. The test-only [password checks](../Test/password_check.cpp
 Item 3.2 is complete. Run `python Test/stage3_setup.py <executable>` to check the real `--setup-account` command in temporary directories. It checks empty, mismatched and interrupted input, retry, a password containing spaces, plus and Unicode, hash verification from a new process, repeated setup, a changed user identifier, and simultaneous setup processes. Existing accounts are preserved atomically.
 
 Item 3.3 is complete. The [HTTPS authentication integration test](../Test/stage3_auth.py) exercises valid and invalid sign-ins through the form parser, malformed input and stored hashes, URL/body separation, plus/space/Unicode passwords, limits, secure cookie attributes, rotation, concurrent session lookup and logout, independent browser sessions, and process restart. It confirms that request logs contain no password or session key and that IRC still answers PING. The stage 1 HTTPS check now uses the public sign-in page.
+
+Stage 3 is complete. The [recent-history integration test](../Test/stage3_history.py) receives A/B before the first sign-in, receives C while signed out, refreshes, and signs in after restarting with the same archive. The persistence scenario runs in two separate directories. It verifies UTC receipt times, nicknames, message text and exact order, escaped HTML, session isolation, empty history and the latest 100 ordinary messages. Nonmessage rows and other users, servers and channels are excluded before applying the recent limit. Concurrent reads and IRC receipt leave the client responsive. Anonymous history requests do not open the archive database, and all history responses are marked `no-store`. Earlier history and collection gaps remain in stages 4 and 5.
 
 ## Stage 4. Read earlier history without losing messages at page boundaries
 

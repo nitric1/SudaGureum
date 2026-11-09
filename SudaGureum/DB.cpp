@@ -69,6 +69,7 @@ namespace SudaGureum
     std::vector<LogLine> ArchiveDB::fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
         std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end)
     {
+        std::lock_guard<std::mutex> lock(lock_);
         if(begin >= end)
             return {};
 
@@ -92,8 +93,9 @@ namespace SudaGureum
     }
 
     std::vector<LogLine> ArchiveDB::fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
-        std::chrono::system_clock::time_point end, size_t count, bool includeEnd)
+        std::chrono::system_clock::time_point end, size_t count, bool includeEnd, bool messagesOnly)
     {
+        std::lock_guard<std::mutex> lock(lock_);
         if(count == 0)
             return {};
 
@@ -103,6 +105,7 @@ namespace SudaGureum
             "SELECT idx, userId, serverName, channel, logTime, nickname, logType, message FROM Log"
             " WHERE userId = @userId AND serverName = @serverName AND channel = @channel"
             " AND logTime < @logTimeEnd"
+            " AND (@messagesOnly = 0 OR logType = @messageType)"
             " ORDER BY idx DESC"
             " LIMIT @count"
             );
@@ -112,6 +115,8 @@ namespace SudaGureum
         query.bind("@channel", channel);
         query.bind("@logTimeEnd", endEpoch + (includeEnd ? 1 : 0));
         query.bind("@count", static_cast<int64_t>(count));
+        query.bind("@messagesOnly", static_cast<int>(messagesOnly));
+        query.bind("@messageType", static_cast<int>(LogLine::PRIVMSG));
 
         std::vector<LogLine> logs = fetchLogs(query);
         std::reverse(logs.begin(), logs.end());
@@ -142,6 +147,7 @@ namespace SudaGureum
     bool ArchiveDB::insertLog(const std::string &userId, const std::string &serverName, const std::string &channel,
         const LogLine &logLine)
     {
+        std::lock_guard<std::mutex> lock(lock_);
         time_t epoch = std::chrono::system_clock::to_time_t(logLine.time_);
 
         SQLite::Statement query(db_,

@@ -33,4 +33,10 @@ namespace SudaGureum
     {
         return ArchiveDB::instance().insertLog(userId_, serverName, channel, logLine);
     }
+
+    std::vector<LogLine> Archive::readRecentMessages(const std::string &serverName, const std::string &channel, size_t lines)
+    {
+        return ArchiveDB::instance().fetchLogs(userId_, serverName, channel,
+            std::chrono::system_clock::now(), lines, true, true);
+    }
 }

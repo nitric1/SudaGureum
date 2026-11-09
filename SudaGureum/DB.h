@@ -18,7 +18,7 @@ namespace SudaGureum
         std::vector<LogLine> fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
             std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end);
         std::vector<LogLine> fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
-            std::chrono::system_clock::time_point end, size_t count, bool includeEnd);
+            std::chrono::system_clock::time_point end, size_t count, bool includeEnd, bool messagesOnly = false);
         bool insertLog(const std::string &userId, const std::string &serverName, const std::string &channel,
             const LogLine &logLine);
 
@@ -26,6 +26,7 @@ namespace SudaGureum
         std::vector<LogLine> fetchLogs(SQLite::Statement &query);
 
     private:
+        std::mutex lock_;
         SQLite::Database db_;
 
         friend class Singleton<ArchiveDB>;

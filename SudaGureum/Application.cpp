@@ -82,6 +82,59 @@ namespace SudaGureum
             return false;
         }
 
+        std::string htmlText(const std::string &text)
+        {
+            std::string escaped;
+            for(char character : text)
+            {
+                switch(character)
+                {
+                case '&': escaped += "&amp;"; break;
+                case '<': escaped += "&lt;"; break;
+                case '>': escaped += "&gt;"; break;
+                case '"': escaped += "&quot;"; break;
+                case '\'': escaped += "&#39;"; break;
+                default: escaped += character;
+                }
+            }
+            return escaped;
+        }
+
+        void recentHistory(const UserContext &context, const HttpRequest &request, HttpResponse &response)
+        {
+            // History keys come only from the signed-in account and server configuration.
+            auto user = Users::instance().user(context.userId());
+            if(!user)
+            {
+                redirect(response, "/login");
+                return;
+            }
+            if(!request.queries_.empty())
+            {
+                webResponse(response, 400, "<p>This view does not accept query parameters.</p>");
+                return;
+            }
+            const auto &server = *user->servers().begin();
+            const auto &channel = server.channels_.front();
+            auto messages = user->archive().readRecentMessages(server.name_, channel, 100);
+            std::string body = "<p>Signed in as " + htmlText(context.userId()) + "</p><h2>" +
+                htmlText(server.name_) + " / " + htmlText(channel) + "</h2>"
+                "<p><a href=\"/history\">Refresh</a></p>"
+                "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>";
+            if(messages.empty())
+                body += "<p>No messages have been received in this channel yet.</p>";
+            else
+            {
+                body += "<table><caption>Recent messages (up to 100)</caption>"
+                    "<thead><tr><th>Received (UTC)</th><th>Nickname</th><th>Message</th></tr></thead><tbody>";
+                for(const auto &message : messages)
+                    body += "<tr><td>" + std::format("{:%F %T}", std::chrono::floor<std::chrono::seconds>(message.time_)) +
+                        "</td><td>" + htmlText(message.nickname_) + "</td><td><pre>" + htmlText(message.message_) + "</pre></td></tr>";
+                body += "</tbody></table>";
+            }
+            webResponse(response, 200, body);
+        }
+
         std::string readPassword(const char *prompt)
         {
             std::cout << prompt << std::flush;
@@ -348,8 +401,19 @@ namespace SudaGureum
                 if(!context.authorize(requestSession(request)))
                     signInPage(response);
                 else
-                    webResponse(response, 200, "<p>Signed in.</p><form method=\"post\" action=\"/logout\">"
-                        "<button type=\"submit\">Sign out</button></form>");
+                    recentHistory(context, request, response);
+                return true;
+            });
+
+        server.registerResourceProcessor("/history",
+            [](HttpConnection &conn, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                UserContext context;
+                if(!context.authorize(requestSession(request)))
+                    redirect(response, "/login");
+                else
+                    recentHistory(context, request, response);
                 return true;
             });
 
