@@ -143,11 +143,12 @@ def assert_https():
         with ssl._create_unverified_context().wrap_socket(raw, server_hostname="localhost") as conn:
             conn.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
             response = b""
-            while b"Index page" not in response:
+            while b"</html>" not in response:
                 data = conn.recv(4096)
                 check(data, f"Incomplete HTTPS response: {response}")
                 response += data
             check(b"200 OK" in response, repr(response))
+            check(b"Sign in" in response and b"no-store" in response, repr(response))
 
 
 def connection_case(executable, directory, irc, config, nickname, channel):

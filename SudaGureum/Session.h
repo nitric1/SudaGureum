@@ -22,11 +22,12 @@ namespace SudaGureum
     class UserSessions : public Singleton<UserSessions>
     {
     private:
-        std::string generateSessionKey(const std::string &userId);
+        std::string generateSessionKey();
 
     public:
-        const UserSession &alloc(std::string userId);
-        const UserSession *get(const std::string &sessionKey);
+        UserSession alloc(std::string userId);
+        std::optional<UserSession> get(const std::string &sessionKey);
+        bool remove(const std::string &sessionKey);
 
     private:
         std::mutex sessionsLock_;

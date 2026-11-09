@@ -33,6 +33,7 @@
 #include <locale>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <ranges>
 #include <regex>

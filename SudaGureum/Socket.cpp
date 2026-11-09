@@ -5,7 +5,12 @@
 namespace SudaGureum
 {
     TcpSocket::TcpSocket(asio::io_context &ioc)
-        : socket_(ioc)
+        : TcpSocket(ioc.get_executor())
+    {
+    }
+
+    TcpSocket::TcpSocket(asio::any_io_executor executor)
+        : socket_(executor)
     {
     }
 
@@ -57,8 +62,13 @@ namespace SudaGureum
     }
 
     TcpSslSocket::TcpSslSocket(asio::io_context &ioc, std::shared_ptr<asio::ssl::context> context)
+        : TcpSslSocket(ioc.get_executor(), std::move(context))
+    {
+    }
+
+    TcpSslSocket::TcpSslSocket(asio::any_io_executor executor, std::shared_ptr<asio::ssl::context> context)
         : ctx_(std::move(context))
-        , stream_(ioc, *ctx_)
+        , stream_(executor, *ctx_)
     {
     }
 

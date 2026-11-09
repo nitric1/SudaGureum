@@ -16,17 +16,18 @@ namespace SudaGureum
     HttpConnection::HttpConnection(HttpServer &server, bool ssl)
         : server_(server)
         , ioc_(server.ioc_)
+        , strand_(asio::make_strand(ioc_))
         , continueRead_(true)
         , bufferToRead_()
         , upgradeWebSocket_(false)
         , keepAliveCount_(Configure::instance().getAs(
             "http_server_keep_alive_max_count", DefaultConfigureValue::HttpServerKeepAliveMaxCount))
-        , keepAliveTimer_(ioc_)
+        , keepAliveTimer_(strand_)
     {
         if(ssl)
-            socket_ = std::make_shared<BufferedWriterSocket<TcpSslSocket>>(ioc_, server.ctx_);
+            socket_ = std::make_shared<BufferedWriterSocket<TcpSslSocket>>(strand_, server.ctx_);
         else
-            socket_ = std::make_shared<BufferedWriterSocket<TcpSocket>>(ioc_);
+            socket_ = std::make_shared<BufferedWriterSocket<TcpSocket>>(strand_);
     }
 
     HttpConnection::~HttpConnection()
@@ -179,10 +180,11 @@ namespace SudaGureum
         static const std::string Body = "Bad request";
 
         HttpResponse response;
-        response.status_ = 403;
+        response.status_ = 400;
         response.headers_ =
         {
             {"Content-Type", "text/plain"},
+            {"Cache-Control", "no-store"},
         };
         response.body_.assign(Body.begin(), Body.end());
 
@@ -214,10 +216,14 @@ namespace SudaGureum
                 StdAsioPlaceholders::bytesTransferred));
     }
 
-    void HttpConnection::close()
+    void HttpConnection::close(bool tlsCloseReceived)
     {
+        continueRead_ = false;
         cancelKeepAliveTimeout();
-        socket_->close();
+        if(tlsCloseReceived)
+            socket_->close();
+        else
+            socket_->abort();
     }
 
     void HttpConnection::setKeepAliveTimeout()
@@ -266,8 +272,21 @@ namespace SudaGureum
 
         if(ec)
         {
-            Log::instance().warn("HttpConnection[{}]: read failed: {}", static_cast<void *>(this), ec.message());
-            close(); // implies forcely canceling write
+            if(ec == asio::error::operation_aborted)
+            {
+                close();
+                return;
+            }
+            if(parser_.hasIncompleteRequest())
+                Log::instance().warn("HttpConnection[{}]: incomplete HTTP request: {} ({}:{})",
+                    static_cast<void *>(this), ec.message(), ec.category().name(), ec.value());
+            else if(ec == asio::error::eof || ec == asio::ssl::error::stream_truncated)
+                Log::instance().info("HttpConnection[{}]: peer closed connection: {}",
+                    static_cast<void *>(this), ec.message());
+            else
+                Log::instance().warn("HttpConnection[{}]: read failed: {} ({}:{})",
+                    static_cast<void *>(this), ec.message(), ec.category().name(), ec.value());
+            close(ec == asio::error::eof);
             return;
         }
 
@@ -312,7 +331,9 @@ namespace SudaGureum
     {
         if(ec)
         {
-            Log::instance().warn("HttpConnection[{}]: write failed: {}", static_cast<void *>(this), ec.message());
+            if(ec != asio::error::operation_aborted)
+                Log::instance().warn("HttpConnection[{}]: write failed: {} ({}:{})",
+                    static_cast<void *>(this), ec.message(), ec.category().name(), ec.value());
             close(); // implies forcely canceling read
             return;
         }
@@ -323,7 +344,7 @@ namespace SudaGureum
         if(!ec)
         {
             Log::instance().info("HttpConnection[{}]: keep-alive timeout", static_cast<void *>(this));
-            continueRead_ = false;
+            close();
         }
     }
 
@@ -333,7 +354,7 @@ namespace SudaGureum
         bool keepAlive = (request.keepAlive_ && currentKeepAliveCount > 0);
 
         Log::instance().info("HttpConnection[{}]: http request, target={} keepAlive=R{}/A{} curKAcnt={}", // R(requested), A(applied)
-            static_cast<void *>(this), request.rawTarget_, request.keepAlive_, keepAlive, currentKeepAliveCount);
+            static_cast<void *>(this), request.target_, request.keepAlive_, keepAlive, currentKeepAliveCount);
 
         if(request.upgrade_ && boost::iequals(request.headers_.at("Upgrade"), "websocket"))
         {
@@ -387,6 +408,14 @@ namespace SudaGureum
             };
             response.body_.assign(Content.begin(), Content.end());
         }
+        catch(const std::exception &error)
+        {
+            Log::instance().error("HTTP resource failed: {}", error.what());
+            response.status_ = 500;
+            response.headers_ = {{"Content-Type", "text/plain; charset=UTF-8"}, {"Cache-Control", "no-store"}};
+            const std::string content = "Request failed. Please retry.";
+            response.body_.assign(content.begin(), content.end());
+        }
 
         if(keepAlive)
         {
@@ -405,7 +434,7 @@ namespace SudaGureum
         if(!keepAlive)
         {
             continueRead_ = false;
-            return false;
+            return true;
         }
 
         setKeepAliveTimeout();
@@ -509,7 +538,7 @@ namespace SudaGureum
     {
         if(!ec)
         {
-            nextConn_->read();
+            asio::dispatch(nextConn_->strand_, [connection = nextConn_]() { connection->read(); });
         }
         acceptNext();
     }
@@ -518,7 +547,7 @@ namespace SudaGureum
     {
         if(!ec)
         {
-            nextConn_->startSsl();
+            asio::dispatch(nextConn_->strand_, [connection = nextConn_]() { connection->startSsl(); });
         }
         acceptNextSsl();
     }

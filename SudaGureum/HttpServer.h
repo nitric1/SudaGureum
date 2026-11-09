@@ -29,7 +29,7 @@ namespace SudaGureum
         void read();
         void sendRaw(std::vector<uint8_t> data);
         void sendString(const std::string &str);
-        void close();
+        void close(bool tlsCloseReceived = false);
         void setKeepAliveTimeout();
         void cancelKeepAliveTimeout();
 
@@ -48,6 +48,7 @@ namespace SudaGureum
     private:
         HttpServer &server_;
         asio::io_context &ioc_;
+        asio::strand<asio::io_context::executor_type> strand_;
         std::shared_ptr<BufferedWriterSocketBase> socket_;
 
         HttpParser parser_;

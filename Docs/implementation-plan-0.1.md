@@ -52,6 +52,8 @@ Item 3.1 is complete. The test-only [password checks](../Test/password_check.cpp
 
 Item 3.2 is complete. Run `python Test/stage3_setup.py <executable>` to check the real `--setup-account` command in temporary directories. It checks empty, mismatched and interrupted input, retry, a password containing spaces, plus and Unicode, hash verification from a new process, repeated setup, a changed user identifier, and simultaneous setup processes. Existing accounts are preserved atomically.
 
+Item 3.3 is complete. The [HTTPS authentication integration test](../Test/stage3_auth.py) exercises valid and invalid sign-ins through the form parser, malformed input and stored hashes, URL/body separation, plus/space/Unicode passwords, limits, secure cookie attributes, rotation, concurrent session lookup and logout, independent browser sessions, and process restart. It confirms that request logs contain no password or session key and that IRC still answers PING. The stage 1 HTTPS check now uses the public sign-in page.
+
 ## Stage 4. Read earlier history without losing messages at page boundaries
 
 Extend the authenticated view from stage 3. Stored receipt times have one-second resolution. Use `Log.idx` as the page boundary so messages received in the same second can be distinguished.

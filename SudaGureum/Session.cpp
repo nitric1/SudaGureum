@@ -1,39 +1,50 @@
 #include "Common.h"
 
 #include "Session.h"
+#include "Utility.h"
 
 namespace SudaGureum
 {
-    std::string UserSessions::generateSessionKey(const std::string &userId)
+    std::string UserSessions::generateSessionKey()
     {
-        static boost::uuids::random_generator generator;
         std::string key;
         do
         {
-            key = boost::uuids::to_string(generator());
+            std::array<uint8_t, 32> bytes;
+            if(!fillSecureRandomBytes(bytes))
+                throw std::runtime_error("Cannot generate a session key");
+            key.clear();
+            for(auto byte : bytes)
+                key += std::format("{:02x}", byte);
         }
         while(sessions_.find(key) != sessions_.end());
         return key;
     }
 
-    const UserSession &UserSessions::alloc(std::string userId)
+    UserSession UserSessions::alloc(std::string userId)
     {
         std::lock_guard<std::mutex> lock(sessionsLock_);
-        UserSession session = {generateSessionKey(userId), std::move(userId)};
+        UserSession session = {generateSessionKey(), std::move(userId)};
         auto res = sessions_.insert(session);
         if(!res.second)
         {
-            // TODO: throw exception
+            throw std::runtime_error("Cannot allocate a session");
         }
         return *res.first;
     }
 
-    const UserSession *UserSessions::get(const std::string &sessionKey)
+    std::optional<UserSession> UserSessions::get(const std::string &sessionKey)
     {
         std::lock_guard<std::mutex> lock(sessionsLock_);
         auto it = sessions_.find(sessionKey);
         if(it == sessions_.end())
-            return nullptr;
-        return &*it;
+            return std::nullopt;
+        return *it;
+    }
+
+    bool UserSessions::remove(const std::string &sessionKey)
+    {
+        std::lock_guard<std::mutex> lock(sessionsLock_);
+        return sessions_.erase(sessionKey) != 0;
     }
 }

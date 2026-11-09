@@ -6,6 +6,12 @@
 
 namespace SudaGureum
 {
+    static int HttpParserOnMessageBegin(http_parser *parser)
+    {
+        static_cast<HttpParser *>(parser->data)->inMessage_ = true;
+        return 0;
+    }
+
     static int HttpParserOnUrl(http_parser *parser, const char *str, size_t length)
     {
         static_cast<HttpParser *>(parser->data)->appendTarget(str, length);
@@ -32,8 +38,7 @@ namespace SudaGureum
 
     static int HttpParserOnBody(http_parser *parser, const char *str, size_t length)
     {
-        static_cast<HttpParser *>(parser->data)->appendBody(str, length);
-        return 0;
+        return !static_cast<HttpParser *>(parser->data)->appendBody(str, length);
     }
 
     static int HttpParserOnMessageComplete(http_parser *parser)
@@ -45,7 +50,7 @@ namespace SudaGureum
     {
         const http_parser_settings ParserSettings =
         {
-            nullptr, // on_message_begin
+            &HttpParserOnMessageBegin,
             &HttpParserOnUrl, // on_url
             nullptr, // on_status
             &HttpParserOnHeaderField, // on_header_field
@@ -77,7 +82,7 @@ namespace SudaGureum
         {
             return {true, parsed};
         }
-        else if(parsed != data.size())
+        else if(parsed != data.size() || HTTP_PARSER_ERRNO(&parser_) != HPE_OK)
         {
             return {false, 0};
         }
@@ -121,9 +126,12 @@ namespace SudaGureum
         completeHeader();
     }
 
-    void HttpParser::appendBody(const char *str, size_t length)
+    bool HttpParser::appendBody(const char *str, size_t length)
     {
+        if(length > 16384 - request_.rawBody_.size())
+            return false;
         request_.rawBody_.append(str, length);
+        return true;
     }
 
     namespace
@@ -226,11 +234,13 @@ namespace SudaGureum
 
         try
         {
-            // TODO: Content-Type parameters (charset, ...)
-            if(parser_.method == static_cast<int>(HttpRequest::Method::POST) &&
-                boost::iequals(request_.headers_.at("Content-Type"), "application/x-www-form-urlencoded"))
+            auto contentType = request_.headers_.at("Content-Type");
+            contentType = contentType.substr(0, contentType.find(';'));
+            boost::trim(contentType);
+            if(parser_.method == HTTP_POST &&
+                boost::iequals(contentType, "application/x-www-form-urlencoded"))
             {
-                if(!parseQueryString(request_.rawBody_, request_.queries_))
+                if(!parseQueryString(request_.rawBody_, request_.form_))
                 {
                     return false;
                 }
@@ -240,6 +250,7 @@ namespace SudaGureum
         {
         }
 
+        inMessage_ = false;
         return currentCallback_(request_);
     }
 }

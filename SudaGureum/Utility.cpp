@@ -140,21 +140,21 @@ namespace SudaGureum
             }
         }
 
+        if(state != State::NORMAL)
+            throw std::logic_error("Incomplete percent encoding");
         output.shrink_to_fit();
         return output;
     }
 
     std::string decodeQueryString(const std::string &str)
     {
-        std::string res = decodeURIComponent(str);
+        std::string res = str;
         std::replace(res.begin(), res.end(), '+', ' ');
-        return res;
+        return decodeURIComponent(res);
     }
 
     std::string generateHttpDateTime(time_t time)
     {
-        // http://stackoverflow.com/a/2727122
-
         struct tm t = {0,};
 #ifdef _MSC_VER
         if(gmtime_s(&t, &time) != 0)
@@ -171,16 +171,11 @@ namespace SudaGureum
         static const char *DAY_NAMES[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
         static const char *MONTH_NAMES[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
             "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-        std::string buf(40, 0);
-        strftime(buf.data(), buf.size(), "---, %d --- %Y %H:%M:%S GMT", &t);
-#ifdef _MSC_VER
-        memcpy_s(buf.data(), 3, DAY_NAMES[t.tm_wday], 3);
-        memcpy_s(buf.data() + 8, 3, MONTH_NAMES[t.tm_mon], 3);
-#else
-        memcpy(buf.data(), DAY_NAMES[t.tm_wday], 3);
-        memcpy(buf.data() + 8, MONTH_NAMES[t.tm_mon], 3);
-#endif
-        return buf;
+        if(t.tm_year < -1900 || t.tm_year > 8099)
+            return {};
+        // IMF-fixdate uses English names and exactly the formatted bytes, without a NUL terminator.
+        return std::format("{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT", DAY_NAMES[t.tm_wday],
+            t.tm_mday, MONTH_NAMES[t.tm_mon], t.tm_year + 1900, t.tm_hour, t.tm_min, t.tm_sec);
     }
 
     std::string generateHttpDateTime(const std::chrono::system_clock::time_point &time)

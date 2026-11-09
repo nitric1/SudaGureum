@@ -39,10 +39,14 @@ def setup(executable, directory, text):
 def setup_cases(executable, directory):
     values = config_text(directory, 1, False, "Collector", "#test")
     write_config(directory / "test.conf", values)
-    for text in ("\n\n", "first\nsecond\n", "", "one\n"):
+    for text in ("\n\n", "first\nsecond\n", "", "one\n", ("\uad6c" * 1366 + "\n") * 2):
         result = setup(executable, directory, text)
         check(result.returncode != 0 and not accounts(directory), repr(result))
         check(text.strip().encode() not in result.stdout if text.strip() else True, "Password was echoed")
+    write_config(directory / "test.conf", dict(values, user_id="\uad6c" * 86))
+    result = setup(executable, directory, PASSWORD + "\n" + PASSWORD + "\n")
+    check(result.returncode != 0 and b"user_id" in result.stderr and not accounts(directory), "Oversized user ID was stored")
+    write_config(directory / "test.conf", values)
     result = setup(executable, directory, PASSWORD + "\n" + PASSWORD + "\n")
     check(result.returncode == 0, repr(result))
     initial = accounts(directory)

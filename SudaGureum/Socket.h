@@ -24,6 +24,7 @@ namespace SudaGureum
     {
     public:
         TcpSocket(asio::io_context &ioc);
+        TcpSocket(asio::any_io_executor executor);
 
     public:
         virtual void asyncHandshakeAsServer(std::function<void (const std::error_code &)> handler);
@@ -49,6 +50,7 @@ namespace SudaGureum
     public:
         TcpSslSocket(asio::io_context &ioc);
         TcpSslSocket(asio::io_context &ioc, std::shared_ptr<asio::ssl::context> context);
+        TcpSslSocket(asio::any_io_executor executor, std::shared_ptr<asio::ssl::context> context);
 
     public:
         virtual void asyncHandshakeAsServer(std::function<void (const std::error_code &)> handler);
@@ -84,9 +86,9 @@ namespace SudaGureum
     class BufferedWriterSocket : public BufferedWriterSocketBase, public std::enable_shared_from_this<BufferedWriterSocket<Socket>>
     {
     public:
-        template<typename ...Args>
-        BufferedWriterSocket(asio::io_context &ioc, Args &&...args)
-            : socket_(ioc, std::forward<Args>(args)...)
+        template<typename Executor, typename ...Args>
+        BufferedWriterSocket(Executor &&executor, Args &&...args)
+            : socket_(std::forward<Executor>(executor), std::forward<Args>(args)...)
             , inWrite_(false)
         {
         }

@@ -191,12 +191,14 @@ namespace SudaGureum
 
     bool UserContext::authorize(std::string userId, const std::string &password)
     {
-        if(!Users::instance().checkPassword(userId, password))
+        userId_.clear();
+        sessionKey_.clear();
+        if(!Users::instance().user(userId) || !Users::instance().checkPassword(userId, password))
         {
             return false;
         }
 
-        const UserSession &session = UserSessions::instance().alloc(userId);
+        auto session = UserSessions::instance().alloc(userId);
         userId_ = std::move(userId);
         sessionKey_ = session.sessionKey_;
         return true;
@@ -204,7 +206,9 @@ namespace SudaGureum
 
     bool UserContext::authorize(std::string sessionKey)
     {
-        const UserSession *session = UserSessions::instance().get(sessionKey);
+        userId_.clear();
+        sessionKey_.clear();
+        auto session = UserSessions::instance().get(sessionKey);
         if(!session)
         {
             return false;

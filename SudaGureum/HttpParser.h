@@ -23,6 +23,7 @@ namespace SudaGureum
         std::string rawTarget_;
         std::string target_;
         Queries queries_;
+        Queries form_;
         CaseInsensitiveMap<std::string> headers_;
         std::string rawBody_;
 
@@ -51,6 +52,7 @@ namespace SudaGureum
     };
 
     static int HttpParserOnUrl(http_parser *, const char *, size_t);
+    static int HttpParserOnMessageBegin(http_parser *);
     static int HttpParserOnHeaderField(http_parser *, const char *, size_t);
     static int HttpParserOnHeaderValue(http_parser *, const char *, size_t);
     static int HttpParserOnHeadersComplete(http_parser *);
@@ -65,6 +67,7 @@ namespace SudaGureum
     public:
         std::pair<bool /* succeeded */, size_t /* upgradedPos */> parse(
             const std::vector<uint8_t> &data, std::function<bool (const HttpRequest &)> cb);
+        bool hasIncompleteRequest() const { return inMessage_; }
 
     private:
         void appendTarget(const char *str, size_t length);
@@ -72,7 +75,7 @@ namespace SudaGureum
         void appendHeaderValue(const char *str, size_t length);
         void completeHeader();
         void completeHeaders();
-        void appendBody(const char *str, size_t length);
+        bool appendBody(const char *str, size_t length);
         bool completeRequest();
 
     private:
@@ -80,10 +83,12 @@ namespace SudaGureum
         std::function<bool (const HttpRequest &)> currentCallback_;
         HttpRequest request_;
         bool calledHeaderValue_;
+        bool inMessage_ = false;
         std::string currentHeaderName_;
         std::string currentHeaderValue_;
 
         friend int HttpParserOnUrl(http_parser *, const char *, size_t);
+        friend int HttpParserOnMessageBegin(http_parser *);
         friend int HttpParserOnHeaderField(http_parser *, const char *, size_t);
         friend int HttpParserOnHeaderValue(http_parser *, const char *, size_t);
         friend int HttpParserOnHeadersComplete(http_parser *);
