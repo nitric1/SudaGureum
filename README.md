@@ -24,8 +24,16 @@ Integration tests require Python 3, OpenSSL on PATH, and an unused HTTPS port 44
 
 ```text
 python Test/stage1_integration.py <executable>
-python Test/stage2_integration.py <executable>
 ```
+
+Archive tests also require the test reader. Build it in a Visual Studio developer shell using the application's dependency settings:
+
+```text
+msbuild Test/ArchiveRead.vcxproj /p:Configuration=Debug /p:Platform=x64
+python Test/stage2_integration.py <executable> --archive-reader x64/ArchiveRead/Debug/ArchiveRead.exe
+```
+
+Substitute `Release` for `Debug` when using a Release build.
 
 ## Plans
 

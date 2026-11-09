@@ -2,12 +2,16 @@
 
 import argparse
 import contextlib
+import json
 from pathlib import Path
 import socket
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
+
+sys.dont_write_bytecode = True
 
 from stage1_integration import (LocalIrc, check, config_text, launch, signal_child,
                                 write_config)
@@ -220,12 +224,69 @@ def failure_case(executable, directory):
     print("PASS: unavailable storage, SQLite exception and false insert are reported; PING and collection recover")
 
 
+def read_archive(reader, values):
+    # The test-only reader uses Archive's default Data directory, with the same actual file.
+    result = subprocess.run([str(reader), values["user_id"], values["irc_server_name"], values["irc_channel"]],
+                            cwd=Path(values["data_path"]).parent, capture_output=True, timeout=8)
+    check(result.returncode == 0, result.stderr.decode(errors="replace"))
+    result = json.loads(result.stdout.decode("utf-8"))
+    check(result["range"] == result["recent"], f"Archive read paths disagree: {result}")
+    return result["range"]
+
+
+def restart_case(executable, directory, reader):
+    irc = MappingIrc()
+    values = settings(directory, irc, "#Restart[History]")
+    archive = Path(values["data_path"]) / "Archive.db"
+    expected = [("Alice", "A: before restart"), ("\ubcf4\ub0b8\uc774", "B: \uc7ac\uc2dc\uc791 \uc804")]
+    earliest = int(time.time())
+    try:
+        with running(executable, directory, irc, values) as conn:
+            with sender(irc, expected[0][0]) as send:
+                send(values["irc_channel"], expected[0][1])
+            with sender(irc, expected[1][0]) as send:
+                send("#restart{history}", expected[1][1])
+                send(values["irc_nickname"], "private before restart")
+            ping(irc, conn, values["irc_nickname"], "before-restart")
+            before = rows(archive)
+            assert_messages(before, values, expected, earliest, int(time.time()))
+            snapshot = read_archive(reader, values)
+            check(snapshot == [list(row[4:]) for row in before], "Archive::read differs from stored A/B")
+        original_config = (directory / "test.conf").read_bytes()
+        check(read_archive(reader, values) == snapshot, "A/B changed when reopening after shutdown")
+
+        with running(executable, directory, irc, values) as conn:
+            check((directory / "test.conf").read_bytes() == original_config, "Restart configuration changed")
+            check(rows(archive) == before, "Restart changed the original records or archive IDs")
+            check(read_archive(reader, values) == snapshot, "A/B were not retained after restart")
+            with sender(irc, "Carol") as send:
+                send(values["irc_channel"], "C: after restart")
+                send(values["irc_nickname"], "private after restart")
+                send("#another-channel", "another channel after restart")
+            ping(irc, conn, values["irc_nickname"], "after-restart")
+            after = rows(archive)
+            assert_messages(after, values, expected + [("Carol", "C: after restart")], earliest, int(time.time()))
+            check(after[:2] == before and after[2][0] > before[-1][0], "C did not follow unchanged A/B")
+            check(read_archive(reader, values) == [list(row[4:]) for row in after], "Archive::read lost A/B/C")
+        check(read_archive(reader, values) == [list(row[4:]) for row in after], "Final reopen lost A/B/C")
+        for key in ("user_id", "irc_server_name", "irc_channel"):
+            check(read_archive(reader, dict(values, **{key: "not the configured history"})) == [],
+                  f"Archive::read did not isolate {key}")
+    finally:
+        irc.close()
+    print("PASS: same Archive.db after restart retains A/B metadata and IDs, appends C once, and reads through both Archive paths")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     parser.add_argument("--openssl", default="openssl")
+    parser.add_argument("--archive-reader", type=Path, required=True,
+                        help="Test/ArchiveRead.vcxproj executable for both existing Archive::read paths")
     args = parser.parse_args()
     executable = args.executable.resolve()
+    reader = args.archive_reader.resolve()
+    check(reader.is_file(), f"Build the archive reader first: {reader}")
     with socket.socket() as probe:
         check(probe.connect_ex(("127.0.0.1", 44444)) != 0, "Port 44444 must be unused")
     with tempfile.TemporaryDirectory(prefix="sudagureum-stage2-") as temp:
@@ -235,6 +296,8 @@ def main():
                         "-days", "1", "-subj", "/CN=localhost"], check=True, capture_output=True)
         cases = [("collection", collection_case), ("failures", failure_case),
                  ("mapping-updates", mapping_update_case)]
+        for repeat in range(2):
+            cases.append((f"restart-{repeat}", lambda exe, directory: restart_case(exe, directory, reader)))
         for mapping, accepted, rejected in (
                 ("ascii", "#sTAGE[oNE]\\^", "#Stage{One}|~"),
                 ("rfc1459", "#sTAGE{oNE}|~", "#another"),
