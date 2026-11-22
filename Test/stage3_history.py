@@ -178,8 +178,12 @@ def empty_and_recent_case(executable, directory, certificates):
     archive = Path(values["data_path"]) / "Archive.db"
     try:
         with web_server(executable, directory, irc, values) as conn:
-            denied()
-            check(not archive.exists(), "Anonymous access opened the archive database")
+            ping(irc, conn, values["irc_nickname"], "before-anonymous-storage-lock")
+            # Collection has opened the database. Anonymous history must not read it.
+            with closing(sqlite3.connect(archive)) as db:
+                db.execute("BEGIN EXCLUSIVE")
+                denied()
+                db.rollback()
             cookie = login(values)
             _, body = history(cookie, [])
             check("No messages have been received" in body, "Empty history has no explanation")

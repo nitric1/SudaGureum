@@ -105,6 +105,7 @@ namespace SudaGureum
         , currentNicknameIndex_(0)
         , quitReady_(false)
         , connected_(false)
+        , closed_(false)
         , closeTimer_(ioc_)
     {
     }
@@ -208,7 +209,7 @@ namespace SudaGureum
                 if(ec)
                 {
                     Log::instance().warn("IrcClient[{}]: connect failed: {}", static_cast<void *>(self.get()), ec.message());
-                    // TODO: retry
+                    self->forceClose();
                 }
                 else
                 {
@@ -323,10 +324,14 @@ namespace SudaGureum
 
     void IrcClient::forceClose()
     {
+        if(closed_)
+            return;
+        closed_ = true;
         quitReady_ = true;
         connected_ = false;
         closeTimer_.cancel();
         socket_->abort();
+        onDisconnect(shared_from_this());
         pool_.closed(shared_from_this());
     }
 
@@ -418,6 +423,7 @@ namespace SudaGureum
 
     void IrcClient::procMessage(const IrcMessage &message)
     {
+        if(closed_) return;
         // TODO: assertions (error and close) or fail-safe process
 
         //print(decodeUtf8(nickname_ + "<<< " + encodeMessage(message)) + L"\r\n");
@@ -427,10 +433,7 @@ namespace SudaGureum
 
         if(message.command_ == "ERROR")
         {
-            if(quitReady_) // graceful quit
-            {
-                forceClose();
-            }
+            forceClose();
         }
         else if(message.command_ == "JOIN")
         {
@@ -438,6 +441,7 @@ namespace SudaGureum
             if(isMyPrefix(message.prefix_))
             {
                 channels_.emplace(channel, Channel());
+                onJoinChannel(JoinChannelArgs{shared_from_this(), channel, {}});
 
                 // TODO: request channel modes
             }
@@ -559,6 +563,7 @@ namespace SudaGureum
             if(isMyPrefix(message.prefix_))
             {
                 channels_.erase(channel);
+                onPartChannel(PartChannelArgs{shared_from_this(), channel, {}});
             }
             else
             {

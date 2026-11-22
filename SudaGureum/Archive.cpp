@@ -44,4 +44,19 @@ namespace SudaGureum
     {
         return ArchiveDB::instance().fetchMessages(userId_, serverName, channel, lines, beforeId);
     }
+
+    void Archive::prepareCollection(const std::string &serverName, const std::string &channel)
+    {
+        ArchiveDB::instance().updateCollection(userId_, serverName, channel, std::nullopt);
+    }
+
+    void Archive::setCollecting(const std::string &serverName, const std::string &channel, bool active)
+    {
+        ArchiveDB::instance().updateCollection(userId_, serverName, channel, active);
+    }
+
+    CollectionInfo Archive::collectionInfo(const std::string &serverName, const std::string &channel)
+    {
+        return ArchiveDB::instance().collectionInfo(userId_, serverName, channel);
+    }
 }

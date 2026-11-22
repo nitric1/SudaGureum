@@ -159,6 +159,7 @@ namespace SudaGureum
 
     public:
         Event<std::weak_ptr<IrcClient>> onConnect;
+        Event<std::weak_ptr<IrcClient>> onDisconnect;
         Event<const ServerMessageArgs &> onServerMessage;
         Event<const JoinChannelArgs &> onJoinChannel;
         Event<const PartChannelArgs &> onPartChannel;
@@ -216,6 +217,7 @@ namespace SudaGureum
 
         bool quitReady_;
         bool connected_;
+        bool closed_;
         asio::basic_waitable_timer<std::chrono::steady_clock> closeTimer_;
 
         friend class IrcClientPool;

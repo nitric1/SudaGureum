@@ -76,6 +76,23 @@ int NATIVE_MAIN_NAME(int argc, native_char_t **argv)
         writer.Key("messages");
         writeLogs(writer, beforeId ? user.archive().readEarlierMessages(server, channel, *beforeId, 3) :
             user.archive().readRecentMessages(server, channel, 3), true);
+        auto collection = user.archive().collectionInfo(server, channel);
+        writer.Key("collectionState");
+        writer.Int(collection.state_);
+        writer.Key("gaps");
+        writer.StartArray();
+        for(const auto &gap : collection.gaps_)
+        {
+            writer.StartArray();
+            writer.Int64(gap.id_);
+            writer.Int64(gap.afterMessageId_);
+            writer.Int64(std::chrono::system_clock::to_time_t(gap.stoppedAt_));
+            if(gap.resumedAt_) writer.Int64(std::chrono::system_clock::to_time_t(*gap.resumedAt_));
+            else writer.Null();
+            writer.Bool(gap.uncertainStart_);
+            writer.EndArray();
+        }
+        writer.EndArray();
         writer.EndObject();
         std::cout << buffer.GetString() << '\n';
         return 0;

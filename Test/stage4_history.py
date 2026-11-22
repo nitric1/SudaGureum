@@ -51,8 +51,11 @@ def pagination_case(executable, directory, certificates):
     expected[110] = ("Sender", "* Sender waves <&>")
     try:
         with web_server(executable, directory, irc, values) as conn:
-            denied("/history?before=1")
-            check(not archive.exists(), "An anonymous earlier request opened the archive")
+            ping(irc, conn, values["irc_nickname"], "before-anonymous-storage-lock")
+            with closing(sqlite3.connect(archive)) as db:
+                db.execute("BEGIN EXCLUSIVE")
+                denied("/history?before=1")
+                db.rollback()
             with sender(irc, "Sender") as send:
                 for _, message in original:
                     send(values["irc_channel"], message)

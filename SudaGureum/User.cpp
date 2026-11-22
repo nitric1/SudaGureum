@@ -46,6 +46,8 @@ namespace SudaGureum
     {
         auto modifier = [this](Server &info)
         {
+            for(const auto &channel : info.channels_)
+                updateCollection(info, channel, std::nullopt);
             info.ircClient_ = ircClientPool_.connect(info.host_, info.port_, info.encoding_,
                 info.nicknames_, info.ssl_,
                 std::bind(&User::onIrcClientCreate, this, std::placeholders::_1));
@@ -80,6 +82,15 @@ namespace SudaGureum
         return archive_;
     }
 
+    CollectionInfo User::collectionInfo(const std::string &serverName, const std::string &channel)
+    {
+        // Keep the status and its write-failure indicator in one snapshot for HTTP workers.
+        std::lock_guard<std::mutex> lock(collectionStateLock_);
+        auto info = archive_.collectionInfo(serverName, channel);
+        if(collectionWriteFailures_.contains({serverName, channel})) info.state_ = CollectionInfo::Unknown;
+        return info;
+    }
+
     void User::onIrcClientCreate(IrcClient &ircClient)
     {
         auto bindEvent = [this](auto fn)
@@ -88,6 +99,7 @@ namespace SudaGureum
         };
 
         ircClient.onConnect += bindEvent(&User::onIrcClientConnect);
+        ircClient.onDisconnect += bindEvent(&User::onIrcClientDisconnect);
         ircClient.onServerMessage += bindEvent(&User::onIrcClientServerMessage);
         ircClient.onJoinChannel += bindEvent(&User::onIrcClientJoinChannel);
         ircClient.onPartChannel += bindEvent(&User::onIrcClientPartChannel);
@@ -125,10 +137,59 @@ namespace SudaGureum
 
     void User::onIrcClientJoinChannel(const IrcClient::JoinChannelArgs &args)
     {
+        if(!args.nickname_.empty()) return;
+        auto client = args.ircClient_.lock();
+        auto info = client ? serverInfo(client.get()) : nullptr;
+        if(!info) return;
+        for(const auto &channel : info->channels_)
+            if(client->sameChannel(channel, args.channel_))
+            {
+                collectingChannels_.emplace(info->name_, channel);
+                updateCollection(*info, channel, true);
+            }
     }
 
     void User::onIrcClientPartChannel(const IrcClient::PartChannelArgs &args)
     {
+        if(!args.nickname_.empty()) return;
+        auto client = args.ircClient_.lock();
+        auto info = client ? serverInfo(client.get()) : nullptr;
+        if(!info) return;
+        for(const auto &channel : info->channels_)
+            if(client->sameChannel(channel, args.channel_))
+            {
+                collectingChannels_.erase({info->name_, channel});
+                updateCollection(*info, channel, false);
+            }
+    }
+
+    void User::onIrcClientDisconnect(std::weak_ptr<IrcClient> ircClient)
+    {
+        auto client = ircClient.lock();
+        auto info = client ? serverInfo(client.get()) : nullptr;
+        if(!info) return;
+        for(const auto &channel : info->channels_)
+        {
+            collectingChannels_.erase({info->name_, channel});
+            updateCollection(*info, channel, false);
+        }
+    }
+
+    void User::updateCollection(const Server &server, const std::string &channel, std::optional<bool> active)
+    {
+        std::lock_guard<std::mutex> lock(collectionStateLock_);
+        try
+        {
+            if(active) archive_.setCollecting(server.name_, channel, *active);
+            else archive_.prepareCollection(server.name_, channel);
+            collectionWriteFailures_.erase({server.name_, channel});
+        }
+        catch(const std::exception &error)
+        {
+            collectionWriteFailures_.emplace(server.name_, channel);
+            Log::instance().error("Collection state write failed for user '{}' server '{}' channel '{}': {}",
+                userId_, server.name_, channel, error.what());
+        }
     }
 
     void User::onIrcClientChannelMessage(const IrcClient::ChannelMessageArgs &args)
@@ -153,6 +214,14 @@ namespace SudaGureum
         {
             return;
         }
+        if(!collectingChannels_.contains({info->name_, *channel})) return;
+
+        bool retryStateWrite;
+        {
+            std::lock_guard<std::mutex> lock(collectionStateLock_);
+            retryStateWrite = collectionWriteFailures_.contains({info->name_, *channel});
+        }
+        if(retryStateWrite) updateCollection(*info, *channel, true);
 
         LogLine logLine =
         {

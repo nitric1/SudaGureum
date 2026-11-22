@@ -4,6 +4,22 @@
 
 namespace SudaGureum
 {
+    struct CollectionGap
+    {
+        int64_t id_;
+        int64_t afterMessageId_;
+        std::chrono::system_clock::time_point stoppedAt_;
+        std::optional<std::chrono::system_clock::time_point> resumedAt_;
+        bool uncertainStart_;
+    };
+
+    struct CollectionInfo
+    {
+        enum State { Waiting, Collecting, Interrupted, Unknown };
+        State state_ = Waiting;
+        std::vector<CollectionGap> gaps_;
+    };
+
     struct LogLine
     {
         enum LogType
@@ -37,6 +53,9 @@ namespace SudaGureum
         std::vector<LogLine> readEarlierMessages(const std::string &serverName, const std::string &channel,
             int64_t beforeId, size_t lines);
         bool insert(const std::string &serverName, const std::string &channel, const LogLine &logLine);
+        void prepareCollection(const std::string &serverName, const std::string &channel);
+        void setCollecting(const std::string &serverName, const std::string &channel, bool active);
+        CollectionInfo collectionInfo(const std::string &serverName, const std::string &channel);
 
     private:
         std::string userId_;

@@ -189,12 +189,13 @@ def failure_case(executable, directory):
     irc = MappingIrc()
     values = settings(directory, irc, "#failures")
     archive = Path(values["data_path"]) / "Archive.db"
+    # Startup and own-JOIN state writes must tolerate the same unavailable storage.
+    blocked = Path(values["data_path"])
+    blocked.parent.mkdir(parents=True)
+    blocked.write_text("not a directory", encoding="ascii")
     try:
         with running(executable, directory, irc, values) as conn:
             # A failed first database construction must also leave the IRC worker running.
-            blocked = Path(values["data_path"])
-            blocked.parent.mkdir(parents=True)
-            blocked.write_text("not a directory", encoding="ascii")
             with sender(irc, "FailureSender") as send:
                 send(values["irc_channel"], "unavailable")
                 ping(irc, conn, values["irc_nickname"], "after-unavailable")
@@ -216,6 +217,9 @@ def failure_case(executable, directory):
                 eventually(lambda: len(rows(archive)) >= 2, "Collection stopped after a storage failure")
                 ping(irc, conn, values["irc_nickname"], "after-recovery")
         check([row[-1] for row in rows(archive)] == ["before-failures", "after-failures"], rows(archive))
+        with contextlib.closing(sqlite3.connect(archive)) as db:
+            check(db.execute("SELECT state FROM CollectionState").fetchone() == (2,),
+                  "Collection state did not recover before the final shutdown")
         output = (directory / "last-output.txt").read_text(encoding="utf-8")
         check(output.count("Archive write failed for user 'test owner' server 'test network' channel '#failures'") == 3, output)
         check("injected storage failure" in output and "no row inserted" in output, output)

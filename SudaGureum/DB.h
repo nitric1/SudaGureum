@@ -23,6 +23,9 @@ namespace SudaGureum
             size_t count, std::optional<int64_t> beforeId = std::nullopt);
         bool insertLog(const std::string &userId, const std::string &serverName, const std::string &channel,
             const LogLine &logLine);
+        void updateCollection(const std::string &userId, const std::string &serverName, const std::string &channel,
+            std::optional<bool> active);
+        CollectionInfo collectionInfo(const std::string &userId, const std::string &serverName, const std::string &channel);
 
     private:
         std::vector<LogLine> fetchLogs(SQLite::Statement &query);
