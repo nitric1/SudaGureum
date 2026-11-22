@@ -124,6 +124,30 @@ namespace SudaGureum
         return logs;
     }
 
+    std::vector<LogLine> ArchiveDB::fetchMessages(const std::string &userId, const std::string &serverName,
+        const std::string &channel, size_t count, std::optional<int64_t> beforeId)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        if(count == 0 || (beforeId && *beforeId <= 0))
+            return {};
+
+        SQLite::Statement query(db_,
+            "SELECT idx, userId, serverName, channel, logTime, nickname, logType, message FROM Log"
+            " WHERE userId = @userId AND serverName = @serverName AND channel = @channel"
+            " AND logType = @messageType" + std::string(beforeId ? " AND idx < @beforeId" : "") +
+            " ORDER BY idx DESC LIMIT @count");
+        query.bind("@userId", userId);
+        query.bind("@serverName", serverName);
+        query.bind("@channel", channel);
+        query.bind("@messageType", static_cast<int>(LogLine::PRIVMSG));
+        query.bind("@count", static_cast<int64_t>(count));
+        if(beforeId) query.bind("@beforeId", *beforeId);
+
+        auto logs = fetchLogs(query);
+        std::reverse(logs.begin(), logs.end());
+        return logs;
+    }
+
     std::vector<LogLine> ArchiveDB::fetchLogs(SQLite::Statement &query)
     {
         std::vector<LogLine> logs;
@@ -138,6 +162,7 @@ namespace SudaGureum
                 query.getColumn("nickname"),
                 static_cast<LogLine::LogType>(query.getColumn("logType").getInt()),
                 query.getColumn("message"),
+                query.getColumn("idx").getInt64(),
             });
         }
 

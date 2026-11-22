@@ -19,6 +19,8 @@ namespace SudaGureum
             std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end);
         std::vector<LogLine> fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
             std::chrono::system_clock::time_point end, size_t count, bool includeEnd, bool messagesOnly = false);
+        std::vector<LogLine> fetchMessages(const std::string &userId, const std::string &serverName, const std::string &channel,
+            size_t count, std::optional<int64_t> beforeId = std::nullopt);
         bool insertLog(const std::string &userId, const std::string &serverName, const std::string &channel,
             const LogLine &logLine);
 

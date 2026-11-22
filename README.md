@@ -38,6 +38,7 @@ Archive tests also require the test reader. Build it in a Visual Studio develope
 ```text
 msbuild Test/ArchiveRead.vcxproj /p:Configuration=Debug /p:Platform=x64
 python -B Test/stage2_integration.py <executable> --archive-reader x64/ArchiveRead/Debug/ArchiveRead.exe
+python -B Test/stage4_archive.py x64/ArchiveRead/Debug/ArchiveRead.exe
 ```
 
 Substitute `Release` for `Debug` when using a Release build.

@@ -6,7 +6,7 @@
 namespace
 {
     void writeLogs(rapidjson::Writer<rapidjson::StringBuffer> &writer,
-        const std::vector<SudaGureum::LogLine> &logs)
+        const std::vector<SudaGureum::LogLine> &logs, bool includeId = false)
     {
         writer.StartArray();
         for(const auto &line: logs)
@@ -16,6 +16,7 @@ namespace
             writer.String(line.nickname_);
             writer.Int(line.logType_);
             writer.String(line.message_);
+            if(includeId) writer.Int64(line.id_);
             writer.EndArray();
         }
         writer.EndArray();
@@ -24,9 +25,9 @@ namespace
 
 int NATIVE_MAIN_NAME(int argc, native_char_t **argv)
 {
-    if(argc != 4 || !std::filesystem::is_regular_file("Data/Archive.db"))
+    if((argc != 4 && argc != 5) || !std::filesystem::is_regular_file("Data/Archive.db"))
     {
-        std::cerr << "Usage: ArchiveRead <user> <server> <channel>; run beside an existing Data/Archive.db\n";
+        std::cerr << "Usage: ArchiveRead <user> <server> <channel> [before-id]; run beside an existing Data/Archive.db\n";
         return 1;
     }
     try
@@ -44,15 +45,37 @@ int NATIVE_MAIN_NAME(int argc, native_char_t **argv)
         auto server = argument(argv[2]);
         auto channel = argument(argv[3]);
         auto end = std::chrono::system_clock::now() + std::chrono::seconds(2);
+        std::optional<int64_t> beforeId;
+        if(argc == 5)
+        {
+            auto boundary = argument(argv[4]);
+            int64_t id = 0;
+            auto parsed = std::from_chars(boundary.data(), boundary.data() + boundary.size(), id);
+            if(parsed.ec != std::errc() || parsed.ptr != boundary.data() + boundary.size() || id <= 0)
+                throw std::invalid_argument("Invalid before-id");
+            beforeId = id;
+        }
+        auto range = user.archive().read(server, channel, std::chrono::system_clock::from_time_t(0), end);
+        auto recent = user.archive().read(server, channel, end, 4096, true);
 
         rapidjson::StringBuffer buffer;
         rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
         writer.StartObject();
         writer.Key("range");
-        writeLogs(writer, user.archive().read(server, channel,
-            std::chrono::system_clock::from_time_t(0), end));
+        writeLogs(writer, range);
         writer.Key("recent");
-        writeLogs(writer, user.archive().read(server, channel, end, 4096, true));
+        writeLogs(writer, recent);
+        writer.Key("rangeIds");
+        writer.StartArray();
+        for(const auto &line : range) writer.Int64(line.id_);
+        writer.EndArray();
+        writer.Key("recentIds");
+        writer.StartArray();
+        for(const auto &line : recent) writer.Int64(line.id_);
+        writer.EndArray();
+        writer.Key("messages");
+        writeLogs(writer, beforeId ? user.archive().readEarlierMessages(server, channel, *beforeId, 3) :
+            user.archive().readRecentMessages(server, channel, 3), true);
         writer.EndObject();
         std::cout << buffer.GetString() << '\n';
         return 0;

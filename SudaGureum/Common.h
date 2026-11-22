@@ -23,6 +23,7 @@
 #include <charconv>
 #include <chrono>
 #include <concepts>
+#include <cstdint>
 #include <cstring>
 #include <deque>
 #include <filesystem>
