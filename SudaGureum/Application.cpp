@@ -82,7 +82,7 @@ namespace SudaGureum
             return false;
         }
 
-        std::string htmlText(const std::string &text)
+        std::string htmlText(std::string_view text)
         {
             std::string escaped;
             for(char character : text)
@@ -98,6 +98,24 @@ namespace SudaGureum
                 }
             }
             return escaped;
+        }
+
+        std::string historyMessageHtml(const LogLine &message)
+        {
+            std::string_view text = message.message_;
+            if(!text.starts_with('\x01')) return htmlText(text);
+            text.remove_prefix(1);
+            // Accept a missing closing delimiter for truncated/split CTCP messages.
+            if(text.ends_with('\x01')) text.remove_suffix(1);
+            const auto space = text.find(' ');
+            if(text.find('\x01') != std::string_view::npos ||
+                !boost::iequals(text.substr(0, space), "ACTION"))
+                return htmlText(message.message_);
+
+            std::string action = "* " + message.nickname_;
+            if(space != std::string_view::npos)
+                action += " " + std::string(text.substr(space + 1));
+            return "<em>" + htmlText(action) + "</em>";
         }
 
         void recentHistory(const UserContext &context, const HttpRequest &request, HttpResponse &response)
@@ -129,7 +147,7 @@ namespace SudaGureum
                     "<thead><tr><th>Received (UTC)</th><th>Nickname</th><th>Message</th></tr></thead><tbody>";
                 for(const auto &message : messages)
                     body += "<tr><td>" + std::format("{:%F %T}", std::chrono::floor<std::chrono::seconds>(message.time_)) +
-                        "</td><td>" + htmlText(message.nickname_) + "</td><td><pre>" + htmlText(message.message_) + "</pre></td></tr>";
+                        "</td><td>" + htmlText(message.nickname_) + "</td><td><pre>" + historyMessageHtml(message) + "</pre></td></tr>";
                 body += "</tbody></table>";
             }
             webResponse(response, 200, body);

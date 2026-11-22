@@ -123,6 +123,55 @@ def restart_history_case(executable, directory, certificates):
     print("PASS: A/B before first sign-in, C while signed out, escaping, session isolation, no anonymous history, refresh and restart")
 
 
+def action_history_case(executable, directory, certificates):
+    irc = MappingIrc()
+    values = prepare(executable, directory, irc, certificates, "#actions")
+    archive = Path(values["data_path"]) / "Archive.db"
+    nickname = "Nick<>&\"'"
+    # Explicit wire/display pairs also cover command boundaries and empty actions.
+    cases = [
+        ("\x01ACTION waves\x01", f"* {nickname} waves"),
+        ("\x01ACTION <script>alert('x')</script> & \"구름\"\x01",
+         f"* {nickname} <script>alert('x')</script> & \"구름\""),
+        ("\x01aCtIoN waves\x01", f"* {nickname} waves"),
+        ("\x01ACTION split message", f"* {nickname} split message"),
+        ("\x01ACTION\x01", f"* {nickname}"),
+        ("\x01ACTION \x01", f"* {nickname} "),
+        ("\x01ACTION  spaced  \x01", f"* {nickname}  spaced  "),
+        ("ACTION waves", "ACTION waves"),
+        ("ACTION waves\x01", "ACTION waves\x01"),
+        ("\x01ACTIONABLE waves\x01", "\x01ACTIONABLE waves\x01"),
+        ("\x01VERSION\x01", "\x01VERSION\x01"),
+        ("prefix \x01ACTION waves\x01", "prefix \x01ACTION waves\x01"),
+        ("\x01ACTION waves\x01suffix", "\x01ACTION waves\x01suffix"),
+        ("\x01", "\x01"),
+        ("\x01\x01", "\x01\x01"),
+    ]
+    expected = [(nickname, displayed) for _, displayed in cases]
+    try:
+        with web_server(executable, directory, irc, values):
+            with sender(irc, nickname) as send:
+                for original, _ in cases:
+                    send(values["irc_channel"], original)
+            eventually(lambda: len(rows(archive)) == len(cases), "ACTION messages were not archived")
+            snapshot = rows(archive)
+            check([row[5:] for row in snapshot] == [(nickname, 5, raw) for raw, _ in cases],
+                  "ACTION collection changed original bodies or message types")
+            cookie = login(values)
+            before, body = history(cookie, expected)
+            check(body.count("<em>") == 7 and "<script>" not in body,
+                  "ACTION formatting or HTML escaping is incorrect")
+            history(cookie, expected)
+            check(rows(archive) == snapshot, "Displaying actions rewrote the archive")
+        # Existing archive bodies must render identically without a migration.
+        with web_server(executable, directory, irc, values):
+            after, _ = history(login(values), expected)
+            check(after == before and rows(archive) == snapshot, "Restart changed ACTION history")
+    finally:
+        irc.close()
+    print("PASS: ACTION emotes, plain text/other CTCP distinction, escaping, original storage, refresh and restart")
+
+
 def empty_and_recent_case(executable, directory, certificates):
     irc = MappingIrc()
     values = prepare(executable, directory, irc, certificates, "#empty")
@@ -179,7 +228,7 @@ def main():
         root = Path(temporary)
         certificate(root, args.openssl)
         for name, case in (("restart-a", restart_history_case), ("restart-b", restart_history_case),
-                           ("empty-recent", empty_and_recent_case)):
+                           ("empty-recent", empty_and_recent_case), ("actions", action_history_case)):
             directory = root / name
             directory.mkdir()
             case(args.executable.resolve(), directory, root)

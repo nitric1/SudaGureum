@@ -26,10 +26,10 @@ The configured `data_path` contains `User.db` for the account and `Archive.db` f
 Integration tests require Python 3, OpenSSL on PATH, and an unused HTTPS port 44444. They use temporary data directories and local IRC fixtures. Run them sequentially:
 
 ```text
-python Test/stage1_integration.py <executable>
-python Test/stage3_setup.py <executable>
-python Test/stage3_auth.py <executable>
-python Test/stage3_history.py <executable>
+python -B Test/stage1_integration.py <executable>
+python -B Test/stage3_setup.py <executable>
+python -B Test/stage3_auth.py <executable>
+python -B Test/stage3_history.py <executable>
 python -B Test/http_connections.py <executable>
 ```
 
@@ -37,7 +37,7 @@ Archive tests also require the test reader. Build it in a Visual Studio develope
 
 ```text
 msbuild Test/ArchiveRead.vcxproj /p:Configuration=Debug /p:Platform=x64
-python Test/stage2_integration.py <executable> --archive-reader x64/ArchiveRead/Debug/ArchiveRead.exe
+python -B Test/stage2_integration.py <executable> --archive-reader x64/ArchiveRead/Debug/ArchiveRead.exe
 ```
 
 Substitute `Release` for `Debug` when using a Release build.
