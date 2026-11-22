@@ -30,6 +30,7 @@ python -B Test/stage1_integration.py <executable>
 python -B Test/stage3_setup.py <executable>
 python -B Test/stage3_auth.py <executable>
 python -B Test/stage3_history.py <executable>
+python -B Test/stage4_history.py <executable>
 python -B Test/http_connections.py <executable>
 ```
 

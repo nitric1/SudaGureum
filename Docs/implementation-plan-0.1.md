@@ -10,7 +10,6 @@ Stage the change and its related tests, inspect `git diff --cached`, and build f
 
 ### Existing code for the remaining stages
 
-- **Stage 4.** Extend the authenticated history page and its archive query to read older pages. SQLite record IDs distinguish messages received in the same second. [Application.cpp](../SudaGureum/Application.cpp) · [Archive.cpp](../SudaGureum/Archive.cpp) · [DB.cpp](../SudaGureum/DB.cpp)
 - **Stage 5.** The IRC client handles its own JOIN separately from the `onJoinChannel` event it emits for another participant. Use the client's own JOIN to mark the start of collection and the connection pool to schedule retries. [IrcClient.cpp](../SudaGureum/IrcClient.cpp)
 
 ## Stage 1. Stay in the channel with the browser closed
@@ -54,7 +53,7 @@ Item 3.2 is complete. Run `python Test/stage3_setup.py <executable>` to check th
 
 Item 3.3 is complete. The [HTTPS authentication integration test](../Test/stage3_auth.py) exercises valid and invalid sign-ins through the form parser, malformed input and stored hashes, URL/body separation, plus/space/Unicode passwords, limits, secure cookie attributes, rotation, concurrent session lookup and logout, independent browser sessions, and process restart. It confirms that request logs contain no password or session key and that IRC still answers PING. The stage 1 HTTPS check now uses the public sign-in page.
 
-Stage 3 is complete. The [recent-history integration test](../Test/stage3_history.py) receives A/B before the first sign-in, receives C while signed out, refreshes, and signs in after restarting with the same archive. The persistence scenario runs in two separate directories. It verifies UTC receipt times, nicknames, message text and exact order, escaped HTML, session isolation, empty history and the latest 100 ordinary messages. Nonmessage rows and other users, servers and channels are excluded before applying the recent limit. Concurrent reads and IRC receipt leave the client responsive. Anonymous history requests do not open the archive database, and all history responses are marked `no-store`. Earlier history and collection gaps remain in stages 4 and 5.
+Stage 3 is complete. The [recent-history integration test](../Test/stage3_history.py) receives A/B before the first sign-in, receives C while signed out, refreshes, and signs in after restarting with the same archive. The persistence scenario runs in two separate directories. It verifies UTC receipt times, nicknames, message text and exact order, escaped HTML, session isolation, empty history and the latest 100 ordinary messages. Nonmessage rows and other users, servers and channels are excluded before applying the recent limit. Concurrent reads and IRC receipt leave the client responsive. Anonymous history requests do not open the archive database, and all history responses are marked `no-store`.
 
 ## Stage 4. Read earlier history without losing messages at page boundaries
 
@@ -66,6 +65,8 @@ Extend the authenticated view from stage 3. Stored receipt times have one-second
 | 4.2 Read earlier pages in the browser | Reuse the route and query parser and the authentication and display code from 3.4. Let the user continue into earlier history and refresh to see newly received messages. | Read all pages and compare the order and count with the sender's list. Check an invalid boundary value and direct access to an earlier page after sign-out. |
 
 Item 4.1 is complete. Recent message reads now follow stored IDs, and earlier reads use an exclusive ID boundary with the same account, server, channel and message-type filters. The existing time-range and count APIs retain their behavior and return each record's stored ID. The [archive pagination test](../Test/stage4_archive.py) uses the original database schema, sparse IDs above the 32-bit range and same-second messages to check complete pages, a short final page, mixed-record filtering and arrivals between reads. Run it with the test reader as described in the [README](../README.md).
+
+Stage 4 is complete. The authenticated history page links to earlier messages and returns to the latest page on refresh. The [history pagination integration test](../Test/stage4_history.py) compares all pages with 225 messages received through IRC, including an ACTION message on an earlier page, and receives another message during concurrent earlier-page reads. Existing mixed archives verify same-second boundaries, 64-bit IDs, filtering before the page limit, and both exact and short final pages. Invalid links return a private error page with a link back to the latest history. Earlier URLs require a valid session, including after sign-out and restart. Collection status, automatic re-entry and gaps remain in stage 5.
 
 ## Stage 5. Rejoin the channel and show gaps in the archive
 

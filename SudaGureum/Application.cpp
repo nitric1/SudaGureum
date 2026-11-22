@@ -118,7 +118,7 @@ namespace SudaGureum
             return "<em>" + htmlText(action) + "</em>";
         }
 
-        void recentHistory(const UserContext &context, const HttpRequest &request, HttpResponse &response)
+        void channelHistory(const UserContext &context, const HttpRequest &request, HttpResponse &response)
         {
             // History keys come only from the signed-in account and server configuration.
             auto user = Users::instance().user(context.userId());
@@ -127,29 +127,55 @@ namespace SudaGureum
                 redirect(response, "/login");
                 return;
             }
+            std::optional<int64_t> beforeId;
             if(!request.queries_.empty())
             {
-                webResponse(response, 400, "<p>This view does not accept query parameters.</p>");
-                return;
+                constexpr auto invalidLink = "<p>This history link is invalid.</p>"
+                    "<p><a href=\"/history\">Refresh to latest</a></p>";
+                auto boundary = request.queries_.find("before");
+                int64_t id = 0;
+                if(request.queries_.size() != 1 || boundary == request.queries_.end() ||
+                    boundary->second.empty() || !std::ranges::all_of(boundary->second,
+                        [](char c) { return c >= '0' && c <= '9'; }))
+                {
+                    webResponse(response, 400, invalidLink);
+                    return;
+                }
+                const auto &text = boundary->second;
+                auto parsed = std::from_chars(text.data(), text.data() + text.size(), id);
+                if(parsed.ec != std::errc() || parsed.ptr != text.data() + text.size() || id <= 0)
+                {
+                    webResponse(response, 400, invalidLink);
+                    return;
+                }
+                beforeId = id;
             }
             const auto &server = *user->servers().begin();
             const auto &channel = server.channels_.front();
-            auto messages = user->archive().readRecentMessages(server.name_, channel, 100);
+            // One extra matching row determines whether an earlier page exists.
+            constexpr size_t pageSize = 100;
+            auto messages = beforeId ? user->archive().readEarlierMessages(server.name_, channel, *beforeId, pageSize + 1) :
+                user->archive().readRecentMessages(server.name_, channel, pageSize + 1);
+            const bool hasEarlier = messages.size() > pageSize;
+            if(hasEarlier) messages.erase(messages.begin());
             std::string body = "<p>Signed in as " + htmlText(context.userId()) + "</p><h2>" +
                 htmlText(server.name_) + " / " + htmlText(channel) + "</h2>"
-                "<p><a href=\"/history\">Refresh</a></p>"
+                "<p><a href=\"/history\">Refresh to latest</a></p>"
                 "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>";
             if(messages.empty())
-                body += "<p>No messages have been received in this channel yet.</p>";
+                body += beforeId ? "<p>No earlier messages.</p>" : "<p>No messages have been received in this channel yet.</p>";
             else
             {
-                body += "<table><caption>Recent messages (up to 100)</caption>"
+                body += std::string("<table><caption>") + (beforeId ? "Earlier messages" : "Recent messages") +
+                    " (up to 100)</caption>"
                     "<thead><tr><th>Received (UTC)</th><th>Nickname</th><th>Message</th></tr></thead><tbody>";
                 for(const auto &message : messages)
                     body += "<tr><td>" + std::format("{:%F %T}", std::chrono::floor<std::chrono::seconds>(message.time_)) +
                         "</td><td>" + htmlText(message.nickname_) + "</td><td><pre>" + historyMessageHtml(message) + "</pre></td></tr>";
                 body += "</tbody></table>";
             }
+            if(hasEarlier)
+                body += "<p><a href=\"/history?before=" + std::to_string(messages.front().id_) + "\">Earlier messages</a></p>";
             webResponse(response, 200, body);
         }
 
@@ -419,7 +445,7 @@ namespace SudaGureum
                 if(!context.authorize(requestSession(request)))
                     signInPage(response);
                 else
-                    recentHistory(context, request, response);
+                    channelHistory(context, request, response);
                 return true;
             });
 
@@ -431,7 +457,7 @@ namespace SudaGureum
                 if(!context.authorize(requestSession(request)))
                     redirect(response, "/login");
                 else
-                    recentHistory(context, request, response);
+                    channelHistory(context, request, response);
                 return true;
             });
 
