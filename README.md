@@ -19,7 +19,7 @@ Open `https://localhost:44444/`, or use your server's hostname remotely. Use a c
 
 ## Data
 
-The configured `data_path` contains `User.db` for the account and `Archive.db` for messages. Keep `user_id`, `irc_server_name`, and the spelling of `irc_channel` stable: together they identify the stored history. IRC text uses UTF-8.
+The configured `data_path` contains `User.db` for the account and `Archive.db` for messages and collection intervals. Keep `user_id`, `irc_server_name`, and the spelling of `irc_channel` stable: together they identify the stored history. IRC text uses UTF-8.
 
 ## Testing
 
@@ -32,6 +32,7 @@ python -B Test/stage3_auth.py <executable>
 python -B Test/stage3_history.py <executable>
 python -B Test/stage4_history.py <executable>
 python -B Test/stage5_reconnect.py <executable>
+python -B Test/stage5_history.py <executable>
 python -B Test/http_connections.py <executable>
 ```
 

@@ -8,10 +8,6 @@ Treat each row as a candidate feature commit under the [repository commit guidel
 
 Stage the change and its related tests, inspect `git diff --cached`, and build from the sources to be committed. Run the applicable checks in the table before committing. Run the stage's completion scenarios on its final commit candidate. Record the result when verification alone completes an item.
 
-### Existing code for the remaining stages
-
-- **Stage 5.** The IRC client handles its own JOIN separately from the `onJoinChannel` event it emits for another participant. Use the client's own JOIN to mark the start of collection and the connection pool to schedule retries. [IrcClient.cpp](../SudaGureum/IrcClient.cpp)
-
 ## Stage 1. Stay in the channel with the browser closed
 
 Keep the existing executable and configuration file as the entry points. Use a local IRC server, a separate sending client, a test HTTPS certificate, and an empty temporary data directory. Reuse this setup through stage 5.
@@ -21,7 +17,7 @@ Keep the existing executable and configuration file as the entry points. Use a l
 | 1.1 Connect to the configured server and channel | Connect the existing `--config` option, `Configure`, `UserServerInfo`, and `Users::load`. Choose stable user and server identifiers for the archive. Document the host, port, TLS setting, nickname, and channel in the example configuration. Update the console sender to use the configured target so this intermediate build remains usable. | Change the settings and confirm the client joins the selected server and channel under the configured nickname. An invalid port or missing required value produces an explanation and stops startup. Verify that the connection uses the configured TLS setting. |
 | 1.2 Run and shut down independently of standard input | Remove the console send loop. Connect the existing Asio signal handling, IRC shutdown, HTTP server stop, and worker thread joins. | Start with standard input at EOF and the browser closed. Confirm the client stays connected and answers PING. Request shutdown, verify both IRC and HTTP stop, and restart with the same configuration. |
 
-Stage 1 is complete. The repeatable [local integration test](../Test/stage1_integration.py) covers configured plain TCP and TLS connections, a UTF-8 nickname, missing and invalid settings, incoming messages from a separate client, PING with standard input at EOF, HTTPS, and shutdown followed by restart with the unchanged configuration and listener. It also covers active HTTPS connections and shutdown during an unresponsive IRC TLS connection or stalled TLS handshake. The intermediate item 1.1 commit retains and tests the configured console sender; item 1.2 removes it. Archiving, authentication, and automatic reconnection remain in their later stages.
+Stage 1 is complete. The repeatable [local integration test](../Test/stage1_integration.py) covers configured plain TCP and TLS connections, a UTF-8 nickname, missing and invalid settings, incoming messages from a separate client, PING with standard input at EOF, HTTPS, and shutdown followed by restart with the unchanged configuration and listener. It also covers active HTTPS connections and shutdown during an unresponsive IRC TLS connection or stalled TLS handshake. The intermediate item 1.1 commit retains and tests the configured console sender; item 1.2 removes it.
 
 ## Stage 2. Archive channel messages and read them after a restart
 
@@ -34,7 +30,7 @@ This stage depends on joining the configured channel in stage 1. It can be teste
 
 Stage 2 is complete. The [archive integration test](../Test/stage2_integration.py) checks ordinary channel messages, receipt times, nicknames, text, order, exact counts, private-message and unconfigured-channel exclusion, and UTF-8 data paths. It exercises default RFC1459 casing, advertised ASCII and strict RFC1459 mappings, mapping replacement/removal, and exact matching for unknown mappings. Database creation failures, SQLite exceptions, and unsuccessful inserts are reported without stopping PING handling or later collection.
 
-The test restarts the executable with the same configuration and `Archive.db`, confirms that A and B retain all stored fields and IDs, and verifies that C follows them once. The test-only [archive reader](../Test/archive_read.cpp) invokes both existing `Archive::read` overloads before shutdown, after reopening, and after restart; it also checks user, server, and channel isolation. The complete persistence scenario runs again in a separate temporary directory. The [reader project](../Test/ArchiveRead.vcxproj) reuses the executable's sources and build settings with its own entry point and output directory. See the [README](../README.md) for commands. Web history and authentication remain in stage 3.
+The test restarts the executable with the same configuration and `Archive.db`, confirms that A and B retain all stored fields and IDs, and verifies that C follows them once. The test-only [archive reader](../Test/archive_read.cpp) invokes both existing `Archive::read` overloads before shutdown, after reopening, and after restart; it also checks user, server, and channel isolation. The complete persistence scenario runs again in a separate temporary directory. The [reader project](../Test/ArchiveRead.vcxproj) reuses the executable's sources and build settings with its own entry point and output directory. See the [README](../README.md) for commands.
 
 ## Stage 3. Sign in and read recent messages
 
@@ -66,7 +62,7 @@ Extend the authenticated view from stage 3. Stored receipt times have one-second
 
 Item 4.1 is complete. Recent message reads now follow stored IDs, and earlier reads use an exclusive ID boundary with the same account, server, channel and message-type filters. The existing time-range and count APIs retain their behavior and return each record's stored ID. The [archive pagination test](../Test/stage4_archive.py) uses the original database schema, sparse IDs above the 32-bit range and same-second messages to check complete pages, a short final page, mixed-record filtering and arrivals between reads. Run it with the test reader as described in the [README](../README.md).
 
-Stage 4 is complete. The authenticated history page links to earlier messages and returns to the latest page on refresh. The [history pagination integration test](../Test/stage4_history.py) compares all pages with 225 messages received through IRC, including an ACTION message on an earlier page, and receives another message during concurrent earlier-page reads. Existing mixed archives verify same-second boundaries, 64-bit IDs, filtering before the page limit, and both exact and short final pages. Invalid links return a private error page with a link back to the latest history. Earlier URLs require a valid session, including after sign-out and restart. Collection status, automatic re-entry and gaps remain in stage 5.
+Stage 4 is complete. The authenticated history page links to earlier messages and returns to the latest page on refresh. The [history pagination integration test](../Test/stage4_history.py) compares all pages with 225 messages received through IRC, including an ACTION message on an earlier page, and receives another message during concurrent earlier-page reads. Existing mixed archives verify same-second boundaries, 64-bit IDs, filtering before the page limit, and both exact and short final pages. Invalid links return a private error page with a link back to the latest history. Earlier URLs require a valid session, including after sign-out and restart.
 
 ## Stage 5. Rejoin the channel and show gaps in the archive
 
@@ -84,7 +80,11 @@ The [collection lifecycle test](../Test/stage5_collection.py) checks held JOIN c
 
 Item 5.2 is complete. The connection pool retains one logical client and retries failed attempts after three seconds. Every attempt owns its resolver, socket, parser and receive buffer until its callbacks finish; callbacks from an earlier attempt cannot change the replacement connection. Registration rejoins the configured channel automatically, while collection still waits for its own JOIN confirmation. Shutdown cancels pending retries and resolution and aborts unfinished TCP or TLS connections.
 
-The [reconnection integration test](../Test/stage5_reconnect.py) checks delayed initial connection failure, starting the IRC listener later, TCP and TLS transport loss with queued writes, repeated failed retries, one automatic re-entry and one D, temporary nickname refusal, resolver errors, history availability during an outage, and shutdown while a retry is pending. The stage 1 TLS and stalled-handshake shutdown checks also pass with reconnection enabled. Authenticated status and gap display remain in item 5.3.
+The [reconnection integration test](../Test/stage5_reconnect.py) checks delayed initial connection failure, starting the IRC listener later, TCP and TLS transport loss with queued writes, repeated failed retries, one automatic re-entry and one D, temporary nickname refusal, resolver errors, history availability during an outage, and shutdown while a retry is pending. The stage 1 TLS and stalled-handshake shutdown checks also pass with reconnection enabled.
+
+Item 5.3 is complete. Authenticated history shows whether collection is waiting for its first JOIN, active, stopped, or unavailable after a failed status update. Every page retains the UTC interruption intervals independently of the message limit, including open intervals and uncertain starts after an unclean exit. Context links include the last message before each interruption without exposing archive IDs in the page text.
+
+The [collection history test](../Test/stage5_history.py) checks history availability during outages, open and closed intervals with the same anchor, all pages of 225 messages, context at page boundaries, later sign-in, restart, crash uncertainty, zero and maximum signed ID anchors, user/server/channel isolation, and status storage failure followed by recovery. All history, status and gap responses require authentication and retain the existing `no-store` policy.
 
 ## Release acceptance
 
@@ -95,4 +95,6 @@ The [reconnection integration test](../Test/stage5_reconnect.py) checks delayed 
 | 3. Read earlier history and refresh | In 4.2, check same-second page boundaries and compare the order and count of the full history and newly received messages. |
 | 4. Recover the connection | In 5.3, read history during an outage, observe automatic re-entry, receive D, and confirm the gap is visible on a later sign-in. |
 
-At the end of 5.3, run all four scenarios again against the same build. Use those results to plan replies from the browser for the next version.
+Stage 5 and all four release acceptance criteria passed on the same Release build using a local IRC server, a separate sending client and Chrome. The browser scenario retained A/B/C through sign-out and restart, read all 225 messages across three pages with same-second boundaries, and showed outage history, automatic re-entry, one D, and the closed interval on later sign-in. Interruption context links included the last pre-gap message. The final stage 1–5, authentication and HTTP integration suites also passed.
+
+The next priority is a plan for browser replies, including how sent messages and delivery failures appear in history.

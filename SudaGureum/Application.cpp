@@ -118,6 +118,46 @@ namespace SudaGureum
             return "<em>" + htmlText(action) + "</em>";
         }
 
+        std::string collectionHtml(const CollectionInfo &collection)
+        {
+            std::string body = "<section aria-label=\"Collection status\"><p>";
+            switch(collection.state_)
+            {
+            case CollectionInfo::Waiting: body += "Waiting to join the channel for the first time."; break;
+            case CollectionInfo::Collecting: body += "Collecting messages."; break;
+            case CollectionInfo::Interrupted: body += "Collection stopped. Waiting to rejoin the channel."; break;
+            default: body += "Collection status is unavailable. Check the server logs."; break;
+            }
+            body += "</p></section>";
+            if(collection.gaps_.empty()) return body;
+            auto utc = [](std::chrono::system_clock::time_point time)
+            {
+                return std::format("{:%F %T} UTC", std::chrono::floor<std::chrono::seconds>(time));
+            };
+            body += "<section aria-label=\"Collection interruptions\"><h3>Collection interruptions (UTC)</h3>"
+                "<p>Messages sent while collection was stopped may be missing.</p><ol>";
+            for(const auto &gap : collection.gaps_)
+            {
+                body += "<li>";
+                if(gap.uncertainStart_)
+                    body += "Last confirmed activity: " + utc(gap.stoppedAt_) + ". The interruption time is unknown. ";
+                else
+                    body += "Collection stopped: " + utc(gap.stoppedAt_) + ". ";
+                body += gap.resumedAt_ ? "Resumed: " + utc(*gap.resumedAt_) + ". " : "Not yet resumed. ";
+                if(gap.afterMessageId_ == 0)
+                    body += "Before the first archived message.";
+                else
+                {
+                    // Include the last pre-interruption message without overflowing an ID boundary.
+                    const auto target = gap.afterMessageId_ == std::numeric_limits<int64_t>::max() ? std::string("/history") :
+                        "/history?before=" + std::to_string(gap.afterMessageId_ + 1);
+                    body += "<a href=\"" + target + "\">Messages before this interruption</a>";
+                }
+                body += "</li>";
+            }
+            return body + "</ol></section>";
+        }
+
         void channelHistory(const UserContext &context, const HttpRequest &request, HttpResponse &response)
         {
             // History keys come only from the signed-in account and server configuration.
@@ -162,6 +202,7 @@ namespace SudaGureum
                 htmlText(server.name_) + " / " + htmlText(channel) + "</h2>"
                 "<p><a href=\"/history\">Refresh to latest</a></p>"
                 "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>";
+            body += collectionHtml(user->collectionInfo(server.name_, channel));
             if(messages.empty())
                 body += beforeId ? "<p>No earlier messages.</p>" : "<p>No messages have been received in this channel yet.</p>";
             else
