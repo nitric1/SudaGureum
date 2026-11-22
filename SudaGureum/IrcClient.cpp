@@ -77,6 +77,21 @@ namespace SudaGureum
         {'~', 'q'}, {'&', 'a'}, {'@', 'o'}, {'%', 'h'}, {'+', 'v'}
     };
 
+    struct IrcClient::Attempt
+    {
+        asio::ip::tcp::resolver resolver_;
+        std::shared_ptr<SocketBase> socket_;
+        IrcParser parser_;
+        std::array<char, 65536> buffer_{};
+
+        Attempt(asio::io_context &ioc, bool ssl)
+            : resolver_(ioc)
+            , socket_(ssl ? std::shared_ptr<SocketBase>(std::make_shared<TcpSslSocket>(ioc)) :
+                std::shared_ptr<SocketBase>(std::make_shared<TcpSocket>(ioc)))
+        {
+        }
+    };
+
     std::string IrcClient::getNicknameFromPrefix(std::string prefix)
     {
         size_t userPrefixPos = prefix.find("!");
@@ -98,15 +113,15 @@ namespace SudaGureum
         : pool_(pool)
         , connectionId_(connectionId)
         , ioc_(pool.ioc_)
-        , bufferToRead_()
         , inWrite_(false)
         , nicknamePrefixMap_(DefaultNicknamePrefixMap)
         , connectBeginning_(false)
         , currentNicknameIndex_(0)
         , quitReady_(false)
         , connected_(false)
-        , closed_(false)
+        , closed_(true)
         , closeTimer_(ioc_)
+        , retryTimer_(ioc_)
     {
     }
 
@@ -192,33 +207,59 @@ namespace SudaGureum
 
         encoding_ = std::move(encoding);
         nicknameCandidates_ = std::move(nicknames);
+        host_ = host;
+        port_ = port;
+        ssl_ = ssl;
+        startAttempt();
+    }
+
+    void IrcClient::startAttempt()
+    {
+        if(quitReady_ || !closed_) return;
+        closed_ = false;
+        connected_ = false;
+        connectBeginning_ = false;
         currentNicknameIndex_ = 0;
+        nickname_.clear();
+        serverOptions_.clear();
+        channelModes_ = {};
+        channelTypes_.clear();
+        nicknamePrefixMap_ = DefaultNicknamePrefixMap;
+        channels_.clear();
+        {
+            std::lock_guard<std::mutex> lock(bufferWriteLock_);
+            bufferToWrite_.clear();
+        }
+        inWrite_ = false;
+        auto attempt = std::make_shared<Attempt>(ioc_, ssl_);
+        attempt_ = attempt;
 
-        asio::ip::tcp::resolver resolver(ioc_);
-        auto endpoints = resolver.resolve(host, fmt::format_int(port).str());
-
-        if(ssl)
-            socket_ = std::make_shared<TcpSslSocket>(ioc_);
-        else
-            socket_ = std::make_shared<TcpSocket>(ioc_);
-        socket_->asyncConnect(endpoints,
-            [self = shared_from_this()](const std::error_code &ec, asio::ip::tcp::endpoint endpoint)
+        attempt->resolver_.async_resolve(host_, fmt::format_int(port_).str(),
+            [self = shared_from_this(), attempt](const std::error_code &ec, asio::ip::tcp::resolver::results_type endpoints)
             {
-                if(self->quitReady_)
-                    return;
+                if(self->attempt_ != attempt || self->closed_) return;
                 if(ec)
                 {
-                    Log::instance().warn("IrcClient[{}]: connect failed: {}", static_cast<void *>(self.get()), ec.message());
+                    Log::instance().warn("IrcClient[{}]: resolve failed: {}", static_cast<void *>(self.get()), ec.message());
                     self->forceClose();
+                    return;
                 }
-                else
-                {
-                    self->connected_ = true;
-                    self->connectBeginning_ = true;
-                    self->sendMessage(IrcMessage("USER", {self->nicknameCandidates_[0], "0", "*", self->nicknameCandidates_[0]}));
-                    self->nickname(self->nicknameCandidates_[0]);
-                    self->read();
-                }
+                attempt->socket_->asyncConnect(std::move(endpoints),
+                    [self, attempt](const std::error_code &connectError, asio::ip::tcp::endpoint)
+                    {
+                        if(self->attempt_ != attempt || self->closed_) return;
+                        if(connectError)
+                        {
+                            Log::instance().warn("IrcClient[{}]: connect failed: {}", static_cast<void *>(self.get()), connectError.message());
+                            self->forceClose();
+                            return;
+                        }
+                        self->connected_ = true;
+                        self->connectBeginning_ = true;
+                        self->sendMessage(IrcMessage("USER", {self->nicknameCandidates_[0], "0", "*", self->nicknameCandidates_[0]}));
+                        self->nickname(self->nicknameCandidates_[0]);
+                        self->read();
+                    });
             });
     }
 
@@ -227,7 +268,7 @@ namespace SudaGureum
         ++ currentNicknameIndex_;
         if(nicknameCandidates_.size() <= currentNicknameIndex_)
         {
-            close();
+            forceClose();
             // XXX: or random nickname?
             return;
         }
@@ -237,19 +278,18 @@ namespace SudaGureum
 
     void IrcClient::read()
     {
-        socket_->asyncReadSome(
-            asio::buffer(bufferToRead_),
-            std::bind(
-                std::mem_fn(&IrcClient::handleRead),
-                shared_from_this(),
-                StdAsioPlaceholders::error,
-                StdAsioPlaceholders::bytesTransferred
-            )
-        );
+        auto attempt = attempt_;
+        if(!attempt || closed_) return;
+        attempt->socket_->asyncReadSome(asio::buffer(attempt->buffer_),
+            [self = shared_from_this(), attempt](const std::error_code &ec, size_t count)
+            {
+                self->handleRead(attempt, ec, count);
+            });
     }
 
     void IrcClient::sendMessage(const IrcMessage &message)
     {
+        if(closed_ || !attempt_) return;
         {
             std::string encoded = encodeMessage(message);
             Log::instance().info("{}>>> {}", nickname_, encoded);
@@ -264,6 +304,8 @@ namespace SudaGureum
     void IrcClient::write()
     {
         std::lock_guard<std::mutex> lock(writeLock_);
+        auto attempt = attempt_;
+        if(closed_ || !attempt) return;
 
         if(inWrite_.exchange(true))
         {
@@ -284,15 +326,12 @@ namespace SudaGureum
         {
             auto messagePtr = std::make_shared<std::string>(std::move(message));
 
-            socket_->asyncWrite(
+            attempt->socket_->asyncWrite(
                 asio::buffer(*messagePtr, messagePtr->size()),
-                std::bind(
-                    std::mem_fn(&IrcClient::handleWrite),
-                    shared_from_this(),
-                    StdAsioPlaceholders::error,
-                    StdAsioPlaceholders::bytesTransferred,
-                    messagePtr
-                )
+                [self = shared_from_this(), attempt, messagePtr](const std::error_code &ec, size_t count)
+                {
+                    self->handleWrite(attempt, ec, count);
+                }
             );
         }
         else
@@ -306,6 +345,7 @@ namespace SudaGureum
         if(quitReady_)
             return;
         quitReady_ = true;
+        retryTimer_.cancel();
         if(!connected_)
         {
             forceClose();
@@ -327,10 +367,14 @@ namespace SudaGureum
         if(closed_)
             return;
         closed_ = true;
-        quitReady_ = true;
         connected_ = false;
         closeTimer_.cancel();
-        socket_->abort();
+        if(attempt_)
+        {
+            attempt_->resolver_.cancel();
+            attempt_->socket_->abort();
+            attempt_.reset();
+        }
         onDisconnect(shared_from_this());
         pool_.closed(shared_from_this());
     }
@@ -368,8 +412,9 @@ namespace SudaGureum
         return participant;
     }
 
-    void IrcClient::handleRead(const std::error_code &ec, size_t bytesTransferred)
+    void IrcClient::handleRead(const std::shared_ptr<Attempt> &attempt, const std::error_code &ec, size_t bytesTransferred)
     {
+        if(attempt_ != attempt || closed_) return;
         if(ec)
         {
             if(!quitReady_)
@@ -380,8 +425,11 @@ namespace SudaGureum
             return;
         }
 
-        if(!parser_.parse(std::string(bufferToRead_.begin(), bufferToRead_.begin() + bytesTransferred),
-            std::bind(&IrcClient::procMessage, this, std::placeholders::_1)))
+        if(!attempt->parser_.parse(std::string(attempt->buffer_.begin(), attempt->buffer_.begin() + bytesTransferred),
+            [this, &attempt](const IrcMessage &message)
+            {
+                if(attempt_ == attempt && !closed_) procMessage(message);
+            }))
         {
             Log::instance().warn("IrcClient[{}]: invalid message received", static_cast<void *>(this));
             forceClose();
@@ -394,9 +442,9 @@ namespace SudaGureum
         }
     }
 
-    void IrcClient::handleWrite(const std::error_code &ec, size_t bytesTransferred,
-        const std::shared_ptr<std::string> &messagePtr)
+    void IrcClient::handleWrite(const std::shared_ptr<Attempt> &attempt, const std::error_code &ec, size_t bytesTransferred)
     {
+        if(attempt_ != attempt || closed_) return;
         inWrite_ = false;
 
         if(ec)
@@ -793,6 +841,7 @@ namespace SudaGureum
         decltype(clients_) clients;
         {
             std::lock_guard<std::mutex> lock(clientsLock_);
+            stopping_ = true;
             clients.swap(clients_);
         }
         for(auto &p: clients)
@@ -807,7 +856,17 @@ namespace SudaGureum
         auto it = clients_.find(client->connectionId_);
         if(it != clients_.end())
         {
-            clients_.erase(it);
+            if(stopping_ || client->quitReady_)
+            {
+                clients_.erase(it);
+                return;
+            }
+            // Retain one logical client; only its inactive attempt is replaced after the delay.
+            client->retryTimer_.expires_after(std::chrono::seconds(3));
+            client->retryTimer_.async_wait([this, client](const std::error_code &ec)
+            {
+                if(!ec && !stopping_ && !client->quitReady_) client->startAttempt();
+            });
         }
     }
 }

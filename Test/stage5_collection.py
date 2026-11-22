@@ -20,23 +20,31 @@ from stage3_setup import PASSWORD, setup
 class RecoveryIrc(MappingIrc):
     """The collector's JOIN confirmation, transport and listener can be controlled separately."""
 
-    def __init__(self, hold_joins=False, nickname="Collector"):
+    def __init__(self, hold_joins=False, nickname="Collector", reject_registrations=0, tls_context=None):
         self.hold_joins = hold_joins
         self.nickname = nickname
         self.pending_joins = []
+        self.reject_registrations = reject_registrations
         super().__init__()
+        self.context = tls_context
 
     def accept(self):
         listener = self.listener
         while True:
             try:
                 conn, _ = listener.accept()
+                if self.context:
+                    conn = self.context.wrap_socket(conn, server_side=True)
                 self.connections.append(conn)
                 threading.Thread(target=self.read, args=(conn,), daemon=True).start()
             except OSError:
                 return
 
     def send(self, conn, data):
+        if self.reject_registrations and data.startswith(b":local 001 "):
+            self.reject_registrations -= 1
+            super().send(conn, f":local 433 * {self.nickname} :Nickname temporarily in use\r\n".encode())
+            return
         if self.hold_joins and data.startswith(f":{self.nickname}!".encode()) and b" JOIN " in data:
             with self.changed:
                 self.pending_joins.append((conn, data))
@@ -111,7 +119,8 @@ def application(executable, directory, values, clean_exit=True):
     write_config(directory / "test.conf", values)
     process = launch(executable, directory / "test.conf", directory)
     chunks = []
-    reader = threading.Thread(target=lambda: chunks.append(process.stdout.read()), daemon=True)
+    process.fixture_output = chunks
+    reader = threading.Thread(target=lambda: chunks.extend(iter(process.stdout.readline, b"")), daemon=True)
     reader.start()
     try:
         yield process

@@ -138,6 +138,7 @@ namespace SudaGureum
         IrcClient &operator =(const IrcClient &) = delete;
 
     private:
+        struct Attempt;
         IrcClient(IrcClientPool &pool, size_t connectionId);
 
     public:
@@ -170,6 +171,7 @@ namespace SudaGureum
     private:
         void connect(const std::string &host, uint16_t port, std::string encoding,
             std::vector<std::string> nicknames, bool ssl);
+        void startAttempt();
         void tryNextNickname();
         void read();
         void sendMessage(const IrcMessage &message);
@@ -181,8 +183,8 @@ namespace SudaGureum
         Participant parseParticipant(const std::string &nicknameWithPrefix) const;
 
     private:
-        void handleRead(const std::error_code &ec, size_t bytesTransferred);
-        void handleWrite(const std::error_code &ec, size_t bytesTransferred, const std::shared_ptr<std::string> &messagePtr);
+        void handleRead(const std::shared_ptr<Attempt> &attempt, const std::error_code &ec, size_t bytesTransferred);
+        void handleWrite(const std::shared_ptr<Attempt> &attempt, const std::error_code &ec, size_t bytesTransferred);
         void handleCloseTimeout(const std::error_code &ec);
         void procMessage(const IrcMessage &message);
 
@@ -190,12 +192,12 @@ namespace SudaGureum
         IrcClientPool &pool_;
         size_t connectionId_;
         asio::io_context &ioc_;
-        std::shared_ptr<SocketBase> socket_;
+        std::shared_ptr<Attempt> attempt_;
+        std::string host_;
+        uint16_t port_ = 0;
+        bool ssl_ = false;
 
         std::string encoding_;
-
-        IrcParser parser_;
-        std::array<char, 65536> bufferToRead_;
 
         std::mutex bufferWriteLock_;
         std::deque<std::string> bufferToWrite_;
@@ -219,6 +221,7 @@ namespace SudaGureum
         bool connected_;
         bool closed_;
         asio::basic_waitable_timer<std::chrono::steady_clock> closeTimer_;
+        asio::steady_timer retryTimer_;
 
         friend class IrcClientPool;
     };
@@ -245,6 +248,7 @@ namespace SudaGureum
         std::mutex clientsLock_;
         std::unordered_map<size_t, std::shared_ptr<IrcClient>> clients_;
         std::atomic<size_t> nextConnectionId_;
+        bool stopping_ = false;
 
         friend class IrcClient;
     };
