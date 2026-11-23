@@ -76,6 +76,7 @@ namespace SudaGureum
         void onIrcClientConnect(std::weak_ptr<IrcClient> ircClient);
         void onIrcClientDisconnect(std::weak_ptr<IrcClient> ircClient);
         void updateCollection(const Server &server, const std::string &channel, std::optional<bool> active);
+        void flushCollection(const std::string &serverName, const std::string &channel); // Caller holds collectionStateLock_.
         void onIrcClientServerMessage(const IrcClient::ServerMessageArgs &args);
         void onIrcClientJoinChannel(const IrcClient::JoinChannelArgs &args);
         void onIrcClientPartChannel(const IrcClient::PartChannelArgs &args);
@@ -90,7 +91,7 @@ namespace SudaGureum
         Archive archive_;
         std::set<std::pair<std::string, std::string>> collectingChannels_;
         std::mutex collectionStateLock_;
-        std::set<std::pair<std::string, std::string>> collectionWriteFailures_;
+        std::map<std::pair<std::string, std::string>, std::deque<CollectionTransition>> pendingCollection_;
     };
 
     class UserContext

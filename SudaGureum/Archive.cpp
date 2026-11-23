@@ -28,7 +28,7 @@ namespace SudaGureum
         return ArchiveDB::instance().fetchLogs(userId_, serverName, channel, end, lines, includeEnd);
     }
 
-    bool Archive::insert(const std::string &serverName, const std::string &channel,
+    std::optional<int64_t> Archive::insert(const std::string &serverName, const std::string &channel,
         const LogLine &logLine)
     {
         return ArchiveDB::instance().insertLog(userId_, serverName, channel, logLine);
@@ -45,14 +45,10 @@ namespace SudaGureum
         return ArchiveDB::instance().fetchMessages(userId_, serverName, channel, lines, beforeId);
     }
 
-    void Archive::prepareCollection(const std::string &serverName, const std::string &channel)
+    void Archive::updateCollection(const std::string &serverName, const std::string &channel,
+        const CollectionTransition &transition)
     {
-        ArchiveDB::instance().updateCollection(userId_, serverName, channel, std::nullopt);
-    }
-
-    void Archive::setCollecting(const std::string &serverName, const std::string &channel, bool active)
-    {
-        ArchiveDB::instance().updateCollection(userId_, serverName, channel, active);
+        ArchiveDB::instance().updateCollection(userId_, serverName, channel, transition);
     }
 
     CollectionInfo Archive::collectionInfo(const std::string &serverName, const std::string &channel)

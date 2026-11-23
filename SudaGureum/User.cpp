@@ -86,8 +86,9 @@ namespace SudaGureum
     {
         // Keep the status and its write-failure indicator in one snapshot for HTTP workers.
         std::lock_guard<std::mutex> lock(collectionStateLock_);
+        flushCollection(serverName, channel);
         auto info = archive_.collectionInfo(serverName, channel);
-        if(collectionWriteFailures_.contains({serverName, channel})) info.state_ = CollectionInfo::Unknown;
+        if(pendingCollection_.contains({serverName, channel})) info.state_ = CollectionInfo::Unknown;
         return info;
     }
 
@@ -178,17 +179,31 @@ namespace SudaGureum
     void User::updateCollection(const Server &server, const std::string &channel, std::optional<bool> active)
     {
         std::lock_guard<std::mutex> lock(collectionStateLock_);
+        const auto now = std::chrono::system_clock::now();
+        auto &pending = pendingCollection_[{server.name_, channel}];
+        if(pending.empty() || pending.back().active_ != active)
+            pending.push_back({active, now, std::nullopt, now});
+        flushCollection(server.name_, channel);
+    }
+
+    void User::flushCollection(const std::string &serverName, const std::string &channel)
+    {
+        auto it = pendingCollection_.find({serverName, channel});
+        if(it == pendingCollection_.end()) return;
         try
         {
-            if(active) archive_.setCollecting(server.name_, channel, *active);
-            else archive_.prepareCollection(server.name_, channel);
-            collectionWriteFailures_.erase({server.name_, channel});
+            auto &pending = it->second;
+            while(!pending.empty())
+            {
+                archive_.updateCollection(serverName, channel, pending.front());
+                pending.pop_front();
+            }
+            pendingCollection_.erase(it);
         }
         catch(const std::exception &error)
         {
-            collectionWriteFailures_.emplace(server.name_, channel);
             Log::instance().error("Collection state write failed for user '{}' server '{}' channel '{}': {}",
-                userId_, server.name_, channel, error.what());
+                userId_, serverName, channel, error.what());
         }
     }
 
@@ -216,13 +231,6 @@ namespace SudaGureum
         }
         if(!collectingChannels_.contains({info->name_, *channel})) return;
 
-        bool retryStateWrite;
-        {
-            std::lock_guard<std::mutex> lock(collectionStateLock_);
-            retryStateWrite = collectionWriteFailures_.contains({info->name_, *channel});
-        }
-        if(retryStateWrite) updateCollection(*info, *channel, true);
-
         LogLine logLine =
         {
             std::chrono::system_clock::now(),
@@ -233,7 +241,18 @@ namespace SudaGureum
 
         try
         {
-            if(!archive_.insert(info->name_, *channel, logLine))
+            std::lock_guard<std::mutex> lock(collectionStateLock_);
+            flushCollection(info->name_, *channel);
+            auto id = archive_.insert(info->name_, *channel, logLine);
+            auto it = pendingCollection_.find({info->name_, *channel});
+            if(id && it != pendingCollection_.end())
+            {
+                // A delayed gap must still point to history before this receipt.
+                for(auto &transition : it->second)
+                    if(!transition.firstLaterMessageId_) transition.firstLaterMessageId_ = *id;
+                it->second.back().lastActivity_ = logLine.time_;
+            }
+            if(!id)
             {
                 Log::instance().error("Archive write failed for user '{}' server '{}' channel '{}': no row inserted",
                     userId_, info->name_, *channel);

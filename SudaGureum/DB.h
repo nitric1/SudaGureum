@@ -21,10 +21,10 @@ namespace SudaGureum
             std::chrono::system_clock::time_point end, size_t count, bool includeEnd, bool messagesOnly = false);
         std::vector<LogLine> fetchMessages(const std::string &userId, const std::string &serverName, const std::string &channel,
             size_t count, std::optional<int64_t> beforeId = std::nullopt);
-        bool insertLog(const std::string &userId, const std::string &serverName, const std::string &channel,
+        std::optional<int64_t> insertLog(const std::string &userId, const std::string &serverName, const std::string &channel,
             const LogLine &logLine);
         void updateCollection(const std::string &userId, const std::string &serverName, const std::string &channel,
-            std::optional<bool> active);
+            const CollectionTransition &transition);
         CollectionInfo collectionInfo(const std::string &userId, const std::string &serverName, const std::string &channel);
 
     private:

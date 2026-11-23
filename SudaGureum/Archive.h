@@ -4,6 +4,14 @@
 
 namespace SudaGureum
 {
+    struct CollectionTransition
+    {
+        std::optional<bool> active_; // No value means startup after a possible unclean exit.
+        std::chrono::system_clock::time_point observedAt_;
+        std::optional<int64_t> firstLaterMessageId_;
+        std::chrono::system_clock::time_point lastActivity_;
+    };
+
     struct CollectionGap
     {
         int64_t id_;
@@ -52,9 +60,8 @@ namespace SudaGureum
         std::vector<LogLine> readRecentMessages(const std::string &serverName, const std::string &channel, size_t lines);
         std::vector<LogLine> readEarlierMessages(const std::string &serverName, const std::string &channel,
             int64_t beforeId, size_t lines);
-        bool insert(const std::string &serverName, const std::string &channel, const LogLine &logLine);
-        void prepareCollection(const std::string &serverName, const std::string &channel);
-        void setCollecting(const std::string &serverName, const std::string &channel, bool active);
+        std::optional<int64_t> insert(const std::string &serverName, const std::string &channel, const LogLine &logLine);
+        void updateCollection(const std::string &serverName, const std::string &channel, const CollectionTransition &transition);
         CollectionInfo collectionInfo(const std::string &serverName, const std::string &channel);
 
     private:

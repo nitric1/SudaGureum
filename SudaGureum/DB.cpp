@@ -180,7 +180,7 @@ namespace SudaGureum
         return logs;
     }
 
-    bool ArchiveDB::insertLog(const std::string &userId, const std::string &serverName, const std::string &channel,
+    std::optional<int64_t> ArchiveDB::insertLog(const std::string &userId, const std::string &serverName, const std::string &channel,
         const LogLine &logLine)
     {
         std::lock_guard<std::mutex> lock(lock_);
@@ -201,6 +201,7 @@ namespace SudaGureum
         query.bind("@message", logLine.message_);
 
         const bool inserted = query.exec() > 0;
+        const auto id = db_.getLastInsertRowid();
         if(inserted)
         {
             SQLite::Statement activity(db_, "UPDATE CollectionState SET lastActivityTime = ?"
@@ -213,15 +214,16 @@ namespace SudaGureum
             activity.exec();
         }
         transaction.commit();
-        return inserted;
+        return inserted ? std::optional(id) : std::nullopt;
     }
 
     void ArchiveDB::updateCollection(const std::string &userId, const std::string &serverName,
-        const std::string &channel, std::optional<bool> active)
+        const std::string &channel, const CollectionTransition &transition)
     {
         std::lock_guard<std::mutex> lock(lock_);
         SQLite::Transaction transaction(db_);
-        const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+        const auto now = std::chrono::system_clock::to_time_t(transition.observedAt_);
+        const auto active = transition.active_;
         auto bindKey = [&](SQLite::Statement &query)
         {
             query.bind("@user", userId);
@@ -244,7 +246,10 @@ namespace SudaGureum
             SQLite::Statement gap(db_, "INSERT OR IGNORE INTO CollectionGap"
                 " (userId, serverName, channel, afterMessageId, stoppedAt, uncertainStart)"
                 " SELECT @user, @server, @channel, COALESCE(MAX(idx), 0), @stopped, @uncertain FROM Log"
-                " WHERE userId = @user AND serverName = @server AND channel = @channel AND logType = @messageType");
+                " WHERE userId = @user AND serverName = @server AND channel = @channel AND logType = @messageType"
+                " AND (@before IS NULL OR idx < @before)");
+            if(transition.firstLaterMessageId_) gap.bind("@before", *transition.firstLaterMessageId_);
+            else gap.bind("@before");
             bindKey(gap);
             gap.bind("@stopped", active ? static_cast<int64_t>(now) : lastActivity);
             gap.bind("@uncertain", static_cast<int>(!active));
@@ -265,7 +270,7 @@ namespace SudaGureum
             " WHERE userId = @user AND serverName = @server AND channel = @channel");
         bindKey(update);
         update.bind("@state", next);
-        update.bind("@now", now);
+        update.bind("@now", std::chrono::system_clock::to_time_t(transition.lastActivity_));
         update.exec();
         transaction.commit();
     }

@@ -215,6 +215,42 @@ def unavailable_status_case(executable, directory, certificates):
     print("PASS: failed status storage is shown as unavailable and recovers on subsequent channel receipt")
 
 
+def delayed_gap_case(executable, directory, certificates):
+    irc = RecoveryIrc()
+    values = prepare(executable, directory, irc, certificates)
+    archive = Path(values["data_path"]) / "Archive.db"
+    try:
+        with web_server(executable, directory, irc, values) as conn:
+            cookie = login(values)
+            receive(irc, conn, values, "before")
+            preceding = rows(archive)[-1][0]
+            with closing(sqlite3.connect(archive)) as db:
+                db.execute("CREATE TRIGGER block_gap BEFORE INSERT ON CollectionGap"
+                           " BEGIN SELECT RAISE(FAIL, 'temporarily unavailable'); END")
+                db.commit()
+                irc.pause()
+                conn = rejoin(irc, values, 2)
+                before_rejoin = int(time.time())
+                irc.release_joins()
+                receive(irc, conn, values, "during-storage-failure")
+                after_rejoin = int(time.time())
+                body = history(cookie, "Collection status is unavailable.")
+                check("during-storage-failure" in body, "A gap write error suppressed received messages")
+                eventually(lambda: int(time.time()) > after_rejoin, "Clock did not advance")
+                db.execute("DROP TRIGGER block_gap")
+                db.commit()
+            body = history(cookie, "Collecting messages.")
+            gaps = wait_state(values, 1, 1)
+            _, anchor, stopped, resumed, uncertain = gaps[0]
+            check(anchor == preceding and stopped <= before_rejoin <= resumed <= after_rejoin and not uncertain, gaps)
+            check(len(interruptions(body)) == 1, "Refreshing did not restore the original interval")
+            receive(irc, conn, values, "after")
+            check(snapshot(values)[1] == gaps, "A later message duplicated the recovered gap")
+    finally:
+        irc.close()
+    print("PASS: failed outage writes retain original bounds and anchor while subsequent messages are archived")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -226,7 +262,7 @@ def main():
         root = Path(temporary)
         certificate(root, args.openssl)
         for name, run in (("history", history_case), ("uncertain", uncertain_case), ("boundary", boundary_case),
-                          ("unavailable-status", unavailable_status_case)):
+                          ("unavailable-status", unavailable_status_case), ("delayed-gap", delayed_gap_case)):
             directory = root / name
             directory.mkdir()
             run(args.executable.resolve(), directory, root)
