@@ -161,8 +161,8 @@ namespace SudaGureum
     // self
     void IrcClient::nickname(const std::string &nickname)
     {
-        nickname_ = nickname;
-
+        // Registration candidates are provisional until the server confirms its nickname.
+        if(connectBeginning_) nickname_ = nickname;
         sendMessage(IrcMessage("NICK", {nickname}));
     }
 
@@ -381,7 +381,7 @@ namespace SudaGureum
 
     bool IrcClient::isMyPrefix(const std::string &prefix) const
     {
-        return nickname_ == getNicknameFromPrefix(prefix);
+        return sameChannel(nickname_, getNicknameFromPrefix(prefix));
     }
 
     bool IrcClient::isChannel(const std::string &str) const
@@ -544,6 +544,24 @@ namespace SudaGureum
                     });
             }
         }
+        else if(message.command_ == "NICK")
+        {
+            if(message.params_.empty()) return;
+            const auto previous = getNicknameFromPrefix(message.prefix_);
+            if(isMyPrefix(message.prefix_)) nickname_ = message.params_[0];
+            for(auto &channel : channels_)
+            {
+                auto participant = std::ranges::find_if(channel.second.participants_, [this, &previous](const auto &value)
+                {
+                    return sameChannel(value.nickname_, previous);
+                });
+                if(participant != channel.second.participants_.end())
+                    channel.second.participants_.modify(participant, [&message](Participant &value)
+                    {
+                        value.nickname_ = message.params_[0];
+                    });
+            }
+        }
         else if(message.command_ == "NOTICE")
         {
             // TODO: can send notices personally?
@@ -574,7 +592,7 @@ namespace SudaGureum
         else if(message.command_ == "PRIVMSG")
         {
             std::string channel = message.params_[0];
-            if(channel == nickname_)
+            if(sameChannel(channel, nickname_))
             {
                 onPersonalMessage(PersonalMessageArgs{shared_from_this(),
                     getNicknameFromPrefix(message.prefix_), message.params_[1]});
@@ -587,6 +605,8 @@ namespace SudaGureum
         }
         else if(message.command_ == "001") // RPL_WELCOME
         {
+            if(message.params_.empty()) return;
+            nickname_ = message.params_[0];
             connectBeginning_ = false;
 
             onConnect(shared_from_this());
