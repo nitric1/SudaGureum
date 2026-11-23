@@ -22,6 +22,12 @@ Each numbered item is a candidate feature commit. Include the calling route or s
 
    **Verify** the A/B exchange from product criterion 1 with echo enabled and disabled. Interleave two identical intentional sends and a peer message with the same text. Compare the peer's transcript, the browser and the reopened archive. Exercise reconnect and nickname changes so stale callbacks cannot claim a new submission.
 
+### Stage 1 completion
+
+The [submission test](../Test/stage1_send.py) compares the independent IRC peer's transcript with the stored submission result and history. It covers duplicate requests, intentional repeats, sign-in and CSRF checks, confirmed channel entry, UTF-8 byte limits and recovery of an unfinished reservation after restart. The [echo test](../Test/stage1_echo.py) checks immediate and delayed echoes, identical text from different senders, nickname changes and reconnection. The [transport test](../Test/irc_send.cpp) forces a read to complete before its corresponding write callback and checks archive order when the write completes, returns short, or belongs to an earlier connection.
+
+In Chrome, a signed-in user sent A, a separate IRC client replied with B, and refreshing history showed A followed by B once each. The same rows survived sign-out, sign-in and process restart with server echo both enabled and disabled. An oversized UTF-8 draft remained editable. Signing out in another tab prevented the old tab from sending its draft. Automatic display of incoming replies is scheduled for stage 3.
+
 ## Stage 2. Explain failures and recover the draft
 
 1. **Keep drafts usable during an outage.** Show send availability separately from stored history, using the active connection's confirmed channel membership. Refresh availability while the page is open, including when the archive receives no messages. Keep the composer editable while waiting for JOIN, after a KICK or PART, and during reconnect. Recheck membership before dispatching a queued write. A queued message known never to have started can be marked failed. Clear the submitted draft only on success and only if the user has not since edited it.

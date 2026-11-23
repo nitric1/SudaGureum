@@ -1,6 +1,6 @@
 # SudaGureum
 
-SudaGureum is an IRC client and web server designed to stay connected to IRC on your own server so you can read messages in your browser after you've been away.
+SudaGureum stays connected to an IRC channel on your own server so you can catch up on the conversation and reply from your browser.
 
 ## Setup
 
@@ -21,7 +21,7 @@ Open `https://localhost:44444/`, or use your server's hostname remotely. Use a c
 
 ## Data
 
-The configured `data_path` contains `User.db` for the account and `Archive.db` for messages and collection intervals. Keep `user_id`, `irc_server_name`, and the spelling of `irc_channel` stable: together they identify the stored history. IRC text uses UTF-8.
+The configured `data_path` contains `User.db` for the account and `Archive.db` for messages, browser submissions and collection intervals. Keep `user_id`, `irc_server_name`, and the spelling of `irc_channel` stable because together they identify the stored history. IRC text uses UTF-8.
 
 ## Testing
 
@@ -40,6 +40,8 @@ python -B Test/irc_membership.py <executable>
 python -B Test/stage5_reconnect.py <executable>
 python -B Test/stage5_history.py <executable>
 python -B Test/http_connections.py <executable>
+python -B Test/stage1_send.py <executable>
+python -B Test/stage1_echo.py <executable>
 ```
 
 Archive tests also require the test reader. Build it in a Visual Studio developer shell using the application's dependency settings:
@@ -49,6 +51,13 @@ msbuild Test/ArchiveRead.vcxproj /p:Configuration=Debug /p:Platform=x64
 python -B Test/stage2_integration.py <executable> --archive-reader x64/ArchiveRead/Debug/ArchiveRead.exe
 python -B Test/stage4_archive.py x64/ArchiveRead/Debug/ArchiveRead.exe
 python -B Test/stage5_collection.py <executable> --archive-reader x64/ArchiveRead/Debug/ArchiveRead.exe
+```
+
+To exercise IRC read and write completion order with a controlled socket, build and run the transport test in the same shell:
+
+```text
+msbuild Test/IrcSend.vcxproj /p:Configuration=Debug /p:Platform=x64
+python -B Test/stage1_transport.py x64/IrcSend/Debug/IrcSend.exe
 ```
 
 Substitute `Release` for `Debug` when using a Release build.
