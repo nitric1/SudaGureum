@@ -14,18 +14,12 @@ import tempfile
 import threading
 from urllib.parse import urlencode
 
-from stage1_integration import check, config_text, launch, signal_child, write_config
+from stage1_integration import certificate, check, config_text, launch, signal_child, write_config
 from stage2_integration import MappingIrc, ping
 from stage3_setup import PASSWORD, accounts, setup
 
 
 COOKIE_NAME = "__Host-SudaGureumSession"
-
-
-def certificate(directory, openssl):
-    subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-                    "-keyout", str(directory / "key.pem"), "-out", str(directory / "cert.pem"),
-                    "-days", "1", "-subj", "/CN=localhost"], check=True, capture_output=True)
 
 
 def request(method="GET", path="/", body=None, cookie=None, content_type=None):

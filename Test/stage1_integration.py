@@ -126,12 +126,22 @@ def launch(executable, config, directory):
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kwargs)
 
 
+def certificate(directory, openssl, names="DNS:localhost,IP:127.0.0.1"):
+    subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                    "-keyout", str(directory / "key.pem"), "-out", str(directory / "cert.pem"),
+                    "-days", "1", "-subj", "/CN=localhost", "-addext", f"subjectAltName={names}"],
+                   check=True, capture_output=True)
+
+
 def config_text(directory, port, tls, nickname, channel):
-    return dict(user_id="test owner", irc_server_name="test network", irc_host="127.0.0.1",
+    values = dict(user_id="test owner", irc_server_name="test network", irc_host="127.0.0.1",
                 irc_port=str(port), irc_tls=str(tls).lower(), irc_nickname=nickname,
                 irc_channel=channel, ssl_certificate_file=str(directory / "cert.pem"),
                 ssl_private_key_file=str(directory / "key.pem"), data_path=str(directory / "data"),
                 log_path=str(directory / "logs"), irc_client_close_timeout_sec="1")
+    if tls:
+        values["irc_ca_file"] = str(directory / "cert.pem")
+    return values
 
 
 def write_config(path, values):
@@ -270,9 +280,7 @@ def main():
         check(probe.connect_ex(("127.0.0.1", 44444)) != 0, "Port 44444 must be unused")
     with tempfile.TemporaryDirectory(prefix="sudagureum-stage1-") as temp:
         directory = Path(temp)
-        subprocess.run([args.openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-                        "-keyout", str(directory / "key.pem"), "-out", str(directory / "cert.pem"),
-                        "-days", "1", "-subj", "/CN=localhost"], check=True, capture_output=True)
+        certificate(directory, args.openssl)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(directory / "cert.pem", directory / "key.pem")
         invalid_cases(executable, directory)

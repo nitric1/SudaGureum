@@ -63,6 +63,8 @@ def outage_case(executable, directory, certificates, tls_context=None):
     irc = RecoveryIrc(tls_context=tls_context)
     values = prepare(executable, directory, irc, certificates)
     values["irc_tls"] = str(tls_context is not None).lower()
+    if tls_context:
+        values["irc_ca_file"] = str(certificates / "cert.pem")
     archive = Path(values["data_path"]) / "Archive.db"
     try:
         with application(executable, directory, values) as process:
@@ -127,6 +129,38 @@ def nickname_case(executable, directory, certificates):
     print("PASS: temporary nickname refusal retries instead of permanently stopping collection")
 
 
+def tls_identity_cases(executable, root, openssl):
+    certs = root / "dns-certificate"
+    certs.mkdir()
+    certificate(certs, openssl, "DNS:localhost")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certs / "cert.pem", certs / "key.pem")
+    names = []
+    context.set_servername_callback(lambda sock, name, ctx: names.append(name))
+    for case, host in (("trusted", "localhost"), ("wrong-host", "127.0.0.1"), ("untrusted", "localhost")):
+        directory = root / case
+        directory.mkdir()
+        irc = RecoveryIrc(tls_context=context)
+        try:
+            values = prepare(executable, directory, irc, root)
+            values.update(irc_tls="true", irc_host=host)
+            if case != "untrusted":
+                values["irc_ca_file"] = str(certs / "cert.pem")
+            with application(executable, directory, values) as process:
+                wait_https()
+                if case == "trusted":
+                    irc.wait("Collector", f"JOIN :{values['irc_channel']}")
+                    wait_state(values, 1, 0)
+                else:
+                    eventually(lambda: "certificate verify failed" in output(process),
+                               f"TLS did not reject {case} during the handshake")
+                    check(not irc.frames and snapshot(values) == (0, []), "Registration preceded TLS verification")
+                check(names[-1] == (None if case == "wrong-host" else host), "Unexpected TLS server name")
+        finally:
+            irc.close()
+    print("PASS: trusted DNS/SNI, IP mismatch and untrusted IRC certificates")
+
+
 def resolve_case(executable, directory, certificates):
     irc = RecoveryIrc()
     values = prepare(executable, directory, irc, certificates)
@@ -163,6 +197,7 @@ def main():
             directory = root / name
             directory.mkdir()
             run(args.executable.resolve(), directory, root)
+        tls_identity_cases(args.executable.resolve(), root, args.openssl)
 
 
 if __name__ == "__main__":

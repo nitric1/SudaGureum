@@ -48,7 +48,8 @@ namespace SudaGureum
     class TcpSslSocket : public SocketBase
     {
     public:
-        TcpSslSocket(asio::io_context &ioc);
+        static std::shared_ptr<asio::ssl::context> clientContext(const std::optional<std::string> &caFile);
+        TcpSslSocket(asio::io_context &ioc, std::shared_ptr<asio::ssl::context> context, const std::string &host);
         TcpSslSocket(asio::io_context &ioc, std::shared_ptr<asio::ssl::context> context);
         TcpSslSocket(asio::any_io_executor executor, std::shared_ptr<asio::ssl::context> context);
 

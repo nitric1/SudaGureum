@@ -6,6 +6,8 @@ SudaGureum is an IRC client and web server designed to stay connected to IRC on 
 
 Copy [SudaGureum.conf.example](SudaGureum.conf.example) to a local configuration file. Configure the IRC server, TLS, nickname and channel, the local `user_id`, HTTPS certificate and private key, and writable data and log directories. Relative paths are resolved from the process working directory.
 
+With IRC TLS enabled, `irc_host` must match the server certificate. Set `irc_ca_file` to a PEM CA bundle when the server uses a private CA.
+
 Initialize the web account, then start the server:
 
 ```text

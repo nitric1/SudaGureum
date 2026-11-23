@@ -195,7 +195,7 @@ namespace SudaGureum
         std::shared_ptr<Attempt> attempt_;
         std::string host_;
         uint16_t port_ = 0;
-        bool ssl_ = false;
+        std::shared_ptr<asio::ssl::context> tlsContext_;
 
         std::string encoding_;
 

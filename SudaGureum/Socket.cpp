@@ -56,9 +56,31 @@ namespace SudaGureum
         return socket_;
     }
 
-    TcpSslSocket::TcpSslSocket(asio::io_context &ioc)
-        : TcpSslSocket(ioc, std::make_shared<asio::ssl::context>(asio::ssl::context::sslv23)) // Generic SSL/TLS
+    std::shared_ptr<asio::ssl::context> TcpSslSocket::clientContext(const std::optional<std::string> &caFile)
     {
+        auto context = std::make_shared<asio::ssl::context>(asio::ssl::context::tls_client);
+        context->set_verify_mode(asio::ssl::verify_peer);
+        if(caFile)
+            context->load_verify_file(*caFile);
+        else
+        {
+            context->set_default_verify_paths();
+#if defined(_WIN32) && OPENSSL_VERSION_NUMBER >= 0x30200000L
+            if(SSL_CTX_load_verify_store(context->native_handle(), "org.openssl.winstore:") != 1)
+                throw std::runtime_error("Cannot load Windows trusted roots for IRC TLS");
+#endif
+        }
+        return context;
+    }
+
+    TcpSslSocket::TcpSslSocket(asio::io_context &ioc, std::shared_ptr<asio::ssl::context> context, const std::string &host)
+        : TcpSslSocket(ioc, std::move(context))
+    {
+        stream_.set_verify_callback(asio::ssl::host_name_verification(host));
+        std::error_code addressError;
+        asio::ip::make_address(host, addressError);
+        if(addressError && SSL_set_tlsext_host_name(stream_.native_handle(), host.c_str()) != 1)
+            throw std::runtime_error("Cannot set the IRC TLS server name");
     }
 
     TcpSslSocket::TcpSslSocket(asio::io_context &ioc, std::shared_ptr<asio::ssl::context> context)

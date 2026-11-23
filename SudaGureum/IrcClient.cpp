@@ -84,9 +84,9 @@ namespace SudaGureum
         IrcParser parser_;
         std::array<char, 65536> buffer_{};
 
-        Attempt(asio::io_context &ioc, bool ssl)
+        Attempt(asio::io_context &ioc, const std::shared_ptr<asio::ssl::context> &tlsContext, const std::string &host)
             : resolver_(ioc)
-            , socket_(ssl ? std::shared_ptr<SocketBase>(std::make_shared<TcpSslSocket>(ioc)) :
+            , socket_(tlsContext ? std::shared_ptr<SocketBase>(std::make_shared<TcpSslSocket>(ioc, tlsContext, host)) :
                 std::shared_ptr<SocketBase>(std::make_shared<TcpSocket>(ioc)))
         {
         }
@@ -209,7 +209,8 @@ namespace SudaGureum
         nicknameCandidates_ = std::move(nicknames);
         host_ = host;
         port_ = port;
-        ssl_ = ssl;
+        if(ssl)
+            tlsContext_ = TcpSslSocket::clientContext(Configure::instance().get("irc_ca_file"));
         startAttempt();
     }
 
@@ -231,7 +232,7 @@ namespace SudaGureum
             bufferToWrite_.clear();
         }
         inWrite_ = false;
-        auto attempt = std::make_shared<Attempt>(ioc_, ssl_);
+        auto attempt = std::make_shared<Attempt>(ioc_, tlsContext_, host_);
         attempt_ = attempt;
 
         attempt->resolver_.async_resolve(host_, fmt::format_int(port_).str(),
