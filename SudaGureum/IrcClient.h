@@ -75,7 +75,7 @@ namespace SudaGureum
             }
         };
 
-        typedef CaseInsensitiveMap<Channel> ChannelMap;
+        typedef std::map<std::string, Channel> ChannelMap;
 
         typedef std::pair<char, char> CcPair;
         typedef boost::multi_index_container<
@@ -179,6 +179,7 @@ namespace SudaGureum
         void sendJoin(const std::shared_ptr<JoinRequest> &request);
         void scheduleJoinRetry(const std::shared_ptr<JoinRequest> &request);
         void cancelJoinRequests();
+        void leaveChannel(const std::string &channel);
         void refuseJoin(const std::string &channel, bool transient);
         void read();
         void sendMessage(const IrcMessage &message);

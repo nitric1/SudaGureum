@@ -33,6 +33,10 @@ python -B Test/stage3_setup.py <executable>
 python -B Test/stage3_auth.py <executable>
 python -B Test/stage3_history.py <executable>
 python -B Test/stage4_history.py <executable>
+python -B Test/irc_identity.py <executable>
+python -B Test/irc_modes.py <executable>
+python -B Test/irc_join_retry.py <executable>
+python -B Test/irc_membership.py <executable>
 python -B Test/stage5_reconnect.py <executable>
 python -B Test/stage5_history.py <executable>
 python -B Test/http_connections.py <executable>

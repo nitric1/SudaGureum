@@ -277,6 +277,20 @@ namespace SudaGureum
         joinRequests_.clear();
     }
 
+    void IrcClient::leaveChannel(const std::string &channel)
+    {
+        auto joined = findChannel(channel);
+        if(joined == channels_.end()) return;
+        channels_.erase(joined);
+        onPartChannel(PartChannelArgs{shared_from_this(), channel, {}});
+        auto request = findJoinRequest(channel);
+        if(request)
+        {
+            request->requested_ = false;
+            scheduleJoinRetry(request);
+        }
+    }
+
     void IrcClient::refuseJoin(const std::string &channel, bool transient)
     {
         auto request = findJoinRequest(channel);
@@ -640,6 +654,16 @@ namespace SudaGureum
                 }
             }
         }
+        else if(message.command_ == "KICK")
+        {
+            if(message.params_.size() < 2) return;
+            if(sameChannel(nickname_, message.params_[1])) leaveChannel(message.params_[0]);
+            else
+            {
+                auto channel = findChannel(message.params_[0]);
+                if(channel != channels_.end()) channel->second.participants_.erase(message.params_[1]);
+            }
+        }
         else if(message.command_ == "MODE")
         {
             if(message.params_.size() < 2) return;
@@ -707,19 +731,14 @@ namespace SudaGureum
         }
         else if(message.command_ == "PART")
         {
-            const std::string &channel = message.params_.at(0);
-            if(isMyPrefix(message.prefix_))
-            {
-                channels_.erase(channel);
-                onPartChannel(PartChannelArgs{shared_from_this(), channel, {}});
-            }
+            if(message.params_.empty()) return;
+            const std::string &channel = message.params_[0];
+            if(isMyPrefix(message.prefix_)) leaveChannel(channel);
             else
             {
-                auto it = channels_.find(channel);
+                auto it = findChannel(channel);
                 if(it != channels_.end())
-                {
                     it->second.participants_.erase(getNicknameFromPrefix(message.prefix_));
-                }
             }
         }
         else if(message.command_ == "PING")

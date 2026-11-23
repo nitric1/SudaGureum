@@ -84,6 +84,8 @@ The [reconnection integration test](../Test/stage5_reconnect.py) checks delayed 
 
 Item 5.3 is complete. Authenticated history shows whether collection is waiting for its first JOIN, active, stopped, or unavailable after a failed status update. Every page retains the UTC interruption intervals independently of the message limit, including open intervals and uncertain starts after an unclean exit. Context links include the last message before each interruption without exposing archive IDs in the page text.
 
+Channel membership is tracked independently of the transport. The client retries temporary entry failures, records its own KICK or unexpected PART as a collection interruption, and resumes on its confirmed JOIN. See the [entry refusal tests](../Test/irc_join_retry.py) and [membership recovery tests](../Test/irc_membership.py).
+
 The [collection history test](../Test/stage5_history.py) checks history availability during outages, open and closed intervals with the same anchor, all pages of 225 messages, context at page boundaries, later sign-in, restart, crash uncertainty, zero and maximum signed ID anchors, user/server/channel isolation, and status storage failure followed by recovery. All history, status and gap responses require authentication and retain the existing `no-store` policy.
 
 ## Release acceptance
