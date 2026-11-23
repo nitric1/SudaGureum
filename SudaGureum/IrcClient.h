@@ -118,6 +118,8 @@ namespace SudaGureum
             std::string channel_;
             std::string nickname_;
             std::string message_;
+            std::string attempt_;
+            bool ownIdentity_ = false;
         };
 
         struct PersonalMessageArgs
@@ -161,7 +163,9 @@ namespace SudaGureum
         void privmsg(const std::string &target, const std::string &message);
         enum class WriteOutcome { Sent, Failed, Unknown };
         using SubmissionCallback = std::function<void(WriteOutcome, const std::string &, const std::string &)>;
-        void submitChannelMessage(std::string target, std::string message, SubmissionCallback callback);
+        using SubmissionStartCallback = std::function<bool(const std::string &, int64_t, const std::string &)>;
+        void submitChannelMessage(std::string target, std::string message, SubmissionStartCallback started,
+            SubmissionCallback callback);
 
     public:
         Event<std::weak_ptr<IrcClient>> onConnect;
@@ -239,6 +243,7 @@ namespace SudaGureum
         asio::steady_timer retryTimer_;
 
         friend class IrcClientPool;
+        friend struct IrcClientTestAccess;
     };
 
     class IrcClientPool : public MtIoService

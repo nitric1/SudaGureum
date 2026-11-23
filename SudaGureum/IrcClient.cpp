@@ -85,6 +85,10 @@ namespace SudaGureum
         bool registered_ = false;
         IrcParser parser_;
         std::array<char, 65536> buffer_{};
+        std::string echoScope_;
+        int64_t sendOrder_ = 0;
+        std::optional<size_t> deferredRead_;
+        bool writeFailed_ = false;
 
         Attempt(asio::io_context &ioc, const std::shared_ptr<asio::ssl::context> &tlsContext, const std::string &host)
             : resolver_(ioc)
@@ -92,6 +96,9 @@ namespace SudaGureum
                 std::shared_ptr<SocketBase>(std::make_shared<TcpSocket>(ioc)))
             , registrationDeadline_(ioc)
         {
+            std::array<uint8_t, 16> random;
+            if(!fillSecureRandomBytes(random)) throw std::runtime_error("Cannot identify the IRC connection attempt");
+            for(auto byte : random) echoScope_ += std::format("{:02x}", byte);
         }
     };
 
@@ -118,6 +125,7 @@ namespace SudaGureum
         std::string nickname_;
         std::shared_ptr<Attempt> attempt_;
         SubmissionCallback callback_;
+        SubmissionStartCallback started_;
     };
 
     std::string IrcClient::getNicknameFromPrefix(std::string prefix)
@@ -325,10 +333,11 @@ namespace SudaGureum
         sendMessage(IrcMessage("PRIVMSG", {target, message}));
     }
 
-    void IrcClient::submitChannelMessage(std::string target, std::string message, SubmissionCallback callback)
+    void IrcClient::submitChannelMessage(std::string target, std::string message, SubmissionStartCallback started,
+        SubmissionCallback callback)
     {
         asio::post(ioc_, [self = shared_from_this(), target = std::move(target), message = std::move(message),
-            callback = std::move(callback)]() mutable
+            callback = std::move(callback), started = std::move(started)]() mutable
         {
             auto line = encodeMessage(IrcMessage("PRIVMSG", {target, message})) + "\r\n";
             if(line.size() > 512)
@@ -347,6 +356,7 @@ namespace SudaGureum
             write->target_ = std::move(target);
             write->attempt_ = self->attempt_;
             write->callback_ = std::move(callback);
+            write->started_ = std::move(started);
             {
                 std::lock_guard<std::mutex> lock(self->bufferWriteLock_);
                 self->bufferToWrite_.push_back(write);
@@ -455,7 +465,7 @@ namespace SudaGureum
     void IrcClient::read()
     {
         auto attempt = attempt_;
-        if(!attempt || closed_) return;
+        if(!attempt || closed_ || attempt->writeFailed_) return;
         attempt->socket_->asyncReadSome(asio::buffer(attempt->buffer_),
             [self = shared_from_this(), attempt](const std::error_code &ec, size_t count)
             {
@@ -484,7 +494,7 @@ namespace SudaGureum
     {
         std::lock_guard<std::mutex> lock(writeLock_);
         auto attempt = attempt_;
-        if(closed_ || !attempt) return;
+        if(closed_ || !attempt || attempt->writeFailed_) return;
 
         if(inWrite_.exchange(true))
         {
@@ -501,10 +511,15 @@ namespace SudaGureum
             }
         }
 
-        while(message && message->callback_ && (message->attempt_ != attempt || quitReady_ ||
-            !attempt->registered_ || findChannel(message->target_) == channels_.end()))
+        while(message && message->callback_)
         {
-            message->callback_(WriteOutcome::Failed, {}, "Not joined to the channel. Submit again after joining.");
+            if(message->attempt_ != attempt || quitReady_ || !attempt->registered_ ||
+                findChannel(message->target_) == channels_.end())
+                message->callback_(WriteOutcome::Failed, {}, "Not joined to the channel. Submit again after joining.");
+            else if(attempt->sendOrder_ == std::numeric_limits<int64_t>::max() ||
+                !message->started_(attempt->echoScope_, ++attempt->sendOrder_, nickname_))
+                message->callback_(WriteOutcome::Failed, {}, "The submission could not be prepared. Keep the draft and try again.");
+            else break;
             std::lock_guard<std::mutex> bufferLock(bufferWriteLock_);
             message.reset();
             if(!bufferToWrite_.empty())
@@ -628,6 +643,13 @@ namespace SudaGureum
             return;
         }
 
+        if(activeWrite_ && activeWrite_->callback_)
+        {
+            // At most one socket buffer waits for completion; stop reading until it can be processed in order.
+            attempt->deferredRead_ = bytesTransferred;
+            return;
+        }
+
         if(!attempt->parser_.parse(std::string(attempt->buffer_.begin(), attempt->buffer_.begin() + bytesTransferred),
             [this, &attempt](const IrcMessage &message)
             {
@@ -657,14 +679,29 @@ namespace SudaGureum
 
         if(ec || (message && bytesTransferred != message->line_.size()))
         {
+            attempt->writeFailed_ = true;
             if(!quitReady_)
             {
-                Log::instance().warn("IrcClient[{}]: write failed: {}", static_cast<void *>(this), ec.message());
+                if(ec) Log::instance().warn("IrcClient[{}]: write failed: {}", static_cast<void *>(this), ec.message());
+                else Log::instance().warn("IrcClient[{}]: incomplete write: {} of {} bytes", static_cast<void *>(this),
+                    bytesTransferred, message ? message->line_.size() : 0);
+            }
+            if(attempt->deferredRead_)
+            {
+                const auto count = *attempt->deferredRead_;
+                attempt->deferredRead_.reset();
+                handleRead(attempt, {}, count);
             }
             forceClose();
             return;
         }
 
+        if(attempt->deferredRead_)
+        {
+            const auto count = *attempt->deferredRead_;
+            attempt->deferredRead_.reset();
+            handleRead(attempt, {}, count);
+        }
         write();
     }
 
@@ -816,6 +853,7 @@ namespace SudaGureum
         }
         else if(message.command_ == "PRIVMSG")
         {
+            if(message.params_.size() < 2) return;
             std::string channel = message.params_[0];
             if(sameChannel(channel, nickname_))
             {
@@ -824,8 +862,9 @@ namespace SudaGureum
             }
             else
             {
+                const bool own = isMyPrefix(message.prefix_);
                 onChannelMessage(ChannelMessageArgs{shared_from_this(),
-                    message.params_[0], getNicknameFromPrefix(message.prefix_), message.params_[1]});
+                    message.params_[0], getNicknameFromPrefix(message.prefix_), message.params_[1], attempt_->echoScope_, own});
             }
         }
         else if(message.command_ == "001") // RPL_WELCOME

@@ -114,7 +114,18 @@ namespace SudaGureum
                 catch(const std::exception &) {}
             }
         };
-        if(auto client = server.ircClient_.lock()) client->submitChannelMessage(channel, text, std::move(finish));
+        auto started = [self = shared_from_this(), serverName = server.name_, channel, id](const std::string &attempt,
+            int64_t order, const std::string &nickname)
+        {
+            try { self->archive_.prepareSubmissionEcho(serverName, channel, id, attempt, order, nickname); return true; }
+            catch(const std::exception &failure)
+            {
+                Log::instance().error("Outgoing echo preparation failed for user '{}': {}", self->userId_, failure.what());
+                return false;
+            }
+        };
+        if(auto client = server.ircClient_.lock())
+            client->submitChannelMessage(channel, text, std::move(started), std::move(finish));
         else finish(IrcClient::WriteOutcome::Failed, {}, "IRC connection is unavailable.");
         return result;
     }
@@ -221,6 +232,11 @@ namespace SudaGureum
         auto client = ircClient.lock();
         auto info = client ? serverInfo(client.get()) : nullptr;
         if(!info) return;
+        try { archive_.discardSubmissionEchoes(info->name_); }
+        catch(const std::exception &failure)
+        {
+            Log::instance().error("Outgoing echo cleanup failed for user '{}': {}", userId_, failure.what());
+        }
         for(const auto &channel : info->channels_)
         {
             collectingChannels_.erase({info->name_, channel});
@@ -295,6 +311,15 @@ namespace SudaGureum
         {
             std::lock_guard<std::mutex> lock(collectionStateLock_);
             flushCollection(info->name_, *channel);
+            if(args.ownIdentity_)
+            {
+                auto echo = archive_.reconcileEcho(info->name_, *channel, args.attempt_, args.message_);
+                if(echo.matched_)
+                {
+                    if(echo.insertedId_) trackCollectionReceipt(info->name_, *channel, *echo.insertedId_, logLine.time_);
+                    return;
+                }
+            }
             auto id = archive_.insert(info->name_, *channel, logLine);
             if(id) trackCollectionReceipt(info->name_, *channel, *id, logLine.time_);
             if(!id)

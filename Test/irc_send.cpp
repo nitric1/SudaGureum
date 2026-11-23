@@ -1,0 +1,183 @@
+#include "Common.h"
+
+#include "Archive.h"
+#include "SudaGureum.h"
+#include "User.h"
+
+// Include the implementation once here so the test accessor can install a controlled transport
+// in the private connection attempt. IrcSend excludes its separate translation unit.
+#include "IrcClient.cpp"
+
+namespace SudaGureum
+{
+    namespace
+    {
+        void check(bool condition, const char *message)
+        {
+            if(!condition) throw std::runtime_error(message);
+        }
+
+        class ControlledSocket : public SocketBase
+        {
+        public:
+            asio::mutable_buffer readBuffer_;
+            std::function<void(const std::error_code &, size_t)> readCallback_;
+            std::function<void(const std::error_code &, size_t)> writeCallback_;
+            std::string write_;
+            size_t reads_ = 0;
+            size_t writes_ = 0;
+
+            void asyncHandshakeAsServer(std::function<void(const std::error_code &)>) override {}
+            void asyncConnect(asio::ip::tcp::resolver::results_type,
+                std::function<void(const std::error_code &, asio::ip::tcp::endpoint)>) override {}
+            void asyncReadSome(const asio::mutable_buffer &buffer,
+                std::function<void(const std::error_code &, size_t)> callback) override
+            {
+                check(!readCallback_, "Two socket reads are outstanding");
+                readBuffer_ = buffer; readCallback_ = std::move(callback); ++reads_;
+            }
+            void asyncWrite(const asio::const_buffer &buffer,
+                std::function<void(const std::error_code &, size_t)> callback) override
+            {
+                check(!writeCallback_, "Two socket writes are outstanding");
+                write_.assign(static_cast<const char *>(buffer.data()), buffer.size());
+                writeCallback_ = std::move(callback); ++writes_;
+            }
+            void asyncWrite(const asio::mutable_buffer &buffer,
+                std::function<void(const std::error_code &, size_t)> callback) override
+            {
+                asyncWrite(asio::const_buffer(buffer), std::move(callback));
+            }
+            std::error_code close() override { return {}; }
+
+            void receive(const std::string &data)
+            {
+                check(readCallback_ && data.size() <= readBuffer_.size(), "No room for controlled socket read");
+                memcpy(readBuffer_.data(), data.data(), data.size());
+                auto callback = std::move(readCallback_);
+                callback({}, data.size());
+            }
+            void complete(const std::error_code &error = {}, bool shortWrite = false)
+            {
+                check(static_cast<bool>(writeCallback_), "No controlled socket write to complete");
+                const auto length = write_.size();
+                auto callback = std::move(writeCallback_);
+                callback(error, shortWrite ? length - 1 : length);
+            }
+        };
+    }
+
+    struct IrcClientTestAccess
+    {
+        static int run()
+        {
+            IrcClientPool pool;
+            auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 1));
+            User user("test", pool, {});
+            auto &archive = user.archive();
+            archive.recoverSubmissions();
+            std::vector<std::string> events;
+            client->onChannelMessage += [&](const IrcClient::ChannelMessageArgs &args)
+            {
+                events.push_back(args.message_);
+                if(args.ownIdentity_ && archive.reconcileEcho("server", "#send", args.attempt_, args.message_).matched_)
+                    return;
+                archive.insert("server", "#send", {std::chrono::system_clock::now(), args.nickname_, LogLine::PRIVMSG, args.message_});
+            };
+            auto install = [&]()
+            {
+                auto socket = std::make_shared<ControlledSocket>();
+                client->attempt_ = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");
+                client->attempt_->socket_ = socket;
+                client->attempt_->registered_ = true;
+                client->closed_ = false; client->connected_ = true; client->inWrite_ = false;
+                client->nickname_ = "Collector"; client->channels_.clear(); client->channels_.emplace("#send", IrcClient::Channel{});
+                client->read();
+                return socket;
+            };
+            int nextId = 0;
+            auto submit = [&](const std::string &text)
+            {
+                const auto id = std::to_string(++nextId);
+                archive.reserveSubmission("server", "#send", id, text);
+                client->submitChannelMessage("#send", text,
+                    [&, id](const std::string &attempt, int64_t order, const std::string &nickname)
+                    {
+                        archive.prepareSubmissionEcho("server", "#send", id, attempt, order, nickname); return true;
+                    },
+                    [&, id](IrcClient::WriteOutcome outcome, const std::string &nickname, const std::string &error)
+                    {
+                        events.push_back(outcome == IrcClient::WriteOutcome::Sent ? "sent" :
+                            outcome == IrcClient::WriteOutcome::Unknown ? "unknown" : "failed");
+                        archive.finishSubmission("server", "#send", id,
+                            outcome == IrcClient::WriteOutcome::Sent ? Submission::Sent :
+                            outcome == IrcClient::WriteOutcome::Unknown ? Submission::Unknown : Submission::Failed, nickname, error);
+                    });
+                client->ioc_.restart(); client->ioc_.poll();
+                return id;
+            };
+            auto socket = install();
+            submit("A");
+            socket->receive(":Collector!test@host PRIVMSG #send :A\r\n:Peer!test@host PRIVMSG #send :B\r\n");
+            check(events.empty() && socket->reads_ == 1, "Incoming frames escaped an unfinished write or started another read");
+            socket->complete();
+            check(events == std::vector<std::string>{"sent", "A", "B"}, "Early echo/peer frames did not follow write completion");
+            auto records = archive.readRecentMessages("server", "#send", 100);
+            check(records.size() == 2 && records[0].message_ == "A" && records[1].message_ == "B", "Early echo duplicated or reordered A/B");
+            events.clear();
+            submit("C");
+            socket->receive(":Collector PRIVMSG #send :C\r\n:Peer PRIVMSG #send :D\r\nPING :received-before-failure\r\n");
+            socket->complete({}, true);
+            check(events == std::vector<std::string>{"unknown", "C", "D"}, "Short write discarded already-received frames");
+            check(socket->writes_ == 2 && client->closed_, "Failed socket started another write");
+            records = archive.readRecentMessages("server", "#send", 100);
+            check(records.size() == 4 && records[2].message_ == "C" && records[3].message_ == "D", "Echo did not resolve unknown before peer history");
+            socket->readCallback_ = {}; socket->writeCallback_ = {};
+
+            socket = install(); events.clear();
+            auto obsolete = submit("E");
+            auto staleCallback = std::move(socket->writeCallback_);
+            const auto staleSize = socket->write_.size();
+            client->forceClose();
+            socket->readCallback_ = {};
+            auto replacement = install();
+            auto current = submit("F");
+            const auto currentWrite = client->activeWrite_;
+            staleCallback({}, staleSize);
+            check(client->activeWrite_ == currentWrite && archive.submission("server", "#send", current)->state_ == Submission::Pending,
+                "Old completion claimed the new attempt");
+            replacement->receive(":Collector NICK :Renamed\r\n:Renamed PRIVMSG #send :F\r\n:Collector PRIVMSG #send :F\r\n");
+            replacement->complete();
+            records = archive.readRecentMessages("server", "#send", 100);
+            check(records.size() == 6 && records[4].nickname_ == "Collector" && records[4].message_ == "F" &&
+                records[5].nickname_ == "Collector" && records[5].message_ == "F", "Early nickname change or old nickname reuse lost a message");
+            check(archive.submission("server", "#send", obsolete)->state_ == Submission::Unknown, "Stale completion changed an unknown outcome");
+            client->forceClose(); replacement->readCallback_ = {}; replacement->writeCallback_ = {};
+            socket = install(); events.clear();
+            submit("before membership loss");
+            const auto queued = submit("queued before membership loss");
+            socket->receive(":Collector!test@host PART #send :removed\r\n");
+            socket->complete();
+            check(events == std::vector<std::string>{"sent", "failed"} && socket->writes_ == 1 &&
+                archive.submission("server", "#send", queued)->state_ == Submission::Failed,
+                "A queued submission wrote after confirmed membership was lost");
+            client->forceClose(); socket->readCallback_ = {}; socket->writeCallback_ = {};
+            std::cout << "PASS: controlled early echo/read completion, ordered A/B, bounded read pause, short-write buffered frames, stale callbacks, nickname reuse and queued membership loss\n";
+            return 0;
+        }
+    };
+}
+
+int NATIVE_MAIN_NAME(int argc, native_char_t **argv)
+{
+    if(argc != 1 || std::filesystem::exists("Data/Archive.db"))
+    {
+        std::cerr << "Run in a fresh temporary directory using stage1_transport.py\n";
+        return 1;
+    }
+    try
+    {
+        return SudaGureum::IrcClientTestAccess::run();
+    }
+    catch(const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+}

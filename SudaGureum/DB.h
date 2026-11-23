@@ -33,11 +33,19 @@ namespace SudaGureum
             const std::string &channel, const std::string &id);
         std::optional<int64_t> finishSubmission(const std::string &userId, const std::string &serverName, const std::string &channel,
             const std::string &id, Submission::State state, const std::string &nickname, const std::string &error);
+        void prepareSubmissionEcho(const std::string &userId, const std::string &serverName, const std::string &channel,
+            const std::string &id, const std::string &attempt, int64_t order, const std::string &nickname);
+        EchoMatch reconcileEcho(const std::string &userId, const std::string &serverName, const std::string &channel,
+            const std::string &attempt, const std::string &text);
+        void discardSubmissionEchoes(const std::string &userId, const std::string &serverName);
 
     private:
         std::vector<LogLine> fetchLogs(SQLite::Statement &query);
         std::optional<int64_t> insertLogInTransaction(const std::string &userId, const std::string &serverName,
             const std::string &channel, const LogLine &logLine); // Caller holds lock_ and a transaction.
+        std::optional<int64_t> finishSubmissionInTransaction(const std::string &userId, const std::string &serverName,
+            const std::string &channel, const std::string &id, Submission::State state, const std::string &nickname,
+            const std::string &error, bool echo = false); // Caller holds lock_ and a transaction.
         std::optional<Submission> readSubmission(const std::string &userId, const std::string &serverName,
             const std::string &channel, const std::string &id); // Caller holds lock_.
 

@@ -77,6 +77,12 @@ namespace SudaGureum
             "userId TEXT NOT NULL, serverName TEXT NOT NULL, channel TEXT NOT NULL, submissionId TEXT NOT NULL,"
             "text TEXT NOT NULL, state INTEGER NOT NULL, nickname TEXT NOT NULL DEFAULT '', archiveId INTEGER,"
             "error TEXT NOT NULL DEFAULT '', PRIMARY KEY(userId, serverName, channel, submissionId))");
+        db_.exec("CREATE TABLE IF NOT EXISTS OutgoingEcho ("
+            "userId TEXT NOT NULL, serverName TEXT NOT NULL, channel TEXT NOT NULL, attempt TEXT NOT NULL,"
+            "sendOrder INTEGER NOT NULL, submissionId TEXT NOT NULL, nickname TEXT NOT NULL, text TEXT NOT NULL,"
+            "PRIMARY KEY(userId, serverName, channel, attempt, sendOrder))");
+        db_.exec("CREATE INDEX IF NOT EXISTS PendingOutgoingEcho ON OutgoingEcho"
+            " (userId, serverName, channel, attempt, text, sendOrder)");
 
         tran.commit();
     }
@@ -147,11 +153,15 @@ namespace SudaGureum
     void ArchiveDB::recoverSubmissions(const std::string &userId)
     {
         std::lock_guard<std::mutex> lock(lock_);
+        SQLite::Transaction transaction(db_);
         // Only application startup recovers reservations; archive readers leave live sends alone.
         SQLite::Statement recover(db_, "UPDATE OutgoingSubmission SET state = ?, error = 'Send outcome unknown'"
             " WHERE userId = ? AND state = ?");
         recover.bind(1, Submission::Unknown); recover.bind(2, userId); recover.bind(3, Submission::Pending);
         recover.exec();
+        SQLite::Statement discard(db_, "DELETE FROM OutgoingEcho WHERE userId = ?");
+        discard.bind(1, userId); discard.exec();
+        transaction.commit();
     }
 
     std::optional<int64_t> ArchiveDB::finishSubmission(const std::string &userId, const std::string &serverName, const std::string &channel,
@@ -159,8 +169,18 @@ namespace SudaGureum
     {
         std::lock_guard<std::mutex> lock(lock_);
         SQLite::Transaction transaction(db_);
+        auto idInserted = finishSubmissionInTransaction(userId, serverName, channel, id, state, nickname, error);
+        transaction.commit();
+        return idInserted;
+    }
+
+    std::optional<int64_t> ArchiveDB::finishSubmissionInTransaction(const std::string &userId, const std::string &serverName,
+        const std::string &channel, const std::string &id, Submission::State state, const std::string &nickname,
+        const std::string &error, bool echo)
+    {
         auto existing = readSubmission(userId, serverName, channel, id);
-        if(!existing || existing->state_ != Submission::Pending) return std::nullopt;
+        if(!existing || (existing->state_ != Submission::Pending && !(echo && existing->state_ == Submission::Unknown)))
+            return std::nullopt;
         std::optional<int64_t> archiveId;
         if(state == Submission::Sent)
         {
@@ -174,8 +194,53 @@ namespace SudaGureum
         if(archiveId) update.bind(3, *archiveId); else update.bind(3);
         update.bind(4, error); update.bind(5, userId); update.bind(6, serverName); update.bind(7, channel); update.bind(8, id);
         if(update.exec() != 1) throw std::runtime_error("Submission result update failed");
-        transaction.commit();
         return archiveId;
+    }
+
+    void ArchiveDB::prepareSubmissionEcho(const std::string &userId, const std::string &serverName, const std::string &channel,
+        const std::string &id, const std::string &attempt, int64_t order, const std::string &nickname)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        auto submission = readSubmission(userId, serverName, channel, id);
+        if(!submission || submission->state_ != Submission::Pending) throw std::runtime_error("Submission is no longer pending");
+        SQLite::Statement insert(db_, "INSERT INTO OutgoingEcho"
+            " (userId, serverName, channel, attempt, sendOrder, submissionId, nickname, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+        insert.bind(1, userId); insert.bind(2, serverName); insert.bind(3, channel); insert.bind(4, attempt);
+        insert.bind(5, order); insert.bind(6, id); insert.bind(7, nickname);
+        insert.bind(8, submission->text_);
+        if(insert.exec() != 1) throw std::runtime_error("Outgoing echo preparation failed");
+    }
+
+    EchoMatch ArchiveDB::reconcileEcho(const std::string &userId, const std::string &serverName, const std::string &channel,
+        const std::string &attempt, const std::string &text)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        SQLite::Transaction transaction(db_);
+        SQLite::Statement query(db_, "SELECT sendOrder, submissionId, nickname FROM OutgoingEcho"
+            " WHERE userId = ? AND serverName = ? AND channel = ? AND attempt = ? AND text = ?"
+            " ORDER BY sendOrder LIMIT 1");
+        query.bind(1, userId); query.bind(2, serverName); query.bind(3, channel); query.bind(4, attempt);
+        query.bind(5, text);
+        if(!query.executeStep()) return {};
+        const auto order = query.getColumn(0).getInt64();
+        const auto id = query.getColumn(1).getString();
+        const auto nickname = query.getColumn(2).getString();
+        auto submission = readSubmission(userId, serverName, channel, id);
+        if(!submission || submission->text_ != text || submission->state_ == Submission::Failed) return {};
+        auto insertedId = finishSubmissionInTransaction(userId, serverName, channel, id, Submission::Sent, nickname, "", true);
+        SQLite::Statement consume(db_, "DELETE FROM OutgoingEcho"
+            " WHERE userId = ? AND serverName = ? AND channel = ? AND attempt = ? AND sendOrder = ?");
+        consume.bind(1, userId); consume.bind(2, serverName); consume.bind(3, channel); consume.bind(4, attempt); consume.bind(5, order);
+        if(consume.exec() != 1) throw std::runtime_error("Outgoing echo consumption failed");
+        transaction.commit();
+        return {true, insertedId};
+    }
+
+    void ArchiveDB::discardSubmissionEchoes(const std::string &userId, const std::string &serverName)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        SQLite::Statement discard(db_, "DELETE FROM OutgoingEcho WHERE userId = ? AND serverName = ?");
+        discard.bind(1, userId); discard.bind(2, serverName); discard.exec();
     }
 
     std::vector<LogLine> ArchiveDB::fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,

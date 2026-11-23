@@ -77,4 +77,21 @@ namespace SudaGureum
     {
         return ArchiveDB::instance().finishSubmission(userId_, serverName, channel, id, state, nickname, error);
     }
+
+    void Archive::prepareSubmissionEcho(const std::string &serverName, const std::string &channel, const std::string &id,
+        const std::string &attempt, int64_t order, const std::string &nickname)
+    {
+        ArchiveDB::instance().prepareSubmissionEcho(userId_, serverName, channel, id, attempt, order, nickname);
+    }
+
+    EchoMatch Archive::reconcileEcho(const std::string &serverName, const std::string &channel,
+        const std::string &attempt, const std::string &text)
+    {
+        return ArchiveDB::instance().reconcileEcho(userId_, serverName, channel, attempt, text);
+    }
+
+    void Archive::discardSubmissionEchoes(const std::string &serverName)
+    {
+        ArchiveDB::instance().discardSubmissionEchoes(userId_, serverName);
+    }
 }

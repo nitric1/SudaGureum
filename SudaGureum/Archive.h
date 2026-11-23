@@ -22,6 +22,12 @@ namespace SudaGureum
         bool conflict_ = false;
     };
 
+    struct EchoMatch
+    {
+        bool matched_ = false;
+        std::optional<int64_t> insertedId_;
+    };
+
     struct CollectionTransition
     {
         std::optional<bool> active_; // No value means startup after a possible unclean exit.
@@ -87,6 +93,11 @@ namespace SudaGureum
         std::optional<Submission> submission(const std::string &serverName, const std::string &channel, const std::string &id);
         std::optional<int64_t> finishSubmission(const std::string &serverName, const std::string &channel, const std::string &id,
             Submission::State state, const std::string &nickname, const std::string &error);
+        void prepareSubmissionEcho(const std::string &serverName, const std::string &channel, const std::string &id,
+            const std::string &attempt, int64_t order, const std::string &nickname);
+        EchoMatch reconcileEcho(const std::string &serverName, const std::string &channel,
+            const std::string &attempt, const std::string &text);
+        void discardSubmissionEchoes(const std::string &serverName);
 
     private:
         std::string userId_;
