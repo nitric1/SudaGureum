@@ -56,3 +56,5 @@ Substitute `Release` for `Debug` when using a Release build.
 ## Plans
 
 See the [0.1 product plan](Docs/product-plan-0.1.md) and [implementation plan](Docs/implementation-plan-0.1.md).
+
+The [0.2 product plan](Docs/product-plan-0.2.md) and [implementation plan](Docs/implementation-plan-0.2.md) cover sending channel messages from the browser and following replies live.
