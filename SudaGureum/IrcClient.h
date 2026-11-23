@@ -139,6 +139,7 @@ namespace SudaGureum
 
     private:
         struct Attempt;
+        struct JoinRequest;
         IrcClient(IrcClientPool &pool, size_t connectionId);
 
     public:
@@ -173,6 +174,12 @@ namespace SudaGureum
             std::vector<std::string> nicknames, bool ssl);
         void startAttempt();
         void tryNextNickname();
+        ChannelMap::iterator findChannel(std::string_view channel);
+        std::shared_ptr<JoinRequest> findJoinRequest(std::string_view channel) const;
+        void sendJoin(const std::shared_ptr<JoinRequest> &request);
+        void scheduleJoinRetry(const std::shared_ptr<JoinRequest> &request);
+        void cancelJoinRequests();
+        void refuseJoin(const std::string &channel, bool transient);
         void read();
         void sendMessage(const IrcMessage &message);
         void write();
@@ -217,6 +224,7 @@ namespace SudaGureum
         std::string nickname_;
 
         ChannelMap channels_;
+        std::vector<std::shared_ptr<JoinRequest>> joinRequests_;
 
         bool quitReady_;
         bool connected_;

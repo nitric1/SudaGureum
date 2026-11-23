@@ -95,6 +95,22 @@ namespace SudaGureum
         }
     };
 
+    struct IrcClient::JoinRequest
+    {
+        std::string channel_;
+        std::string key_;
+        asio::steady_timer timer_;
+        bool requested_ = false;
+        bool retryPending_ = false;
+        bool permanentlyRefused_ = false;
+        uint64_t retryGeneration_ = 0;
+
+        JoinRequest(asio::io_context &ioc, std::string channel, std::string key)
+            : channel_(std::move(channel)), key_(std::move(key)), timer_(ioc)
+        {
+        }
+    };
+
     std::string IrcClient::getNicknameFromPrefix(std::string prefix)
     {
         size_t userPrefixPos = prefix.find("!");
@@ -177,17 +193,103 @@ namespace SudaGureum
     // channel-specific
     void IrcClient::join(const std::string &channel)
     {
-        sendMessage(IrcMessage("JOIN", {channel}));
+        join(channel, {});
     }
 
     void IrcClient::join(const std::string &channel, const std::string &key)
     {
-        sendMessage(IrcMessage("JOIN", {channel, key}));
+        if(closed_ || quitReady_) return;
+        auto request = findJoinRequest(channel);
+        if(!request)
+        {
+            request = std::make_shared<JoinRequest>(ioc_, channel, key);
+            joinRequests_.push_back(request);
+        }
+        else
+        {
+            request->key_ = key;
+            request->permanentlyRefused_ = false;
+        }
+        if(!request->retryPending_) sendJoin(request);
     }
 
     void IrcClient::part(const std::string &channel, const std::string &message)
     {
+        auto request = findJoinRequest(channel);
+        if(request)
+        {
+            ++ request->retryGeneration_;
+            request->timer_.cancel();
+            std::erase(joinRequests_, request);
+        }
         sendMessage(IrcMessage("PART", {channel, message}));
+    }
+
+    IrcClient::ChannelMap::iterator IrcClient::findChannel(std::string_view channel)
+    {
+        return std::ranges::find_if(channels_, [this, channel](const auto &entry)
+        {
+            return sameChannel(entry.first, channel);
+        });
+    }
+
+    std::shared_ptr<IrcClient::JoinRequest> IrcClient::findJoinRequest(std::string_view channel) const
+    {
+        auto request = std::ranges::find_if(joinRequests_, [this, channel](const auto &entry)
+        {
+            return sameChannel(entry->channel_, channel);
+        });
+        return request == joinRequests_.end() ? nullptr : *request;
+    }
+
+    void IrcClient::sendJoin(const std::shared_ptr<JoinRequest> &request)
+    {
+        if(closed_ || quitReady_ || request->requested_ || request->permanentlyRefused_ || findChannel(request->channel_) != channels_.end()) return;
+        request->requested_ = true;
+        if(request->key_.empty()) sendMessage(IrcMessage("JOIN", {request->channel_}));
+        else sendMessage(IrcMessage("JOIN", {request->channel_, request->key_}));
+    }
+
+    void IrcClient::scheduleJoinRetry(const std::shared_ptr<JoinRequest> &request)
+    {
+        if(closed_ || quitReady_ || request->requested_ || request->retryPending_ || request->permanentlyRefused_) return;
+        request->retryPending_ = true;
+        auto generation = ++ request->retryGeneration_;
+        request->timer_.expires_after(std::chrono::seconds(3));
+        request->timer_.async_wait([self = shared_from_this(), attempt = attempt_, request, generation](const std::error_code &ec)
+        {
+            if(ec || request->retryGeneration_ != generation || !request->retryPending_ ||
+                request->permanentlyRefused_ || self->closed_ || self->quitReady_ || self->attempt_ != attempt ||
+                self->findJoinRequest(request->channel_) != request) return;
+            request->retryPending_ = false;
+            self->sendJoin(request);
+        });
+    }
+
+    void IrcClient::cancelJoinRequests()
+    {
+        for(const auto &request : joinRequests_)
+        {
+            ++ request->retryGeneration_;
+            request->retryPending_ = false;
+            request->timer_.cancel();
+        }
+        joinRequests_.clear();
+    }
+
+    void IrcClient::refuseJoin(const std::string &channel, bool transient)
+    {
+        auto request = findJoinRequest(channel);
+        if(!request || findChannel(channel) != channels_.end()) return;
+        request->requested_ = false;
+        if(transient) scheduleJoinRetry(request);
+        else
+        {
+            request->permanentlyRefused_ = true;
+            ++ request->retryGeneration_;
+            request->timer_.cancel();
+            request->retryPending_ = false;
+        }
     }
 
     void IrcClient::mode(const std::string &channel, const std::string &nickname, const std::string &modifier)
@@ -239,6 +341,7 @@ namespace SudaGureum
         channelTypes_.clear();
         nicknamePrefixMap_ = DefaultNicknamePrefixMap;
         channels_.clear();
+        cancelJoinRequests();
         {
             std::lock_guard<std::mutex> lock(bufferWriteLock_);
             bufferToWrite_.clear();
@@ -366,6 +469,7 @@ namespace SudaGureum
             return;
         quitReady_ = true;
         retryTimer_.cancel();
+        cancelJoinRequests();
         if(!connected_)
         {
             forceClose();
@@ -388,6 +492,7 @@ namespace SudaGureum
             return;
         closed_ = true;
         connected_ = false;
+        cancelJoinRequests();
         closeTimer_.cancel();
         if(attempt_)
         {
@@ -505,17 +610,28 @@ namespace SudaGureum
         }
         else if(message.command_ == "JOIN")
         {
-            const std::string &channel = message.params_.at(0);
+            if(message.params_.empty()) return;
+            const std::string &channel = message.params_[0];
             if(isMyPrefix(message.prefix_))
             {
-                channels_.emplace(channel, Channel());
-                onJoinChannel(JoinChannelArgs{shared_from_this(), channel, {}});
-
-                // TODO: request channel modes
+                auto request = findJoinRequest(channel);
+                if(request)
+                {
+                    ++ request->retryGeneration_;
+                    request->timer_.cancel();
+                    request->retryPending_ = false;
+                    request->requested_ = false;
+                    request->permanentlyRefused_ = false;
+                }
+                if(findChannel(channel) == channels_.end())
+                {
+                    channels_.emplace(channel, Channel());
+                    onJoinChannel(JoinChannelArgs{shared_from_this(), channel, {}});
+                }
             }
             else
             {
-                auto it = channels_.find(channel);
+                auto it = findChannel(channel);
                 if(it != channels_.end())
                 {
                     std::string nickname = getNicknameFromPrefix(message.prefix_);
@@ -527,7 +643,7 @@ namespace SudaGureum
         else if(message.command_ == "MODE")
         {
             if(message.params_.size() < 2) return;
-            auto channel = channels_.find(message.params_[0]);
+            auto channel = findChannel(message.params_[0]);
             if(channel == channels_.end()) return;
 
             size_t nextParam = 2;
@@ -698,7 +814,7 @@ namespace SudaGureum
         }
         else if(message.command_ == "331") // RPL_NOTOPIC
         {
-            auto it = channels_.find(message.params_.at(1));
+            auto it = findChannel(message.params_.at(1));
             if(it != channels_.end())
             {
                 it->second.topic_ = "";
@@ -708,7 +824,7 @@ namespace SudaGureum
         }
         else if(message.command_ == "332") // RPL_TOPIC
         {
-            auto it = channels_.find(message.params_.at(1));
+            auto it = findChannel(message.params_.at(1));
             if(it != channels_.end())
             {
                 it->second.topic_ = message.params_.at(2);
@@ -716,7 +832,7 @@ namespace SudaGureum
         }
         else if(message.command_ == "333") // RPL_TOPICSETTER (tentative)
         {
-            auto it = channels_.find(message.params_.at(1));
+            auto it = findChannel(message.params_.at(1));
             if(it != channels_.end())
             {
                 it->second.topicSetter_ = message.params_.at(2);
@@ -726,7 +842,7 @@ namespace SudaGureum
         }
         else if(message.command_ == "353") // RPL_NAMREPLY
         {
-            auto it = channels_.find(message.params_.at(2));
+            auto it = findChannel(message.params_.at(2));
             if(it != channels_.end())
             {
                 char accessivity = message.params_.at(1)[0];
@@ -783,6 +899,19 @@ namespace SudaGureum
             {
                 tryNextNickname();
             }
+            else if(message.params_.size() >= 2) refuseJoin(message.params_[1], true);
+        }
+        else if(message.command_ == "471") // ERR_CHANNELISFULL: membership may become available.
+        {
+            if(message.params_.size() >= 2) refuseJoin(message.params_[1], true);
+        }
+        else if(message.command_ == "403" || message.command_ == "405" ||
+            message.command_ == "473" || message.command_ == "474" || message.command_ == "475" ||
+            message.command_ == "476" || message.command_ == "477" || message.command_ == "479" ||
+            message.command_ == "489")
+        {
+            // Missing permission, key or valid channel needs operator/configuration changes.
+            if(message.params_.size() >= 2) refuseJoin(message.params_[1], false);
         }
     }
 
