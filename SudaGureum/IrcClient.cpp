@@ -399,16 +399,15 @@ namespace SudaGureum
             return participant;
         }
 
-        auto it = nicknamePrefixMap_.find(nicknameWithPrefix[0]);
-        if(it != nicknamePrefixMap_.end())
+        size_t offset = 0;
+        for(; offset < nicknameWithPrefix.size(); ++ offset)
         {
-            participant.modes_.set(participantModeFromPermission(it->second));
-            participant.nickname_ = nicknameWithPrefix.substr(1);
+            auto it = nicknamePrefixMap_.find(nicknameWithPrefix[offset]);
+            if(it == nicknamePrefixMap_.end()) break;
+            size_t mode = participantModeFromPermission(it->second);
+            if(mode < participant.modes_.size()) participant.modes_.set(mode);
         }
-        else
-        {
-            participant.nickname_ = nicknameWithPrefix;
-        }
+        participant.nickname_ = nicknameWithPrefix.substr(offset);
         return participant;
     }
 
@@ -506,97 +505,43 @@ namespace SudaGureum
         }
         else if(message.command_ == "MODE")
         {
-            const std::string &to = message.params_.at(0);
-            if(to == nickname_)
+            if(message.params_.size() < 2) return;
+            auto channel = channels_.find(message.params_[0]);
+            if(channel == channels_.end()) return;
+
+            size_t nextParam = 2;
+            std::optional<bool> adding;
+            for(char mode : message.params_[1])
             {
-            }
-            else
-            {
-                auto it = channels_.find(to);
-                if(it != channels_.end())
+                if(mode == '+' || mode == '-')
                 {
-                    const std::string &modifier = message.params_.at(1);
-
-                    size_t nextParamIdx = 2;
-                    auto nextParam = [&message, &nextParamIdx]() { return message.params_.at(nextParamIdx ++); };
-
-                    std::optional<bool> operation = std::nullopt;
-                    // XXX: need to follow CHANMODES and PREFIX?
-                    for(char ch: modifier)
-                    {
-                        switch(ch)
-                        {
-                        case '+':
-                            operation = true;
-                            continue;
-
-                        case '-':
-                            operation = false;
-                            continue;
-                        }
-
-                        if(!operation.has_value()) // a +/- sign required for server response
-                            continue;
-
-                        switch(ch)
-                        {
-                        case 'O': // channel creator
-                            break;
-
-                        case 'q': // owner
-                        case 'a': // admin
-                        case 'o': // op
-                        case 'h': // half-op
-                        case 'v': // voice
-                            if(operation.has_value())
-                            {
-                                auto partIt = it->second.participants_.find(nextParam());
-                                if(partIt != it->second.participants_.end())
-                                {
-                                    it->second.participants_.modify(partIt, [operation, ch](Participant &p)
-                                    {
-                                        if(operation.value())
-                                        {
-                                            p.modes_.set(participantModeFromPermission(ch));
-                                        }
-                                        else
-                                        {
-                                            p.modes_.reset(participantModeFromPermission(ch));
-                                        }
-                                    });
-                                }
-                            }
-                            break;
-
-                            // TODO: implement below modes
-                        case 'l': // limit
-                            break;
-
-                        case 'k': // key
-                            break;
-
-                        case 'b': // ban
-                            break;
-
-                        case 'e': // ban exception
-                            break;
-
-                        case 'I': // invitation mask
-                            break;
-
-                        default: // consume params
-                            if(std::binary_search(channelModes_[0].begin(), channelModes_[0].end(), ch)) // mode A
-                                nextParam();
-                            else if(std::binary_search(channelModes_[1].begin(), channelModes_[1].end(), ch)) // mode B
-                                nextParam();
-                            else if(nicknamePrefixMap_.get<1>().find(ch) != nicknamePrefixMap_.get<1>().end()) // prefix; considered as mode B
-                                nextParam();
-                            else if(operation && std::binary_search(channelModes_[2].begin(), channelModes_[2].end(), ch)) // mode C
-                                nextParam();
-                            break;
-                        }
-                    }
+                    adding = mode == '+';
+                    continue;
                 }
+                if(!adding.has_value()) continue;
+
+                bool prefix = nicknamePrefixMap_.get<1>().find(mode) != nicknamePrefixMap_.get<1>().end();
+                auto inGroup = [this, mode](size_t index)
+                {
+                    return channelModes_[index].find(mode) != std::string::npos;
+                };
+                bool needsParameter = prefix || inGroup(0) || inGroup(1) || (*adding && inGroup(2));
+                // The usual channel modes also work before CHANMODES is advertised.
+                if(!serverOptions_.contains("CHANMODES"))
+                    needsParameter = needsParameter || std::string_view("beIk").find(mode) != std::string_view::npos ||
+                        (*adding && mode == 'l');
+                if(!needsParameter) continue;
+                // An incomplete mode update cannot be interpreted without shifting later arguments.
+                if(nextParam == message.params_.size()) break;
+                const auto &parameter = message.params_[nextParam ++];
+                size_t permission = participantModeFromPermission(mode);
+                if(!prefix || permission >= Participant().modes_.size()) continue;
+                auto participant = channel->second.participants_.find(parameter);
+                if(participant != channel->second.participants_.end())
+                    channel->second.participants_.modify(participant, [adding, permission](Participant &value)
+                    {
+                        value.modes_.set(permission, *adding);
+                    });
             }
         }
         else if(message.command_ == "NOTICE")
