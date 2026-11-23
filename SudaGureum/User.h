@@ -70,13 +70,18 @@ namespace SudaGureum
         const std::string &userId() const;
         Archive &archive();
         CollectionInfo collectionInfo(const std::string &serverName, const std::string &channel);
+        SubmissionReservation submit(const std::string &id, const std::string &text);
+        std::optional<Submission> submission(const std::string &id);
 
     private:
         void onIrcClientCreate(IrcClient &ircClient);
+        void recoverSubmissions();
         void onIrcClientConnect(std::weak_ptr<IrcClient> ircClient);
         void onIrcClientDisconnect(std::weak_ptr<IrcClient> ircClient);
         void updateCollection(const Server &server, const std::string &channel, std::optional<bool> active);
         void flushCollection(const std::string &serverName, const std::string &channel); // Caller holds collectionStateLock_.
+        void trackCollectionReceipt(const std::string &serverName, const std::string &channel, int64_t id,
+            std::chrono::system_clock::time_point time); // Caller holds collectionStateLock_.
         void onIrcClientServerMessage(const IrcClient::ServerMessageArgs &args);
         void onIrcClientJoinChannel(const IrcClient::JoinChannelArgs &args);
         void onIrcClientPartChannel(const IrcClient::PartChannelArgs &args);
@@ -89,6 +94,8 @@ namespace SudaGureum
         IrcClientPool &ircClientPool_;
         ServerSet servers_;
         Archive archive_;
+        std::mutex submissionRecoveryLock_;
+        bool submissionsRecovered_ = false;
         std::set<std::pair<std::string, std::string>> collectingChannels_;
         std::mutex collectionStateLock_;
         std::map<std::pair<std::string, std::string>, std::deque<CollectionTransition>> pendingCollection_;
@@ -111,10 +118,12 @@ namespace SudaGureum
         bool authorized() const;
         const std::string &userId() const;
         const std::string &sessionKey() const;
+        const std::string &csrfToken() const;
 
     private:
         std::string userId_;
         std::string sessionKey_;
+        std::string csrfToken_;
     };
 
     class Users : public Singleton<Users>

@@ -100,6 +100,97 @@ namespace SudaGureum
             return escaped;
         }
 
+        void submissionResponse(HttpResponse &response, uint16_t status, const std::optional<Submission> &submission,
+            const std::string &error = "")
+        {
+            rapidjson::StringBuffer buffer;
+            rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+            json.StartObject();
+            json.Key("error"); json.String(error);
+            if(submission)
+            {
+                const auto &value = *submission;
+                json.Key("id"); json.String(value.id_);
+                json.Key("text"); json.String(value.text_);
+                json.Key("state"); json.String(value.state_ == Submission::Pending ? "pending" :
+                    value.state_ == Submission::Sent ? "sent" : value.state_ == Submission::Failed ? "failed" : "unknown");
+                json.Key("detail"); json.String(value.error_);
+                json.Key("archive_id");
+                if(value.archiveId_) json.String(std::to_string(*value.archiveId_)); else json.Null();
+            }
+            json.EndObject();
+            webResponse(response, status, "");
+            response.headers_["Content-Type"] = "application/json; charset=UTF-8";
+            response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
+        }
+
+        bool validSubmissionId(const std::string &id)
+        {
+            return id.size() == 32 && std::ranges::all_of(id, [](char c)
+                { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+        }
+
+        const std::string HistoryScript = R"JS('use strict';
+(() => {
+  const form = document.getElementById('composer');
+  if (!form) return;
+  const draft = document.getElementById('draft');
+  const send = document.getElementById('send');
+  const feedback = document.getElementById('send-status');
+  let pending = null;
+  let stopped = false;
+  const show = value => { feedback.textContent = value; };
+  const readResult = async response => {
+    if (response.status === 401) {
+      stopped = true; send.disabled = true;
+      throw new Error('Session expired. Sign in again to send.');
+    }
+    const result = await response.json();
+    if (!response.ok) {
+      const error = new Error(result.error || 'The request was rejected.');
+      error.status = response.status; throw error;
+    }
+    return result;
+  };
+  const follow = async () => {
+    if (!pending || stopped) return;
+    try {
+      const result = await readResult(await fetch('/submission?id=' + pending.id, {cache: 'no-store'}));
+      if (result.state === 'pending') { show('Sending…'); setTimeout(follow, 500); return; }
+      if (result.state === 'sent') {
+        if (draft.value === pending.text) draft.value = '';
+        show('Sent. Refresh to read the latest history.');
+      } else show(result.detail || 'Send outcome unknown');
+      pending = null; send.disabled = false;
+    } catch (error) {
+      if (error.status === 404) {
+        show('Send outcome unknown. The draft is retained; send again only if you intend to retry.');
+        pending = null; send.disabled = false; return;
+      }
+      show(error.message || 'Send outcome unknown');
+      if (!stopped) setTimeout(follow, 2000);
+    }
+  };
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (pending || stopped) return;
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    pending = {id: Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''), text: draft.value};
+    send.disabled = true; show('Sending…');
+    try {
+      await readResult(await fetch('/send', {method: 'POST', cache: 'no-store',
+        body: new URLSearchParams({id: pending.id, text: pending.text, csrf: form.elements.csrf.value})}));
+      follow();
+    } catch (error) {
+      show(error.message || 'Send outcome unknown');
+      if (!stopped && error instanceof TypeError) { setTimeout(follow, 1000); return; }
+      pending = null;
+      if (!stopped) send.disabled = false;
+    }
+  });
+  send.disabled = false;
+})();)JS";
+
         std::string historyMessageHtml(const LogLine &message)
         {
             std::string_view text = message.message_;
@@ -203,6 +294,14 @@ namespace SudaGureum
                 "<p><a href=\"/history\">Refresh to latest</a></p>"
                 "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>";
             body += collectionHtml(user->collectionInfo(server.name_, channel));
+            body += "<section aria-label=\"Send a message\"><h3>Send to " + htmlText(channel) + "</h3>"
+                "<form id=\"composer\" method=\"post\" action=\"/send\">"
+                "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
+                "<p><label>Message <input id=\"draft\" name=\"text\" autocomplete=\"off\" required></label></p>"
+                "<button id=\"send\" type=\"submit\" disabled>Send</button>"
+                "<p id=\"send-status\" role=\"status\" aria-live=\"polite\"></p></form>"
+                "<noscript><p>Enable JavaScript to send a message.</p></noscript></section>"
+                "<script src=\"/history.js\" defer></script>";
             if(messages.empty())
                 body += beforeId ? "<p>No earlier messages.</p>" : "<p>No messages have been received in this channel yet.</p>";
             else
@@ -218,6 +317,8 @@ namespace SudaGureum
             if(hasEarlier)
                 body += "<p><a href=\"/history?before=" + std::to_string(messages.front().id_) + "\">Earlier messages</a></p>";
             webResponse(response, 200, body);
+            response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self';"
+                " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
         }
 
         std::string readPassword(const char *prompt)
@@ -478,6 +579,86 @@ namespace SudaGureum
 
     void Application::registerHttpResourceProcessors(HttpServer &server)
     {
+        server.registerResourceProcessor("/history.js",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                UserContext context;
+                if(!context.authorize(requestSession(request)))
+                    submissionResponse(response, 401, std::nullopt, "Sign in to continue.");
+                else
+                {
+                    webResponse(response, 200, "");
+                    response.headers_["Content-Type"] = "text/javascript; charset=UTF-8";
+                    response.body_.assign(HistoryScript.begin(), HistoryScript.end());
+                }
+                return true;
+            });
+        server.registerResourceProcessor("/send",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                UserContext context;
+                if(!context.authorize(requestSession(request)))
+                {
+                    submissionResponse(response, 401, std::nullopt, "Sign in to send."); return true;
+                }
+                if(!request.queries_.empty() || request.form_.size() != 3 || request.form_.count("id") != 1 ||
+                    request.form_.count("text") != 1 || request.form_.count("csrf") != 1)
+                {
+                    submissionResponse(response, 400, std::nullopt, "Provide one message and submission ID."); return true;
+                }
+                if(request.form_.find("csrf")->second != context.csrfToken())
+                {
+                    submissionResponse(response, 403, std::nullopt, "The send form has expired. Refresh and try again."); return true;
+                }
+                const auto &id = request.form_.find("id")->second;
+                const auto &text = request.form_.find("text")->second;
+                auto user = Users::instance().user(context.userId());
+                const auto &channel = user->servers().begin()->channels_.front();
+                bool valid = validSubmissionId(id) && !text.empty() &&
+                    text.find_first_of(std::string("\0\r\n\x01", 4)) == std::string::npos;
+                try { decodeUtf8(text); } catch(const std::exception &) { valid = false; }
+                if(!valid || std::string("PRIVMSG ").size() + channel.size() + 2 + text.size() + 2 > 512)
+                {
+                    submissionResponse(response, 400, std::nullopt,
+                        "Enter one nonempty UTF-8 line within the IRC byte limit, without protocol or CTCP delimiters."); return true;
+                }
+                try
+                {
+                    const auto result = user->submit(id, text);
+                    submissionResponse(response, result.conflict_ ? 409 : result.submission_.state_ == Submission::Pending ? 202 : 200,
+                        result.submission_, result.conflict_ ? "This submission ID already belongs to different text." : "");
+                }
+                catch(const std::exception &)
+                {
+                    submissionResponse(response, 503, std::nullopt, "The submission could not be reserved. Keep the draft and try again.");
+                }
+                return true;
+            });
+        server.registerResourceProcessor("/submission",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                UserContext context;
+                if(!context.authorize(requestSession(request)))
+                {
+                    submissionResponse(response, 401, std::nullopt, "Sign in to read a send result."); return true;
+                }
+                if(request.queries_.size() != 1 || request.queries_.count("id") != 1 ||
+                    !validSubmissionId(request.queries_.find("id")->second))
+                {
+                    submissionResponse(response, 400, std::nullopt, "Provide one submission ID."); return true;
+                }
+                auto user = Users::instance().user(context.userId());
+                try
+                {
+                    auto result = user->submission(request.queries_.find("id")->second);
+                    submissionResponse(response, result ? 200 : 404, result, result ? "" : "Submission not found.");
+                }
+                catch(const std::exception &) { submissionResponse(response, 503, std::nullopt, "Send outcome unknown"); }
+                return true;
+            });
         server.registerResourceProcessor("/",
             [](HttpConnection &conn, const HttpRequest &request, HttpResponse &response)
             {

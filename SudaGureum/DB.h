@@ -26,9 +26,20 @@ namespace SudaGureum
         void updateCollection(const std::string &userId, const std::string &serverName, const std::string &channel,
             const CollectionTransition &transition);
         CollectionInfo collectionInfo(const std::string &userId, const std::string &serverName, const std::string &channel);
+        SubmissionReservation reserveSubmission(const std::string &userId, const std::string &serverName,
+            const std::string &channel, const std::string &id, const std::string &text);
+        void recoverSubmissions(const std::string &userId);
+        std::optional<Submission> submission(const std::string &userId, const std::string &serverName,
+            const std::string &channel, const std::string &id);
+        std::optional<int64_t> finishSubmission(const std::string &userId, const std::string &serverName, const std::string &channel,
+            const std::string &id, Submission::State state, const std::string &nickname, const std::string &error);
 
     private:
         std::vector<LogLine> fetchLogs(SQLite::Statement &query);
+        std::optional<int64_t> insertLogInTransaction(const std::string &userId, const std::string &serverName,
+            const std::string &channel, const LogLine &logLine); // Caller holds lock_ and a transaction.
+        std::optional<Submission> readSubmission(const std::string &userId, const std::string &serverName,
+            const std::string &channel, const std::string &id); // Caller holds lock_.
 
     private:
         std::mutex lock_;

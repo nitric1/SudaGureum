@@ -44,6 +44,11 @@ namespace SudaGureum
 
     void User::connectToServers()
     {
+        try { recoverSubmissions(); }
+        catch(const std::exception &error)
+        {
+            Log::instance().error("Submission recovery failed for user '{}': {}", userId_, error.what());
+        }
         auto modifier = [this](Server &info)
         {
             for(const auto &channel : info.channels_)
@@ -80,6 +85,53 @@ namespace SudaGureum
     Archive &User::archive()
     {
         return archive_;
+    }
+
+    SubmissionReservation User::submit(const std::string &id, const std::string &text)
+    {
+        recoverSubmissions();
+        const auto &server = *servers_.begin();
+        const auto &channel = server.channels_.front();
+        auto result = archive_.reserveSubmission(server.name_, channel, id, text);
+        if(!result.created_) return result;
+        auto finish = [self = shared_from_this(), serverName = server.name_, channel, id](IrcClient::WriteOutcome outcome,
+            const std::string &nickname, const std::string &error)
+        {
+            try
+            {
+                std::lock_guard<std::mutex> lock(self->collectionStateLock_);
+                self->flushCollection(serverName, channel);
+                auto archiveId = self->archive_.finishSubmission(serverName, channel, id,
+                    outcome == IrcClient::WriteOutcome::Sent ? Submission::Sent :
+                    outcome == IrcClient::WriteOutcome::Failed ? Submission::Failed : Submission::Unknown, nickname, error);
+                if(archiveId) self->trackCollectionReceipt(serverName, channel, *archiveId, std::chrono::system_clock::now());
+            }
+            catch(const std::exception &failure)
+            {
+                Log::instance().error("Submission result write failed for user '{}': {}", self->userId_, failure.what());
+                // A rolled-back final transaction leaves no outgoing row and must not cause a retry.
+                try { self->archive_.finishSubmission(serverName, channel, id, Submission::Unknown, nickname, "Send outcome unknown"); }
+                catch(const std::exception &) {}
+            }
+        };
+        if(auto client = server.ircClient_.lock()) client->submitChannelMessage(channel, text, std::move(finish));
+        else finish(IrcClient::WriteOutcome::Failed, {}, "IRC connection is unavailable.");
+        return result;
+    }
+
+    void User::recoverSubmissions()
+    {
+        std::lock_guard<std::mutex> lock(submissionRecoveryLock_);
+        if(submissionsRecovered_) return;
+        archive_.recoverSubmissions();
+        submissionsRecovered_ = true;
+    }
+
+    std::optional<Submission> User::submission(const std::string &id)
+    {
+        recoverSubmissions();
+        const auto &server = *servers_.begin();
+        return archive_.submission(server.name_, server.channels_.front(), id);
     }
 
     CollectionInfo User::collectionInfo(const std::string &serverName, const std::string &channel)
@@ -244,14 +296,7 @@ namespace SudaGureum
             std::lock_guard<std::mutex> lock(collectionStateLock_);
             flushCollection(info->name_, *channel);
             auto id = archive_.insert(info->name_, *channel, logLine);
-            auto it = pendingCollection_.find({info->name_, *channel});
-            if(id && it != pendingCollection_.end())
-            {
-                // A delayed gap must still point to history before this receipt.
-                for(auto &transition : it->second)
-                    if(!transition.firstLaterMessageId_) transition.firstLaterMessageId_ = *id;
-                it->second.back().lastActivity_ = logLine.time_;
-            }
+            if(id) trackCollectionReceipt(info->name_, *channel, *id, logLine.time_);
             if(!id)
             {
                 Log::instance().error("Archive write failed for user '{}' server '{}' channel '{}': no row inserted",
@@ -269,6 +314,17 @@ namespace SudaGureum
     {
     }
 
+    void User::trackCollectionReceipt(const std::string &serverName, const std::string &channel, int64_t id,
+        std::chrono::system_clock::time_point time)
+    {
+        auto it = pendingCollection_.find({serverName, channel});
+        if(it == pendingCollection_.end()) return;
+        // A delayed gap must still point to history before this receipt.
+        for(auto &transition : it->second)
+            if(!transition.firstLaterMessageId_) transition.firstLaterMessageId_ = id;
+        it->second.back().lastActivity_ = time;
+    }
+
     void User::onIrcClientPersonalMessage(const IrcClient::PersonalMessageArgs &args)
     {
     }
@@ -281,6 +337,7 @@ namespace SudaGureum
     {
         userId_.clear();
         sessionKey_.clear();
+        csrfToken_.clear();
         if(!Users::instance().user(userId) || !Users::instance().checkPassword(userId, password))
         {
             return false;
@@ -289,6 +346,7 @@ namespace SudaGureum
         auto session = UserSessions::instance().alloc(userId);
         userId_ = std::move(userId);
         sessionKey_ = session.sessionKey_;
+        csrfToken_ = session.csrfToken_;
         return true;
     }
 
@@ -296,6 +354,7 @@ namespace SudaGureum
     {
         userId_.clear();
         sessionKey_.clear();
+        csrfToken_.clear();
         auto session = UserSessions::instance().get(sessionKey);
         if(!session)
         {
@@ -304,6 +363,7 @@ namespace SudaGureum
 
         userId_ = session->userId_;
         sessionKey_ = std::move(sessionKey);
+        csrfToken_ = session->csrfToken_;
         return true;
     }
 
@@ -320,6 +380,11 @@ namespace SudaGureum
     const std::string &UserContext::sessionKey() const
     {
         return sessionKey_;
+    }
+
+    const std::string &UserContext::csrfToken() const
+    {
+        return csrfToken_;
     }
 
     void Users::load(IrcClientPool &ircClientPool, const UserEntry &entry)

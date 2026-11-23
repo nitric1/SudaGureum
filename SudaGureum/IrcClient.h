@@ -139,6 +139,7 @@ namespace SudaGureum
 
     private:
         struct Attempt;
+        struct PendingWrite;
         struct JoinRequest;
         IrcClient(IrcClientPool &pool, size_t connectionId);
 
@@ -158,6 +159,9 @@ namespace SudaGureum
 
         // not channel-specific
         void privmsg(const std::string &target, const std::string &message);
+        enum class WriteOutcome { Sent, Failed, Unknown };
+        using SubmissionCallback = std::function<void(WriteOutcome, const std::string &, const std::string &)>;
+        void submitChannelMessage(std::string target, std::string message, SubmissionCallback callback);
 
     public:
         Event<std::weak_ptr<IrcClient>> onConnect;
@@ -209,7 +213,8 @@ namespace SudaGureum
         std::string encoding_;
 
         std::mutex bufferWriteLock_;
-        std::deque<std::string> bufferToWrite_;
+        std::deque<std::shared_ptr<PendingWrite>> bufferToWrite_;
+        std::shared_ptr<PendingWrite> activeWrite_;
         std::mutex writeLock_;
         std::atomic<bool> inWrite_;
 

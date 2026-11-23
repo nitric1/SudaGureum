@@ -55,4 +55,26 @@ namespace SudaGureum
     {
         return ArchiveDB::instance().collectionInfo(userId_, serverName, channel);
     }
+
+    SubmissionReservation Archive::reserveSubmission(const std::string &serverName, const std::string &channel,
+        const std::string &id, const std::string &text)
+    {
+        return ArchiveDB::instance().reserveSubmission(userId_, serverName, channel, id, text);
+    }
+
+    void Archive::recoverSubmissions()
+    {
+        ArchiveDB::instance().recoverSubmissions(userId_);
+    }
+
+    std::optional<Submission> Archive::submission(const std::string &serverName, const std::string &channel, const std::string &id)
+    {
+        return ArchiveDB::instance().submission(userId_, serverName, channel, id);
+    }
+
+    std::optional<int64_t> Archive::finishSubmission(const std::string &serverName, const std::string &channel, const std::string &id,
+        Submission::State state, const std::string &nickname, const std::string &error)
+    {
+        return ArchiveDB::instance().finishSubmission(userId_, serverName, channel, id, state, nickname, error);
+    }
 }

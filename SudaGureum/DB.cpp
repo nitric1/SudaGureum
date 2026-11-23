@@ -73,6 +73,10 @@ namespace SudaGureum
             "resumedAt INTEGER, uncertainStart INTEGER NOT NULL)");
         db_.exec("CREATE UNIQUE INDEX IF NOT EXISTS OpenCollectionGap ON CollectionGap"
             " (userId, serverName, channel) WHERE resumedAt IS NULL");
+        db_.exec("CREATE TABLE IF NOT EXISTS OutgoingSubmission ("
+            "userId TEXT NOT NULL, serverName TEXT NOT NULL, channel TEXT NOT NULL, submissionId TEXT NOT NULL,"
+            "text TEXT NOT NULL, state INTEGER NOT NULL, nickname TEXT NOT NULL DEFAULT '', archiveId INTEGER,"
+            "error TEXT NOT NULL DEFAULT '', PRIMARY KEY(userId, serverName, channel, submissionId))");
 
         tran.commit();
     }
@@ -101,6 +105,77 @@ namespace SudaGureum
         query.bind("@logTimeEnd", endEpoch);
 
         return fetchLogs(query);
+    }
+
+    std::optional<Submission> ArchiveDB::readSubmission(const std::string &userId, const std::string &serverName,
+        const std::string &channel, const std::string &id)
+    {
+        SQLite::Statement query(db_, "SELECT text, state, nickname, archiveId, error FROM OutgoingSubmission"
+            " WHERE userId = ? AND serverName = ? AND channel = ? AND submissionId = ?");
+        query.bind(1, userId); query.bind(2, serverName); query.bind(3, channel); query.bind(4, id);
+        if(!query.executeStep()) return std::nullopt;
+        return Submission{id, query.getColumn(0).getString(), static_cast<Submission::State>(query.getColumn(1).getInt()),
+            query.getColumn(2).getString(), query.isColumnNull(3) ? std::nullopt : std::optional(query.getColumn(3).getInt64()),
+            query.getColumn(4).getString()};
+    }
+
+    std::optional<Submission> ArchiveDB::submission(const std::string &userId, const std::string &serverName,
+        const std::string &channel, const std::string &id)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        return readSubmission(userId, serverName, channel, id);
+    }
+
+    SubmissionReservation ArchiveDB::reserveSubmission(const std::string &userId, const std::string &serverName,
+        const std::string &channel, const std::string &id, const std::string &text)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        SQLite::Transaction transaction(db_);
+        if(auto existing = readSubmission(userId, serverName, channel, id))
+        {
+            transaction.commit();
+            return {*existing, false, existing->text_ != text};
+        }
+        SQLite::Statement insert(db_, "INSERT INTO OutgoingSubmission"
+            " (userId, serverName, channel, submissionId, text, state) VALUES (?, ?, ?, ?, ?, 0)");
+        insert.bind(1, userId); insert.bind(2, serverName); insert.bind(3, channel); insert.bind(4, id); insert.bind(5, text);
+        if(insert.exec() != 1) throw std::runtime_error("Submission reservation failed");
+        transaction.commit();
+        return {Submission{id, text}, true, false};
+    }
+
+    void ArchiveDB::recoverSubmissions(const std::string &userId)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        // Only application startup recovers reservations; archive readers leave live sends alone.
+        SQLite::Statement recover(db_, "UPDATE OutgoingSubmission SET state = ?, error = 'Send outcome unknown'"
+            " WHERE userId = ? AND state = ?");
+        recover.bind(1, Submission::Unknown); recover.bind(2, userId); recover.bind(3, Submission::Pending);
+        recover.exec();
+    }
+
+    std::optional<int64_t> ArchiveDB::finishSubmission(const std::string &userId, const std::string &serverName, const std::string &channel,
+        const std::string &id, Submission::State state, const std::string &nickname, const std::string &error)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        SQLite::Transaction transaction(db_);
+        auto existing = readSubmission(userId, serverName, channel, id);
+        if(!existing || existing->state_ != Submission::Pending) return std::nullopt;
+        std::optional<int64_t> archiveId;
+        if(state == Submission::Sent)
+        {
+            archiveId = insertLogInTransaction(userId, serverName, channel,
+                {std::chrono::system_clock::now(), nickname, LogLine::PRIVMSG, existing->text_});
+            if(!archiveId) throw std::runtime_error("Outgoing archive insertion failed");
+        }
+        SQLite::Statement update(db_, "UPDATE OutgoingSubmission SET state = ?, nickname = ?, archiveId = ?, error = ?"
+            " WHERE userId = ? AND serverName = ? AND channel = ? AND submissionId = ?");
+        update.bind(1, state); update.bind(2, nickname);
+        if(archiveId) update.bind(3, *archiveId); else update.bind(3);
+        update.bind(4, error); update.bind(5, userId); update.bind(6, serverName); update.bind(7, channel); update.bind(8, id);
+        if(update.exec() != 1) throw std::runtime_error("Submission result update failed");
+        transaction.commit();
+        return archiveId;
     }
 
     std::vector<LogLine> ArchiveDB::fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
@@ -184,9 +259,16 @@ namespace SudaGureum
         const LogLine &logLine)
     {
         std::lock_guard<std::mutex> lock(lock_);
-        time_t epoch = std::chrono::system_clock::to_time_t(logLine.time_);
         SQLite::Transaction transaction(db_);
+        auto id = insertLogInTransaction(userId, serverName, channel, logLine);
+        transaction.commit();
+        return id;
+    }
 
+    std::optional<int64_t> ArchiveDB::insertLogInTransaction(const std::string &userId, const std::string &serverName,
+        const std::string &channel, const LogLine &logLine)
+    {
+        time_t epoch = std::chrono::system_clock::to_time_t(logLine.time_);
         SQLite::Statement query(db_,
             "INSERT INTO Log (userId, serverName, channel, logTime, nickname, logType, message)"
             " VALUES (@userId, @serverName, @channel, @logTime, @nickname, @logType, @message)"
@@ -213,7 +295,6 @@ namespace SudaGureum
             activity.bind(5, CollectionInfo::Collecting);
             activity.exec();
         }
-        transaction.commit();
         return inserted ? std::optional(id) : std::nullopt;
     }
 

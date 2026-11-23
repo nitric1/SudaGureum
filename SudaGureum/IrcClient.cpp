@@ -111,6 +111,15 @@ namespace SudaGureum
         }
     };
 
+    struct IrcClient::PendingWrite
+    {
+        std::string line_;
+        std::string target_;
+        std::string nickname_;
+        std::shared_ptr<Attempt> attempt_;
+        SubmissionCallback callback_;
+    };
+
     std::string IrcClient::getNicknameFromPrefix(std::string prefix)
     {
         size_t userPrefixPos = prefix.find("!");
@@ -316,6 +325,36 @@ namespace SudaGureum
         sendMessage(IrcMessage("PRIVMSG", {target, message}));
     }
 
+    void IrcClient::submitChannelMessage(std::string target, std::string message, SubmissionCallback callback)
+    {
+        asio::post(ioc_, [self = shared_from_this(), target = std::move(target), message = std::move(message),
+            callback = std::move(callback)]() mutable
+        {
+            auto line = encodeMessage(IrcMessage("PRIVMSG", {target, message})) + "\r\n";
+            if(line.size() > 512)
+            {
+                callback(WriteOutcome::Failed, {}, "The message exceeds the IRC byte limit.");
+                return;
+            }
+            if(self->closed_ || self->quitReady_ || !self->attempt_ || !self->attempt_->registered_ ||
+                self->findChannel(target) == self->channels_.end())
+            {
+                callback(WriteOutcome::Failed, {}, "Not joined to the channel. Submit again after joining.");
+                return;
+            }
+            auto write = std::make_shared<PendingWrite>();
+            write->line_ = std::move(line);
+            write->target_ = std::move(target);
+            write->attempt_ = self->attempt_;
+            write->callback_ = std::move(callback);
+            {
+                std::lock_guard<std::mutex> lock(self->bufferWriteLock_);
+                self->bufferToWrite_.push_back(write);
+            }
+            self->write();
+        });
+    }
+
     void IrcClient::connect(const std::string &host, uint16_t port, std::string encoding,
         std::vector<std::string> nicknames, bool ssl)
     {
@@ -432,7 +471,10 @@ namespace SudaGureum
             Log::instance().info("{}>>> {}", nickname_, encoded);
 
             std::lock_guard<std::mutex> lock(bufferWriteLock_);
-            bufferToWrite_.push_back(std::move(encoded) + "\r\n");
+            auto write = std::make_shared<PendingWrite>();
+            write->line_ = std::move(encoded) + "\r\n";
+            write->attempt_ = attempt_;
+            bufferToWrite_.push_back(std::move(write));
             // print(decodeUtf8(nickname_ + ">>> " + bufferToWrite_.back()));
         }
         write();
@@ -449,7 +491,7 @@ namespace SudaGureum
             return;
         }
 
-        std::string message;
+        std::shared_ptr<PendingWrite> message;
         {
             std::lock_guard<std::mutex> lock(bufferWriteLock_);
             if(!bufferToWrite_.empty())
@@ -459,13 +501,26 @@ namespace SudaGureum
             }
         }
 
-        if(!message.empty())
+        while(message && message->callback_ && (message->attempt_ != attempt || quitReady_ ||
+            !attempt->registered_ || findChannel(message->target_) == channels_.end()))
         {
-            auto messagePtr = std::make_shared<std::string>(std::move(message));
+            message->callback_(WriteOutcome::Failed, {}, "Not joined to the channel. Submit again after joining.");
+            std::lock_guard<std::mutex> bufferLock(bufferWriteLock_);
+            message.reset();
+            if(!bufferToWrite_.empty())
+            {
+                message = std::move(bufferToWrite_.front());
+                bufferToWrite_.pop_front();
+            }
+        }
+        if(message)
+        {
+            message->nickname_ = nickname_;
+            activeWrite_ = message;
 
             attempt->socket_->asyncWrite(
-                asio::buffer(*messagePtr, messagePtr->size()),
-                [self = shared_from_this(), attempt, messagePtr](const std::error_code &ec, size_t count)
+                asio::buffer(message->line_),
+                [self = shared_from_this(), attempt, message](const std::error_code &ec, size_t count)
                 {
                     self->handleWrite(attempt, ec, count);
                 }
@@ -506,6 +561,15 @@ namespace SudaGureum
             return;
         closed_ = true;
         connected_ = false;
+        if(activeWrite_ && activeWrite_->callback_)
+            activeWrite_->callback_(WriteOutcome::Unknown, activeWrite_->nickname_, "Send outcome unknown");
+        activeWrite_.reset();
+        {
+            std::lock_guard<std::mutex> lock(bufferWriteLock_);
+            for(auto &write : bufferToWrite_)
+                if(write->callback_) write->callback_(WriteOutcome::Failed, {}, "Connection closed before sending.");
+            bufferToWrite_.clear();
+        }
         cancelJoinRequests();
         closeTimer_.cancel();
         if(attempt_)
@@ -586,7 +650,12 @@ namespace SudaGureum
         if(attempt_ != attempt || closed_) return;
         inWrite_ = false;
 
-        if(ec)
+        auto message = std::move(activeWrite_);
+        if(message && message->callback_)
+            message->callback_(!ec && bytesTransferred == message->line_.size() ? WriteOutcome::Sent : WriteOutcome::Unknown,
+                message->nickname_, !ec && bytesTransferred == message->line_.size() ? "" : "Send outcome unknown");
+
+        if(ec || (message && bytesTransferred != message->line_.size()))
         {
             if(!quitReady_)
             {

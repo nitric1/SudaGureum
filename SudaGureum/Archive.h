@@ -4,6 +4,24 @@
 
 namespace SudaGureum
 {
+    struct Submission
+    {
+        enum State { Pending, Sent, Failed, Unknown };
+        std::string id_;
+        std::string text_;
+        State state_ = Pending;
+        std::string nickname_;
+        std::optional<int64_t> archiveId_;
+        std::string error_;
+    };
+
+    struct SubmissionReservation
+    {
+        Submission submission_;
+        bool created_ = false;
+        bool conflict_ = false;
+    };
+
     struct CollectionTransition
     {
         std::optional<bool> active_; // No value means startup after a possible unclean exit.
@@ -63,6 +81,12 @@ namespace SudaGureum
         std::optional<int64_t> insert(const std::string &serverName, const std::string &channel, const LogLine &logLine);
         void updateCollection(const std::string &serverName, const std::string &channel, const CollectionTransition &transition);
         CollectionInfo collectionInfo(const std::string &serverName, const std::string &channel);
+        SubmissionReservation reserveSubmission(const std::string &serverName, const std::string &channel,
+            const std::string &id, const std::string &text);
+        void recoverSubmissions();
+        std::optional<Submission> submission(const std::string &serverName, const std::string &channel, const std::string &id);
+        std::optional<int64_t> finishSubmission(const std::string &serverName, const std::string &channel, const std::string &id,
+            Submission::State state, const std::string &nickname, const std::string &error);
 
     private:
         std::string userId_;

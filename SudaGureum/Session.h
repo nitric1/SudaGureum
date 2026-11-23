@@ -8,6 +8,7 @@ namespace SudaGureum
     {
         std::string sessionKey_;
         std::string userId_;
+        std::string csrfToken_;
     };
 
     typedef boost::multi_index_container<
