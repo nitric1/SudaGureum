@@ -113,6 +113,36 @@ def outage_case(executable, directory, certificates, tls_context=None):
     print(f"PASS: {'TLS' if tls_context else 'TCP'} transport/write cancellation, outage history, one re-entry/gap/D, failed retry and pending-retry shutdown")
 
 
+class StalledIrc(RecoveryIrc):
+    def accept(self):
+        # Keep the first transport open without replying to TLS or IRC registration.
+        conn, _ = self.listener.accept()
+        self.connections.append(conn)
+        super().accept()
+
+
+def stalled_case(executable, directory, certificates, tls_context):
+    irc = StalledIrc(tls_context=tls_context)
+    values = prepare(executable, directory, irc, certificates)
+    values.update(irc_connect_timeout_sec="1", irc_tls=str(tls_context is not None).lower())
+    if tls_context:
+        values["irc_ca_file"] = str(certificates / "cert.pem")
+    try:
+        with application(executable, directory, values) as process:
+            wait_https()
+            irc.wait("Collector", f"JOIN :{values['irc_channel']}")
+            wait_state(values, 1, 0)
+            check(len(irc.connections) == 2 and "IRC registration timed out" in output(process),
+                  "Stalled attempt did not time out and recover")
+            time.sleep(1.3)
+            receive(irc, irc.connections[-1], values, "after-timeout")
+            check(joins(irc, values) == 1 and len(rows(Path(values["data_path"]) / "Archive.db")) == 1,
+                  "An expired deadline interrupted the registered replacement")
+    finally:
+        irc.close()
+    print("PASS: automatic recovery from stalled " + ("TLS negotiation" if tls_context else "IRC registration"))
+
+
 def nickname_case(executable, directory, certificates):
     irc = RecoveryIrc(reject_registrations=1)
     values = prepare(executable, directory, irc, certificates)
@@ -193,6 +223,8 @@ def main():
         tls_context.load_cert_chain(root / "cert.pem", root / "key.pem")
         for name, run in (("late", late_server_case), ("outage", outage_case),
                           ("tls-outage", lambda exe, directory, certs: outage_case(exe, directory, certs, tls_context)),
+                          ("stalled-registration", lambda exe, directory, certs: stalled_case(exe, directory, certs, None)),
+                          ("stalled-tls", lambda exe, directory, certs: stalled_case(exe, directory, certs, tls_context)),
                           ("nickname", nickname_case), ("resolver", resolve_case)):
             directory = root / name
             directory.mkdir()

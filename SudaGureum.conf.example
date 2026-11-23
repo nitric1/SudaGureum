@@ -6,6 +6,8 @@ irc_server_name=local
 irc_host=127.0.0.1
 irc_port=6667
 irc_tls=false
+# Maximum seconds from starting a connection attempt to IRC registration.
+# irc_connect_timeout_sec=30
 # Optional PEM trust bundle for the IRC server. Otherwise use the default trusted roots.
 # irc_ca_file=./irc-ca.pem
 irc_nickname=SudaGureum

@@ -193,6 +193,7 @@ namespace SudaGureum
         size_t connectionId_;
         asio::io_context &ioc_;
         std::shared_ptr<Attempt> attempt_;
+        std::chrono::seconds registrationTimeout_{30};
         std::string host_;
         uint16_t port_ = 0;
         std::shared_ptr<asio::ssl::context> tlsContext_;

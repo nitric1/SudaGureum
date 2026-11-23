@@ -224,6 +224,7 @@ def invalid_cases(executable, directory):
         cases.append((dict(base, **{key: ""}), key))
     for value in ("0", "65536", "-1", "+6667", "12x", "999999999999999999999999"):
         cases.append((dict(base, irc_port=value), "irc_port"))
+    cases += [(dict(base, irc_connect_timeout_sec=value), "irc_connect_timeout_sec") for value in ("0", "-1", "1x")]
     cases += [(dict(base, irc_tls="maybe"), "irc_tls"),
               (dict(base, irc_nickname="bad nick"), "irc_nickname"),
               (dict(base, irc_nickname="bad,nick"), "irc_nickname"),

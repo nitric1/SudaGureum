@@ -81,6 +81,8 @@ namespace SudaGureum
     {
         asio::ip::tcp::resolver resolver_;
         std::shared_ptr<SocketBase> socket_;
+        asio::steady_timer registrationDeadline_;
+        bool registered_ = false;
         IrcParser parser_;
         std::array<char, 65536> buffer_{};
 
@@ -88,6 +90,7 @@ namespace SudaGureum
             : resolver_(ioc)
             , socket_(tlsContext ? std::shared_ptr<SocketBase>(std::make_shared<TcpSslSocket>(ioc, tlsContext, host)) :
                 std::shared_ptr<SocketBase>(std::make_shared<TcpSocket>(ioc)))
+            , registrationDeadline_(ioc)
         {
         }
     };
@@ -211,6 +214,15 @@ namespace SudaGureum
         port_ = port;
         if(ssl)
             tlsContext_ = TcpSslSocket::clientContext(Configure::instance().get("irc_ca_file"));
+        if(auto timeout = Configure::instance().get("irc_connect_timeout_sec"))
+        {
+            unsigned int seconds = 0;
+            const auto end = timeout->data() + timeout->size();
+            auto [next, error] = std::from_chars(timeout->data(), end, seconds);
+            if(error != std::errc{} || next != end || !seconds)
+                throw std::runtime_error("Invalid irc_connect_timeout_sec: expected a positive number of seconds");
+            registrationTimeout_ = std::chrono::seconds(seconds);
+        }
         startAttempt();
     }
 
@@ -234,6 +246,13 @@ namespace SudaGureum
         inWrite_ = false;
         auto attempt = std::make_shared<Attempt>(ioc_, tlsContext_, host_);
         attempt_ = attempt;
+        attempt->registrationDeadline_.expires_after(registrationTimeout_);
+        attempt->registrationDeadline_.async_wait([self = shared_from_this(), attempt](const std::error_code &ec)
+        {
+            if(ec || self->attempt_ != attempt || self->quitReady_ || attempt->registered_) return;
+            Log::instance().warn("IRC registration timed out for {}", self->host_);
+            self->forceClose();
+        });
 
         attempt->resolver_.async_resolve(host_, fmt::format_int(port_).str(),
             [self = shared_from_this(), attempt](const std::error_code &ec, asio::ip::tcp::resolver::results_type endpoints)
@@ -372,6 +391,7 @@ namespace SudaGureum
         closeTimer_.cancel();
         if(attempt_)
         {
+            attempt_->registrationDeadline_.cancel();
             attempt_->resolver_.cancel();
             attempt_->socket_->abort();
             attempt_.reset();
@@ -608,6 +628,8 @@ namespace SudaGureum
         {
             if(message.params_.empty()) return;
             nickname_ = message.params_[0];
+            attempt_->registered_ = true;
+            attempt_->registrationDeadline_.cancel();
             connectBeginning_ = false;
 
             onConnect(shared_from_this());
