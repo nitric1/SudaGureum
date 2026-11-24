@@ -155,6 +155,13 @@ namespace SudaGureum
         return info;
     }
 
+    bool User::sendAvailable()
+    {
+        std::lock_guard<std::mutex> lock(collectionStateLock_);
+        const auto &server = *servers_.begin();
+        return sendAvailability_[{server.name_, server.channels_.front()}];
+    }
+
     void User::onIrcClientCreate(IrcClient &ircClient)
     {
         auto bindEvent = [this](auto fn)
@@ -247,6 +254,7 @@ namespace SudaGureum
     void User::updateCollection(const Server &server, const std::string &channel, std::optional<bool> active)
     {
         std::lock_guard<std::mutex> lock(collectionStateLock_);
+        sendAvailability_[{server.name_, channel}] = active.value_or(false);
         const auto now = std::chrono::system_clock::now();
         auto &pending = pendingCollection_[{server.name_, channel}];
         if(pending.empty() || pending.back().active_ != active)

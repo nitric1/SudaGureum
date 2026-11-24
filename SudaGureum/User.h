@@ -72,6 +72,7 @@ namespace SudaGureum
         CollectionInfo collectionInfo(const std::string &serverName, const std::string &channel);
         SubmissionReservation submit(const std::string &id, const std::string &text);
         std::optional<Submission> submission(const std::string &id);
+        bool sendAvailable();
 
     private:
         void onIrcClientCreate(IrcClient &ircClient);
@@ -98,6 +99,7 @@ namespace SudaGureum
         bool submissionsRecovered_ = false;
         std::set<std::pair<std::string, std::string>> collectingChannels_;
         std::mutex collectionStateLock_;
+        std::map<std::pair<std::string, std::string>, bool> sendAvailability_;
         std::map<std::pair<std::string, std::string>, std::deque<CollectionTransition>> pendingCollection_;
     };
 

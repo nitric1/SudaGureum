@@ -137,8 +137,11 @@ namespace SudaGureum
   const draft = document.getElementById('draft');
   const send = document.getElementById('send');
   const feedback = document.getElementById('send-status');
+  const availability = document.getElementById('send-availability');
   let pending = null;
   let stopped = false;
+  let available = false;
+  const updateSend = () => { send.disabled = stopped || !available || !!pending; };
   const show = value => { feedback.textContent = value; };
   const readResult = async response => {
     if (response.status === 401) {
@@ -161,11 +164,11 @@ namespace SudaGureum
         if (draft.value === pending.text) draft.value = '';
         show('Sent. Refresh to read the latest history.');
       } else show(result.detail || 'Send outcome unknown');
-      pending = null; send.disabled = false;
+      pending = null; updateSend();
     } catch (error) {
       if (error.status === 404) {
         show('Send outcome unknown. The draft is retained; send again only if you intend to retry.');
-        pending = null; send.disabled = false; return;
+        pending = null; updateSend(); return;
       }
       show(error.message || 'Send outcome unknown');
       if (!stopped) setTimeout(follow, 2000);
@@ -173,7 +176,7 @@ namespace SudaGureum
   };
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (pending || stopped) return;
+    if (pending || stopped || !available) return;
     const bytes = crypto.getRandomValues(new Uint8Array(16));
     pending = {id: Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''), text: draft.value};
     send.disabled = true; show('Sending…');
@@ -185,10 +188,23 @@ namespace SudaGureum
       show(error.message || 'Send outcome unknown');
       if (!stopped && error instanceof TypeError) { setTimeout(follow, 1000); return; }
       pending = null;
-      if (!stopped) send.disabled = false;
+      updateSend();
     }
   });
-  send.disabled = false;
+  const checkAvailability = async () => {
+    if (stopped) return;
+    try {
+      const result = await readResult(await fetch('/send-availability', {cache: 'no-store'}));
+      available = result.available;
+      availability.textContent = available ? 'Ready to send.' : 'Waiting for confirmed channel entry. Your draft remains editable.';
+    } catch (error) {
+      available = false;
+      availability.textContent = stopped ? error.message : 'Connection status unavailable. Your draft remains editable.';
+    }
+    updateSend();
+    if (!stopped) setTimeout(checkAvailability, 1500);
+  };
+  checkAvailability();
 })();)JS";
 
         std::string historyMessageHtml(const LogLine &message)
@@ -299,6 +315,7 @@ namespace SudaGureum
                 "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
                 "<p><label>Message <input id=\"draft\" name=\"text\" autocomplete=\"off\" required></label></p>"
                 "<button id=\"send\" type=\"submit\" disabled>Send</button>"
+                "<p id=\"send-availability\" role=\"status\">Checking channel availability…</p>"
                 "<p id=\"send-status\" role=\"status\" aria-live=\"polite\"></p></form>"
                 "<noscript><p>Enable JavaScript to send a message.</p></noscript></section>"
                 "<script src=\"/history.js\" defer></script>";
@@ -579,6 +596,23 @@ namespace SudaGureum
 
     void Application::registerHttpResourceProcessors(HttpServer &server)
     {
+        server.registerResourceProcessor("/send-availability",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                UserContext context;
+                if(!context.authorize(requestSession(request)))
+                    submissionResponse(response, 401, std::nullopt, "Sign in to continue.");
+                else
+                {
+                    webResponse(response, 200, "");
+                    response.headers_["Content-Type"] = "application/json; charset=UTF-8";
+                    const std::string json = Users::instance().user(context.userId())->sendAvailable() ?
+                        "{\"available\":true,\"error\":\"\"}" : "{\"available\":false,\"error\":\"\"}";
+                    response.body_.assign(json.begin(), json.end());
+                }
+                return true;
+            });
         server.registerResourceProcessor("/history.js",
             [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
