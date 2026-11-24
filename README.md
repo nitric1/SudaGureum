@@ -42,6 +42,9 @@ python -B Test/stage5_history.py <executable>
 python -B Test/http_connections.py <executable>
 python -B Test/stage1_send.py <executable>
 python -B Test/stage1_echo.py <executable>
+python -B Test/stage2_availability.py <executable>
+python -B Test/stage2_outcomes.py <executable>
+python -B Test/stage2_crash.py <executable>
 ```
 
 Archive tests also require the test reader. Build it in a Visual Studio developer shell using the application's dependency settings:

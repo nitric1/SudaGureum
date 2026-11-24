@@ -40,6 +40,14 @@ In Chrome, a signed-in user sent A, a separate IRC client replied with B, and re
 
    **Verify** criteria 2 and 3 with an explicit channel rejection, a delayed rejection, an interrupted write, a lost HTTPS response after a successful send, and a process stop between write and archive commit. In each case check the displayed state, the recoverable text and the number of writes at the IRC fixture. A status read from a signed-out tab must reveal no submission data.
 
+### Stage 2 completion
+
+The [availability test](../Test/stage2_availability.py) checks the client's own JOIN, loss of channel membership, and re-entry. In Chrome, the history stayed readable and the composer stayed editable through a transport outage, a held JOIN, a KICK and a PART. Rejoining enabled Send. Only clicking it transmitted the draft.
+
+The [outcome tests](../Test/stage2_outcomes.py) exercise channel rejections on plain IRC and on servers that negotiate [labeled responses](https://ircv3.net/specs/extensions/labeled-response). A rejection can revise an earlier write in history. Retrying the same text after a rejection produced one peer receipt and one successful history entry alongside the failed attempt. In Chrome, rejecting one submission left the user's newer draft intact. When a successful POST lost its HTTPS response, reloading the page recovered the result by submission ID. When the request never reached the server, the browser kept the text until the user chose to retry.
+
+The [crash test](../Test/stage2_crash.py) terminates the sending process as soon as a separate IRC peer receives the message. It checks that the final archive transaction did not commit. After restart, signed-in history shows the uncertain outcome and the user can recover the original text. The IRC fixture sees no second transmission.
+
 ## Stage 3. Follow new messages without moving the reader
 
 1. **Append new history and catch up after a browser outage.** Add an authenticated HTTPS read for a bounded page of messages strictly after an archive ID, in ascending ID order. Apply the same account, server, channel and message-type filters as the existing history reads. Use short polling on the signed-in page, with one request in flight and bounded backoff after browser network failures. Include current send availability, collection changes and revisions to visible send outcomes even when no new message ID is allocated. Reuse this poll for the stage 2 status display.
