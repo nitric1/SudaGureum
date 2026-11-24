@@ -1,4 +1,4 @@
-﻿#include "Common.h"
+#include "Common.h"
 
 #include "DB.h"
 
@@ -83,6 +83,7 @@ namespace SudaGureum
             "PRIMARY KEY(userId, serverName, channel, attempt, sendOrder))");
         db_.exec("CREATE INDEX IF NOT EXISTS PendingOutgoingEcho ON OutgoingEcho"
             " (userId, serverName, channel, attempt, text, sendOrder)");
+        db_.exec("CREATE INDEX IF NOT EXISTS OutgoingArchive ON OutgoingSubmission (userId, serverName, channel, archiveId)");
 
         tran.commit();
     }
@@ -150,13 +151,28 @@ namespace SudaGureum
         return {Submission{id, text}, true, false};
     }
 
+    std::vector<Submission> ArchiveDB::recentSubmissions(const std::string &userId, const std::string &serverName,
+        const std::string &channel)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        SQLite::Statement query(db_, "SELECT submissionId, text, state, nickname, archiveId, error FROM OutgoingSubmission"
+            " WHERE userId = ? AND serverName = ? AND channel = ? AND (state != 1 OR error != '') ORDER BY rowid DESC LIMIT 100");
+        query.bind(1, userId); query.bind(2, serverName); query.bind(3, channel);
+        std::vector<Submission> result;
+        while(query.executeStep())
+            result.push_back({query.getColumn(0).getString(), query.getColumn(1).getString(),
+                static_cast<Submission::State>(query.getColumn(2).getInt()), query.getColumn(3).getString(),
+                query.isColumnNull(4) ? std::nullopt : std::optional(query.getColumn(4).getInt64()), query.getColumn(5).getString()});
+        return result;
+    }
+
     void ArchiveDB::recoverSubmissions(const std::string &userId)
     {
         std::lock_guard<std::mutex> lock(lock_);
         SQLite::Transaction transaction(db_);
         // Only application startup recovers reservations; archive readers leave live sends alone.
         SQLite::Statement recover(db_, "UPDATE OutgoingSubmission SET state = ?, error = 'Send outcome unknown'"
-            " WHERE userId = ? AND state = ?");
+            " WHERE userId = ? AND (state = ? OR state = 4)");
         recover.bind(1, Submission::Unknown); recover.bind(2, userId); recover.bind(3, Submission::Pending);
         recover.exec();
         SQLite::Statement discard(db_, "DELETE FROM OutgoingEcho WHERE userId = ?");
@@ -179,14 +195,20 @@ namespace SudaGureum
         const std::string &error, bool echo)
     {
         auto existing = readSubmission(userId, serverName, channel, id);
-        if(!existing || (existing->state_ != Submission::Pending && !(echo && existing->state_ == Submission::Unknown)))
+        if(!existing || existing->state_ == Submission::Failed ||
+            (echo && existing->state_ != Submission::Pending && existing->state_ != Submission::Unknown &&
+                existing->state_ != Submission::AwaitingFeedback))
             return std::nullopt;
-        std::optional<int64_t> archiveId;
-        if(state == Submission::Sent)
+        if(!echo && existing->state_ == Submission::Unknown &&
+            (state == Submission::Sent || state == Submission::AwaitingFeedback)) return std::nullopt;
+        std::optional<int64_t> archiveId = existing->archiveId_;
+        bool inserted = false;
+        if((state == Submission::Sent || state == Submission::AwaitingFeedback) && !archiveId)
         {
             archiveId = insertLogInTransaction(userId, serverName, channel,
                 {std::chrono::system_clock::now(), nickname, LogLine::PRIVMSG, existing->text_});
             if(!archiveId) throw std::runtime_error("Outgoing archive insertion failed");
+            inserted = true;
         }
         SQLite::Statement update(db_, "UPDATE OutgoingSubmission SET state = ?, nickname = ?, archiveId = ?, error = ?"
             " WHERE userId = ? AND serverName = ? AND channel = ? AND submissionId = ?");
@@ -194,7 +216,7 @@ namespace SudaGureum
         if(archiveId) update.bind(3, *archiveId); else update.bind(3);
         update.bind(4, error); update.bind(5, userId); update.bind(6, serverName); update.bind(7, channel); update.bind(8, id);
         if(update.exec() != 1) throw std::runtime_error("Submission result update failed");
-        return archiveId;
+        return inserted ? archiveId : std::nullopt;
     }
 
     void ArchiveDB::prepareSubmissionEcho(const std::string &userId, const std::string &serverName, const std::string &channel,
@@ -233,7 +255,7 @@ namespace SudaGureum
         consume.bind(1, userId); consume.bind(2, serverName); consume.bind(3, channel); consume.bind(4, attempt); consume.bind(5, order);
         if(consume.exec() != 1) throw std::runtime_error("Outgoing echo consumption failed");
         transaction.commit();
-        return {true, insertedId};
+        return {true, insertedId, id};
     }
 
     void ArchiveDB::discardSubmissionEchoes(const std::string &userId, const std::string &serverName)
@@ -283,18 +305,33 @@ namespace SudaGureum
             return {};
 
         SQLite::Statement query(db_,
-            "SELECT idx, userId, serverName, channel, logTime, nickname, logType, message FROM Log"
-            " WHERE userId = @userId AND serverName = @serverName AND channel = @channel"
-            " AND logType = @messageType" + std::string(beforeId ? " AND idx < @beforeId" : "") +
-            " ORDER BY idx DESC LIMIT @count");
+            "SELECT Log.idx, Log.userId, Log.serverName, Log.channel, Log.logTime, Log.nickname, Log.logType, Log.message,"
+            " outgoing.submissionId, outgoing.state AS sendState, outgoing.error AS sendError FROM Log"
+            " LEFT JOIN OutgoingSubmission outgoing ON outgoing.userId = Log.userId AND outgoing.serverName = Log.serverName"
+            " AND outgoing.channel = Log.channel AND outgoing.archiveId = Log.idx"
+            " WHERE Log.userId = @userId AND Log.serverName = @serverName AND Log.channel = @channel"
+            " AND Log.logType = @messageType" + std::string(beforeId ? " AND Log.idx < @beforeId" : "") +
+            " ORDER BY Log.idx DESC LIMIT @count");
         query.bind("@userId", userId);
         query.bind("@serverName", serverName);
         query.bind("@channel", channel);
         query.bind("@messageType", static_cast<int>(LogLine::PRIVMSG));
         query.bind("@count", static_cast<int64_t>(count));
         if(beforeId) query.bind("@beforeId", *beforeId);
-
-        auto logs = fetchLogs(query);
+        std::vector<LogLine> logs;
+        while(query.executeStep())
+        {
+            LogLine line{std::chrono::system_clock::from_time_t(query.getColumn("logTime").getInt64()),
+                query.getColumn("nickname").getString(), static_cast<LogLine::LogType>(query.getColumn("logType").getInt()),
+                query.getColumn("message").getString(), query.getColumn("idx").getInt64()};
+            if(!query.isColumnNull(8))
+            {
+                line.submissionId_ = query.getColumn(8).getString();
+                line.sendState_ = static_cast<Submission::State>(query.getColumn(9).getInt());
+                line.sendError_ = query.getColumn(10).getString();
+            }
+            logs.push_back(std::move(line));
+        }
         std::reverse(logs.begin(), logs.end());
         return logs;
     }

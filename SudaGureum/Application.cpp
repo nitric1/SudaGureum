@@ -1,4 +1,4 @@
-﻿#include "Common.h"
+#include "Common.h"
 
 #include "Application.h"
 
@@ -113,7 +113,9 @@ namespace SudaGureum
                 json.Key("id"); json.String(value.id_);
                 json.Key("text"); json.String(value.text_);
                 json.Key("state"); json.String(value.state_ == Submission::Pending ? "pending" :
-                    value.state_ == Submission::Sent ? "sent" : value.state_ == Submission::Failed ? "failed" : "unknown");
+                    value.state_ == Submission::Sent || value.state_ == Submission::AwaitingFeedback ? "sent" :
+                    value.state_ == Submission::Failed ? "failed" : "unknown");
+                json.Key("feedback_pending"); json.Bool(value.state_ == Submission::AwaitingFeedback);
                 json.Key("detail"); json.String(value.error_);
                 json.Key("archive_id");
                 if(value.archiveId_) json.String(std::to_string(*value.archiveId_)); else json.Null();
@@ -138,14 +140,26 @@ namespace SudaGureum
   const send = document.getElementById('send');
   const feedback = document.getElementById('send-status');
   const availability = document.getElementById('send-availability');
-  let pending = null;
-  let stopped = false;
-  let available = false;
+  const channelFeedback = document.getElementById('channel-feedback');
+  const storageKey = 'SudaGureumDraft:' + form.dataset.scope;
+  let pending = null, lastAttempt = null, revision = 0, stopped = false, available = false;
+  let sendRevision = '0';
+  const save = () => {
+    try { sessionStorage.setItem(storageKey, JSON.stringify({draft: draft.value, pending, lastAttempt, revision})); } catch (_) {}
+  };
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(storageKey));
+    if (saved) {
+      draft.value = saved.draft || ''; pending = saved.pending || null;
+      lastAttempt = saved.lastAttempt || null; revision = saved.revision || 0;
+    }
+  } catch (_) {}
   const updateSend = () => { send.disabled = stopped || !available || !!pending; };
   const show = value => { feedback.textContent = value; };
+  const unknown = 'Send outcome unknown';
   const readResult = async response => {
     if (response.status === 401) {
-      stopped = true; send.disabled = true;
+      stopped = true; available = false; updateSend();
       throw new Error('Session expired. Sign in again to send.');
     }
     const result = await response.json();
@@ -155,48 +169,98 @@ namespace SudaGureum
     }
     return result;
   };
+  const present = result => {
+    document.querySelectorAll('[data-submission-id="' + result.id + '"]').forEach(node => {
+      node.textContent = result.state === 'sent' ? (result.detail || 'Written to IRC; delivery is not confirmed.') :
+        result.state === 'failed' ? (result.detail || 'Send failed') : result.state === 'unknown' ? unknown : 'Sending…';
+    });
+  };
+  const showAttempt = result => {
+    present(result);
+    if (result.state !== 'failed' && result.state !== 'unknown') return;
+    if (document.querySelector('[data-recover-id="' + result.id + '"]')) return;
+    const item = document.createElement('div');
+    const status = document.createElement('p'); status.dataset.submissionId = result.id;
+    status.textContent = result.state === 'unknown' ? unknown : result.detail || 'Send failed';
+    const text = document.createElement('pre'); text.textContent = result.text;
+    const button = document.createElement('button'); button.type = 'button'; button.dataset.recoverId = result.id;
+    button.textContent = 'Use text as draft';
+    button.onclick = () => { draft.value = result.text; ++revision; save(); draft.focus(); };
+    item.append(status, text, button); document.getElementById('updated-attempts').prepend(item);
+  };
+  const retainAttempt = attempt => {
+    lastAttempt = attempt;
+    const recover = document.getElementById('recover-attempt');
+    recover.hidden = false;
+    recover.onclick = () => { draft.value = attempt.text; ++revision; save(); draft.focus(); };
+  };
   const follow = async () => {
     if (!pending || stopped) return;
+    const attempt = pending;
     try {
-      const result = await readResult(await fetch('/submission?id=' + pending.id, {cache: 'no-store'}));
-      if (result.state === 'pending') { show('Sending…'); setTimeout(follow, 500); return; }
-      if (result.state === 'sent') {
-        if (draft.value === pending.text) draft.value = '';
-        show('Sent. Refresh to read the latest history.');
-      } else show(result.detail || 'Send outcome unknown');
-      pending = null; updateSend();
-    } catch (error) {
-      if (error.status === 404) {
-        show('Send outcome unknown. The draft is retained; send again only if you intend to retry.');
-        pending = null; updateSend(); return;
+      const result = await readResult(await fetch('/submission?id=' + attempt.id, {cache: 'no-store'}));
+      if (pending !== attempt) return;
+      present(result);
+      if (result.state === 'pending' || result.feedback_pending) {
+        show(result.state === 'pending' ? 'Sending…' : 'Written to IRC. Waiting for server feedback…');
+        setTimeout(follow, 500); return;
       }
-      show(error.message || 'Send outcome unknown');
+      if (result.state === 'sent') {
+        if (revision === attempt.revision && draft.value === attempt.text) draft.value = '';
+        show('Written to IRC; delivery is not confirmed. Refresh to read the latest history.');
+        lastAttempt = null;
+      } else {
+        show(result.state === 'unknown' ? unknown + (result.detail && result.detail !== unknown ? '. ' + result.detail : '') : result.detail || 'Send failed');
+        retainAttempt(attempt);
+      }
+      pending = null; save(); updateSend();
+    } catch (error) {
+      show(stopped ? error.message : unknown + '. The submitted text is retained.');
+      if (error.status === 404) {
+        retainAttempt(attempt); pending = null; save(); updateSend(); return;
+      }
       if (!stopped) setTimeout(follow, 2000);
     }
   };
+  draft.addEventListener('input', () => { ++revision; save(); });
+  document.querySelectorAll('[data-recover-id]').forEach(button => {
+    button.addEventListener('click', async () => {
+      try {
+        const result = await readResult(await fetch('/submission?id=' + button.dataset.recoverId, {cache: 'no-store'}));
+        draft.value = result.text; ++revision; save(); draft.focus();
+      } catch (error) { show(error.message); }
+    });
+  });
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (pending || stopped || !available) return;
     const bytes = crypto.getRandomValues(new Uint8Array(16));
-    pending = {id: Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''), text: draft.value};
-    send.disabled = true; show('Sending…');
+    pending = {id: Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''), text: draft.value, revision};
+    save(); updateSend(); show('Sending…');
     try {
       await readResult(await fetch('/send', {method: 'POST', cache: 'no-store',
         body: new URLSearchParams({id: pending.id, text: pending.text, csrf: form.elements.csrf.value})}));
       follow();
     } catch (error) {
-      show(error.message || 'Send outcome unknown');
-      if (!stopped && error instanceof TypeError) { setTimeout(follow, 1000); return; }
-      pending = null;
-      updateSend();
+      if (stopped) { show(error.message); return; }
+      if (!error.status || error.status >= 500) {
+        show(unknown + '. Checking the saved result…'); setTimeout(follow, 1000); return;
+      }
+      show(error.message); retainAttempt(pending); pending = null; save(); updateSend();
     }
   });
   const checkAvailability = async () => {
     if (stopped) return;
     try {
-      const result = await readResult(await fetch('/send-availability', {cache: 'no-store'}));
+      const result = await readResult(await fetch('/send-availability?after=' + sendRevision, {cache: 'no-store'}));
       available = result.available;
+      channelFeedback.textContent = result.feedback || '';
       availability.textContent = available ? 'Ready to send.' : 'Waiting for confirmed channel entry. Your draft remains editable.';
+      for (const id of result.changed_ids || []) {
+        const attempt = await readResult(await fetch('/submission?id=' + id, {cache: 'no-store'}));
+        showAttempt(attempt);
+      }
+      sendRevision = result.revision || '0';
     } catch (error) {
       available = false;
       availability.textContent = stopped ? error.message : 'Connection status unavailable. Your draft remains editable.';
@@ -205,6 +269,8 @@ namespace SudaGureum
     if (!stopped) setTimeout(checkAvailability, 1500);
   };
   checkAvailability();
+  if (pending) { show(unknown + '. Checking the saved result…'); follow(); }
+  else if (lastAttempt) retainAttempt(lastAttempt);
 })();)JS";
 
         std::string historyMessageHtml(const LogLine &message)
@@ -311,12 +377,16 @@ namespace SudaGureum
                 "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>";
             body += collectionHtml(user->collectionInfo(server.name_, channel));
             body += "<section aria-label=\"Send a message\"><h3>Send to " + htmlText(channel) + "</h3>"
-                "<form id=\"composer\" method=\"post\" action=\"/send\">"
+                "<form id=\"composer\" method=\"post\" action=\"/send\" data-scope=\"" +
+                htmlText(context.userId() + ":" + server.name_ + ":" + channel) + "\">"
                 "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
                 "<p><label>Message <input id=\"draft\" name=\"text\" autocomplete=\"off\" required></label></p>"
                 "<button id=\"send\" type=\"submit\" disabled>Send</button>"
                 "<p id=\"send-availability\" role=\"status\">Checking channel availability…</p>"
+                "<p id=\"channel-feedback\" role=\"status\"></p>"
                 "<p id=\"send-status\" role=\"status\" aria-live=\"polite\"></p></form>"
+                "<button id=\"recover-attempt\" type=\"button\" hidden>Restore submitted text for editing</button>"
+                "<div id=\"updated-attempts\" aria-live=\"polite\"></div>"
                 "<noscript><p>Enable JavaScript to send a message.</p></noscript></section>"
                 "<script src=\"/history.js\" defer></script>";
             if(messages.empty())
@@ -327,9 +397,29 @@ namespace SudaGureum
                     " (up to 100)</caption>"
                     "<thead><tr><th>Received (UTC)</th><th>Nickname</th><th>Message</th></tr></thead><tbody>";
                 for(const auto &message : messages)
+                {
+                    std::string outcome;
+                    if(message.sendState_)
+                        outcome = "<p data-submission-id=\"" + htmlText(message.submissionId_) + "\">" +
+                            htmlText(*message.sendState_ == Submission::Unknown ? "Send outcome unknown" :
+                                *message.sendState_ == Submission::Failed ? "Send failed: " + message.sendError_ :
+                                message.sendError_.empty() ? "Written to IRC; delivery is not confirmed." : message.sendError_) + "</p>";
                     body += "<tr><td>" + std::format("{:%F %T}", std::chrono::floor<std::chrono::seconds>(message.time_)) +
-                        "</td><td>" + htmlText(message.nickname_) + "</td><td><pre>" + historyMessageHtml(message) + "</pre></td></tr>";
+                        "</td><td>" + htmlText(message.nickname_) + "</td><td><pre>" + historyMessageHtml(message) + "</pre>" + outcome + "</td></tr>";
+                }
                 body += "</tbody></table>";
+            }
+            const auto attempts = user->recentSubmissions();
+            if(!attempts.empty())
+            {
+                body += "<section aria-label=\"Send attempts\"><h3>Send attempts needing attention (up to 100)</h3><ul>";
+                for(const auto &attempt : attempts)
+                    body += "<li><p data-submission-id=\"" + htmlText(attempt.id_) + "\">" +
+                        htmlText(attempt.state_ == Submission::Unknown ? "Send outcome unknown" :
+                            attempt.state_ == Submission::Failed ? "Send failed: " + attempt.error_ :
+                            attempt.state_ == Submission::Pending ? "Sending…" : attempt.error_) + "</p><pre>" + htmlText(attempt.text_) +
+                        "</pre><button type=\"button\" data-recover-id=\"" + htmlText(attempt.id_) + "\">Use text as draft</button></li>";
+                body += "</ul></section>";
             }
             if(hasEarlier)
                 body += "<p><a href=\"/history?before=" + std::to_string(messages.front().id_) + "\">Earlier messages</a></p>";
@@ -605,11 +695,30 @@ namespace SudaGureum
                     submissionResponse(response, 401, std::nullopt, "Sign in to continue.");
                 else
                 {
+                    uint64_t after = 0;
+                    if(auto query = request.queries_.find("after"); query != request.queries_.end())
+                    {
+                        auto parsed = std::from_chars(query->second.data(), query->second.data() + query->second.size(), after);
+                        if(parsed.ec != std::errc{} || parsed.ptr != query->second.data() + query->second.size())
+                        {
+                            submissionResponse(response, 400, std::nullopt, "Invalid send revision."); return true;
+                        }
+                    }
                     webResponse(response, 200, "");
                     response.headers_["Content-Type"] = "application/json; charset=UTF-8";
-                    const std::string json = Users::instance().user(context.userId())->sendAvailable() ?
-                        "{\"available\":true,\"error\":\"\"}" : "{\"available\":false,\"error\":\"\"}";
-                    response.body_.assign(json.begin(), json.end());
+                    auto user = Users::instance().user(context.userId());
+                    rapidjson::StringBuffer buffer;
+                    rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+                    json.StartObject();
+                    json.Key("available"); json.Bool(user->sendAvailable());
+                    json.Key("feedback"); json.String(user->sendFeedback());
+                    const auto [revision, changes] = user->sendChanges(after);
+                    json.Key("revision"); json.String(std::to_string(revision));
+                    json.Key("changed_ids"); json.StartArray();
+                    for(const auto &id : changes) json.String(id);
+                    json.EndArray();
+                    json.Key("error"); json.String(""); json.EndObject();
+                    response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
                 }
                 return true;
             });

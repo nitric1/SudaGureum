@@ -26,6 +26,7 @@ namespace SudaGureum
             std::string write_;
             size_t reads_ = 0;
             size_t writes_ = 0;
+            size_t messageWrites_ = 0;
 
             void asyncHandshakeAsServer(std::function<void(const std::error_code &)>) override {}
             void asyncConnect(asio::ip::tcp::resolver::results_type,
@@ -41,6 +42,7 @@ namespace SudaGureum
             {
                 check(!writeCallback_, "Two socket writes are outstanding");
                 write_.assign(static_cast<const char *>(buffer.data()), buffer.size());
+                if(write_.starts_with("PRIVMSG ")) ++messageWrites_;
                 writeCallback_ = std::move(callback); ++writes_;
             }
             void asyncWrite(const asio::mutable_buffer &buffer,
@@ -63,6 +65,13 @@ namespace SudaGureum
                 const auto length = write_.size();
                 auto callback = std::move(writeCallback_);
                 callback(error, shortWrite ? length - 1 : length);
+            }
+            void barrier()
+            {
+                check(write_.starts_with("PING :"), "Missing response barrier");
+                const auto token = write_.substr(6, write_.size() - 8);
+                complete();
+                receive(":local PONG local :" + token + "\r\n");
             }
         };
     }
@@ -107,9 +116,11 @@ namespace SudaGureum
                     },
                     [&, id](IrcClient::WriteOutcome outcome, const std::string &nickname, const std::string &error)
                     {
-                        events.push_back(outcome == IrcClient::WriteOutcome::Sent ? "sent" :
-                            outcome == IrcClient::WriteOutcome::Unknown ? "unknown" : "failed");
+                        if(outcome != IrcClient::WriteOutcome::Sent)
+                            events.push_back(outcome == IrcClient::WriteOutcome::Written ? "sent" :
+                                outcome == IrcClient::WriteOutcome::Unknown ? "unknown" : "failed");
                         archive.finishSubmission("server", "#send", id,
+                            outcome == IrcClient::WriteOutcome::Written ? Submission::AwaitingFeedback :
                             outcome == IrcClient::WriteOutcome::Sent ? Submission::Sent :
                             outcome == IrcClient::WriteOutcome::Unknown ? Submission::Unknown : Submission::Failed, nickname, error);
                     });
@@ -124,12 +135,13 @@ namespace SudaGureum
             check(events == std::vector<std::string>{"sent", "A", "B"}, "Early echo/peer frames did not follow write completion");
             auto records = archive.readRecentMessages("server", "#send", 100);
             check(records.size() == 2 && records[0].message_ == "A" && records[1].message_ == "B", "Early echo duplicated or reordered A/B");
+            socket->barrier();
             events.clear();
             submit("C");
             socket->receive(":Collector PRIVMSG #send :C\r\n:Peer PRIVMSG #send :D\r\nPING :received-before-failure\r\n");
             socket->complete({}, true);
             check(events == std::vector<std::string>{"unknown", "C", "D"}, "Short write discarded already-received frames");
-            check(socket->writes_ == 2 && client->closed_, "Failed socket started another write");
+            check(socket->messageWrites_ == 2 && client->closed_, "Failed socket started another write");
             records = archive.readRecentMessages("server", "#send", 100);
             check(records.size() == 4 && records[2].message_ == "C" && records[3].message_ == "D", "Echo did not resolve unknown before peer history");
             socket->readCallback_ = {}; socket->writeCallback_ = {};
@@ -158,7 +170,8 @@ namespace SudaGureum
             const auto queued = submit("queued before membership loss");
             socket->receive(":Collector!test@host PART #send :removed\r\n");
             socket->complete();
-            check(events == std::vector<std::string>{"sent", "failed"} && socket->writes_ == 1 &&
+            socket->barrier();
+            check(events == std::vector<std::string>{"sent", "failed"} && socket->messageWrites_ == 1 &&
                 archive.submission("server", "#send", queued)->state_ == Submission::Failed,
                 "A queued submission wrote after confirmed membership was lost");
             client->forceClose(); socket->readCallback_ = {}; socket->writeCallback_ = {};

@@ -72,6 +72,11 @@ namespace SudaGureum
         return ArchiveDB::instance().submission(userId_, serverName, channel, id);
     }
 
+    std::vector<Submission> Archive::recentSubmissions(const std::string &serverName, const std::string &channel)
+    {
+        return ArchiveDB::instance().recentSubmissions(userId_, serverName, channel);
+    }
+
     std::optional<int64_t> Archive::finishSubmission(const std::string &serverName, const std::string &channel, const std::string &id,
         Submission::State state, const std::string &nickname, const std::string &error)
     {

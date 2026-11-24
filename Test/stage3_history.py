@@ -23,19 +23,24 @@ class MessageTable(HTMLParser):
         self.rows = []
         self.row = None
         self.cell = None
+        self.in_outcome = False
         self.feed(body)
 
-    def handle_starttag(self, tag, _attributes):
+    def handle_starttag(self, tag, attributes):
         if tag == "tr":
             self.row = []
         elif tag == "td":
             self.cell = ""
+        elif tag == "p" and "data-submission-id" in dict(attributes):
+            self.in_outcome = True
 
     def handle_data(self, data):
-        if self.cell is not None:
+        if self.cell is not None and not self.in_outcome:
             self.cell += data
 
     def handle_endtag(self, tag):
+        if tag == "p":
+            self.in_outcome = False
         if tag == "td":
             self.row.append(self.cell)
             self.cell = None

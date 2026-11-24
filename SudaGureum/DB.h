@@ -29,6 +29,7 @@ namespace SudaGureum
         SubmissionReservation reserveSubmission(const std::string &userId, const std::string &serverName,
             const std::string &channel, const std::string &id, const std::string &text);
         void recoverSubmissions(const std::string &userId);
+        std::vector<Submission> recentSubmissions(const std::string &userId, const std::string &serverName, const std::string &channel);
         std::optional<Submission> submission(const std::string &userId, const std::string &serverName,
             const std::string &channel, const std::string &id);
         std::optional<int64_t> finishSubmission(const std::string &userId, const std::string &serverName, const std::string &channel,

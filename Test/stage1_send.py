@@ -46,6 +46,8 @@ class SendingIrc(LocalIrc):
                         self.send(conn, f':local 001 {nickname} :Welcome\r\n'.encode())
                     if command == 'JOIN' and not self.hold_join:
                         self.confirm(conn, value.lstrip(':'))
+                    elif command == 'PING':
+                        self.send(conn, f':local PONG local :{value.lstrip(":")}\r\n'.encode())
                     elif command == 'PRIVMSG':
                         for other in list(self.connections):
                             if other is not conn or self.echo:

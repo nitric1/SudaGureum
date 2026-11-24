@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include "Comparator.h"
 #include "Event.h"
@@ -96,6 +96,8 @@ namespace SudaGureum
             std::weak_ptr<IrcClient> ircClient_;
             std::string command_;
             std::string text_;
+            std::vector<std::string> params_;
+            bool attributed_ = false;
         };
 
         struct JoinChannelArgs
@@ -161,11 +163,12 @@ namespace SudaGureum
 
         // not channel-specific
         void privmsg(const std::string &target, const std::string &message);
-        enum class WriteOutcome { Sent, Failed, Unknown };
+        enum class WriteOutcome { Sent, Failed, Unknown, Written };
         using SubmissionCallback = std::function<void(WriteOutcome, const std::string &, const std::string &)>;
         using SubmissionStartCallback = std::function<bool(const std::string &, int64_t, const std::string &)>;
         void submitChannelMessage(std::string target, std::string message, SubmissionStartCallback started,
-            SubmissionCallback callback);
+            SubmissionCallback callback, std::string submissionId = {});
+        void confirmSubmissionEcho(const std::string &attempt, const std::string &id);
 
     public:
         Event<std::weak_ptr<IrcClient>> onConnect;
@@ -192,6 +195,8 @@ namespace SudaGureum
         void read();
         void sendMessage(const IrcMessage &message);
         void write();
+        void finishResponseWindow(bool timeout);
+        bool handleSubmissionFeedback(const IrcMessage &message);
         void close();
         void forceClose();
         bool isMyPrefix(const std::string &prefix) const;
@@ -219,6 +224,9 @@ namespace SudaGureum
         std::mutex bufferWriteLock_;
         std::deque<std::shared_ptr<PendingWrite>> bufferToWrite_;
         std::shared_ptr<PendingWrite> activeWrite_;
+        std::shared_ptr<PendingWrite> awaitingResponse_;
+        asio::steady_timer responseTimer_;
+        bool plainAttributionSafe_ = true;
         std::mutex writeLock_;
         std::atomic<bool> inWrite_;
 

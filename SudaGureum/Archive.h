@@ -6,7 +6,7 @@ namespace SudaGureum
 {
     struct Submission
     {
-        enum State { Pending, Sent, Failed, Unknown };
+        enum State { Pending, Sent, Failed, Unknown, AwaitingFeedback };
         std::string id_;
         std::string text_;
         State state_ = Pending;
@@ -26,6 +26,7 @@ namespace SudaGureum
     {
         bool matched_ = false;
         std::optional<int64_t> insertedId_;
+        std::string submissionId_;
     };
 
     struct CollectionTransition
@@ -69,6 +70,9 @@ namespace SudaGureum
         LogType logType_;
         std::string message_;
         int64_t id_ = 0;
+        std::optional<Submission::State> sendState_;
+        std::string sendError_;
+        std::string submissionId_;
     };
 
     class Archive
@@ -91,6 +95,7 @@ namespace SudaGureum
             const std::string &id, const std::string &text);
         void recoverSubmissions();
         std::optional<Submission> submission(const std::string &serverName, const std::string &channel, const std::string &id);
+        std::vector<Submission> recentSubmissions(const std::string &serverName, const std::string &channel);
         std::optional<int64_t> finishSubmission(const std::string &serverName, const std::string &channel, const std::string &id,
             Submission::State state, const std::string &nickname, const std::string &error);
         void prepareSubmissionEcho(const std::string &serverName, const std::string &channel, const std::string &id,

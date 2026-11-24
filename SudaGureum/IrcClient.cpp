@@ -1,4 +1,4 @@
-﻿#include "Common.h"
+#include "Common.h"
 
 #include "IrcClient.h"
 
@@ -126,6 +126,11 @@ namespace SudaGureum
         std::shared_ptr<Attempt> attempt_;
         SubmissionCallback callback_;
         SubmissionStartCallback started_;
+        std::string barrier_;
+        bool rejected_ = false;
+        bool uncertain_ = false;
+        bool echoConfirmed_ = false;
+        std::string submissionId_;
     };
 
     std::string IrcClient::getNicknameFromPrefix(std::string prefix)
@@ -158,6 +163,7 @@ namespace SudaGureum
         , closed_(true)
         , closeTimer_(ioc_)
         , retryTimer_(ioc_)
+        , responseTimer_(ioc_)
     {
     }
 
@@ -334,10 +340,10 @@ namespace SudaGureum
     }
 
     void IrcClient::submitChannelMessage(std::string target, std::string message, SubmissionStartCallback started,
-        SubmissionCallback callback)
+        SubmissionCallback callback, std::string submissionId)
     {
         asio::post(ioc_, [self = shared_from_this(), target = std::move(target), message = std::move(message),
-            callback = std::move(callback), started = std::move(started)]() mutable
+            callback = std::move(callback), started = std::move(started), submissionId = std::move(submissionId)]() mutable
         {
             auto line = encodeMessage(IrcMessage("PRIVMSG", {target, message})) + "\r\n";
             if(line.size() > 512)
@@ -357,6 +363,7 @@ namespace SudaGureum
             write->attempt_ = self->attempt_;
             write->callback_ = std::move(callback);
             write->started_ = std::move(started);
+            write->submissionId_ = std::move(submissionId);
             {
                 std::lock_guard<std::mutex> lock(self->bufferWriteLock_);
                 self->bufferToWrite_.push_back(write);
@@ -391,6 +398,16 @@ namespace SudaGureum
         startAttempt();
     }
 
+    void IrcClient::confirmSubmissionEcho(const std::string &attempt, const std::string &id)
+    {
+        // Called only from the IRC event path after the archive consumed the exact echo reservation.
+        if(awaitingResponse_ && attempt_ && attempt_->echoScope_ == attempt && awaitingResponse_->submissionId_ == id)
+        {
+            awaitingResponse_->echoConfirmed_ = true;
+            awaitingResponse_->uncertain_ = false;
+        }
+    }
+
     void IrcClient::startAttempt()
     {
         if(quitReady_ || !closed_) return;
@@ -403,6 +420,7 @@ namespace SudaGureum
         channelModes_ = {};
         channelTypes_.clear();
         nicknamePrefixMap_ = DefaultNicknamePrefixMap;
+        plainAttributionSafe_ = true;
         channels_.clear();
         cancelJoinRequests();
         {
@@ -504,10 +522,12 @@ namespace SudaGureum
         std::shared_ptr<PendingWrite> message;
         {
             std::lock_guard<std::mutex> lock(bufferWriteLock_);
-            if(!bufferToWrite_.empty())
+            auto next = std::ranges::find_if(bufferToWrite_, [this](const auto &entry)
+                { return !awaitingResponse_ || !entry->callback_; });
+            if(next != bufferToWrite_.end())
             {
-                message = std::move(bufferToWrite_.front());
-                bufferToWrite_.pop_front();
+                message = std::move(*next);
+                bufferToWrite_.erase(next);
             }
         }
 
@@ -531,6 +551,11 @@ namespace SudaGureum
         if(message)
         {
             message->nickname_ = nickname_;
+            if(message->callback_)
+            {
+                message->barrier_ = attempt->echoScope_ + (message->submissionId_.empty() ?
+                    "-" + std::to_string(attempt->sendOrder_) : message->submissionId_);
+            }
             activeWrite_ = message;
 
             attempt->socket_->asyncWrite(
@@ -576,6 +601,13 @@ namespace SudaGureum
             return;
         closed_ = true;
         connected_ = false;
+        responseTimer_.cancel();
+        if(awaitingResponse_)
+        {
+            if(!awaitingResponse_->rejected_ && !awaitingResponse_->echoConfirmed_)
+                awaitingResponse_->callback_(WriteOutcome::Unknown, awaitingResponse_->nickname_, "Send outcome unknown");
+            awaitingResponse_.reset();
+        }
         if(activeWrite_ && activeWrite_->callback_)
             activeWrite_->callback_(WriteOutcome::Unknown, activeWrite_->nickname_, "Send outcome unknown");
         activeWrite_.reset();
@@ -673,9 +705,24 @@ namespace SudaGureum
         inWrite_ = false;
 
         auto message = std::move(activeWrite_);
+        const bool complete = !ec && message && bytesTransferred == message->line_.size();
         if(message && message->callback_)
-            message->callback_(!ec && bytesTransferred == message->line_.size() ? WriteOutcome::Sent : WriteOutcome::Unknown,
-                message->nickname_, !ec && bytesTransferred == message->line_.size() ? "" : "Send outcome unknown");
+        {
+            message->callback_(complete ? WriteOutcome::Written : WriteOutcome::Unknown,
+                message->nickname_, complete ? "Awaiting IRC feedback." : "Send outcome unknown");
+            if(complete)
+            {
+                awaitingResponse_ = message;
+                responseTimer_.expires_after(std::chrono::seconds(3));
+                responseTimer_.async_wait([self = shared_from_this(), attempt, message](const std::error_code &error)
+                {
+                    if(!error && self->attempt_ == attempt && self->awaitingResponse_ == message)
+                        self->finishResponseWindow(true);
+                });
+                // Protocol traffic can pass the blocked submission queue, including this response barrier.
+                sendMessage(IrcMessage("PING", {message->barrier_}));
+            }
+        }
 
         if(ec || (message && bytesTransferred != message->line_.size()))
         {
@@ -714,6 +761,49 @@ namespace SudaGureum
         }
     }
 
+    void IrcClient::finishResponseWindow(bool timeout)
+    {
+        auto message = std::move(awaitingResponse_);
+        if(!message) return;
+        responseTimer_.cancel();
+        if(timeout) plainAttributionSafe_ = false;
+        if(!message->rejected_)
+            message->callback_(message->uncertain_ ? WriteOutcome::Unknown : WriteOutcome::Sent,
+                message->nickname_, message->uncertain_ ? "Send outcome unknown" : "");
+        write();
+    }
+
+    bool IrcClient::handleSubmissionFeedback(const IrcMessage &message)
+    {
+        const bool numericError = (message.command_.size() == 3 && message.command_[0] >= '4' && message.command_[0] <= '5') ||
+            message.command_ == "716";
+        if(!numericError && message.command_ != "FAIL") return false;
+        auto current = awaitingResponse_;
+        if(!current) return false;
+        const size_t targetIndex = message.command_ == "FAIL" ? 2 : 1;
+        const bool target = message.params_.size() > targetIndex && sameChannel(message.params_[targetIndex], current->target_);
+        if(message.command_ == "FAIL" && (message.params_.empty() || message.params_[0] != "PRIVMSG")) return false;
+        if(!target) return false;
+        // Only explicit send rejections inside an uninterrupted plain-IRC window can be attributed.
+        const bool explicitRejection = message.command_ == "404" || message.command_ == "442" ||
+            message.command_ == "401" || message.command_ == "407" || message.command_ == "411" ||
+            message.command_ == "412" || message.command_ == "413" || message.command_ == "414" ||
+            message.command_ == "415" || message.command_ == "716" || message.command_ == "FAIL";
+        if(plainAttributionSafe_ && target && explicitRejection)
+        {
+            current->rejected_ = true;
+            current->callback_(WriteOutcome::Failed, current->nickname_, "IRC rejected the message: " +
+                (message.params_.empty() ? message.command_ : message.params_.back()));
+            return true;
+        }
+        if(!current->echoConfirmed_)
+        {
+            current->uncertain_ = true;
+            current->callback_(WriteOutcome::Unknown, current->nickname_, "Send outcome unknown; IRC reported channel feedback.");
+        }
+        return false;
+    }
+
     void IrcClient::procMessage(const IrcMessage &message)
     {
         if(closed_) return;
@@ -722,6 +812,18 @@ namespace SudaGureum
         //print(decodeUtf8(nickname_ + "<<< " + encodeMessage(message)) + L"\r\n");
         Log::instance().info("{}<<< {}", nickname_, encodeMessage(message));
 
+        const bool attributed = handleSubmissionFeedback(message);
+        if((message.command_.size() == 3 && message.command_[0] >= '4' && message.command_[0] <= '5') ||
+            message.command_ == "716" || message.command_ == "FAIL")
+            onServerMessage(ServerMessageArgs{shared_from_this(), message.command_,
+                message.params_.empty() ? "" : message.params_.back(), message.params_, attributed});
+
+        if(message.command_ == "PONG")
+        {
+            if(awaitingResponse_ && !message.params_.empty() && message.params_.back() == awaitingResponse_->barrier_)
+                finishResponseWindow(false);
+            return;
+        }
         // Dictionary order; letters first.
 
         if(message.command_ == "ERROR")
