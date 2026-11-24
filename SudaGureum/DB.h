@@ -20,12 +20,15 @@ namespace SudaGureum
         std::vector<LogLine> fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
             std::chrono::system_clock::time_point end, size_t count, bool includeEnd, bool messagesOnly = false);
         std::vector<LogLine> fetchMessages(const std::string &userId, const std::string &serverName, const std::string &channel,
-            size_t count, std::optional<int64_t> beforeId = std::nullopt);
+            size_t count, std::optional<int64_t> beforeId = std::nullopt, std::optional<int64_t> afterId = std::nullopt);
+        SubmissionChanges submissionChanges(const std::string &userId, const std::string &serverName,
+            const std::string &channel, int64_t after, size_t count);
         std::optional<int64_t> insertLog(const std::string &userId, const std::string &serverName, const std::string &channel,
             const LogLine &logLine);
         void updateCollection(const std::string &userId, const std::string &serverName, const std::string &channel,
             const CollectionTransition &transition);
-        CollectionInfo collectionInfo(const std::string &userId, const std::string &serverName, const std::string &channel);
+        CollectionInfo collectionInfo(const std::string &userId, const std::string &serverName, const std::string &channel,
+            std::optional<int64_t> afterGapId = std::nullopt);
         SubmissionReservation reserveSubmission(const std::string &userId, const std::string &serverName,
             const std::string &channel, const std::string &id, const std::string &text);
         void recoverSubmissions(const std::string &userId);

@@ -100,6 +100,19 @@ namespace SudaGureum
             return escaped;
         }
 
+        void writeSubmission(rapidjson::Writer<rapidjson::StringBuffer> &json, const Submission &value)
+        {
+            json.Key("id"); json.String(value.id_);
+            json.Key("text"); json.String(value.text_);
+            json.Key("state"); json.String(value.state_ == Submission::Pending ? "pending" :
+                value.state_ == Submission::Sent || value.state_ == Submission::AwaitingFeedback ? "sent" :
+                value.state_ == Submission::Failed ? "failed" : "unknown");
+            json.Key("feedback_pending"); json.Bool(value.state_ == Submission::AwaitingFeedback);
+            json.Key("detail"); json.String(value.error_);
+            json.Key("archive_id");
+            if(value.archiveId_) json.String(std::to_string(*value.archiveId_)); else json.Null();
+        }
+
         void submissionResponse(HttpResponse &response, uint16_t status, const std::optional<Submission> &submission,
             const std::string &error = "")
         {
@@ -107,19 +120,7 @@ namespace SudaGureum
             rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
             json.StartObject();
             json.Key("error"); json.String(error);
-            if(submission)
-            {
-                const auto &value = *submission;
-                json.Key("id"); json.String(value.id_);
-                json.Key("text"); json.String(value.text_);
-                json.Key("state"); json.String(value.state_ == Submission::Pending ? "pending" :
-                    value.state_ == Submission::Sent || value.state_ == Submission::AwaitingFeedback ? "sent" :
-                    value.state_ == Submission::Failed ? "failed" : "unknown");
-                json.Key("feedback_pending"); json.Bool(value.state_ == Submission::AwaitingFeedback);
-                json.Key("detail"); json.String(value.error_);
-                json.Key("archive_id");
-                if(value.archiveId_) json.String(std::to_string(*value.archiveId_)); else json.Null();
-            }
+            if(submission) writeSubmission(json, *submission);
             json.EndObject();
             webResponse(response, status, "");
             response.headers_["Content-Type"] = "application/json; charset=UTF-8";
@@ -141,9 +142,25 @@ namespace SudaGureum
   const feedback = document.getElementById('send-status');
   const availability = document.getElementById('send-availability');
   const channelFeedback = document.getElementById('channel-feedback');
+  const table = document.getElementById('history-messages');
+  const collection = document.getElementById('collection');
+  const liveStatus = document.getElementById('live-status');
   const storageKey = 'SudaGureumDraft:' + form.dataset.scope;
-  let pending = null, lastAttempt = null, revision = 0, stopped = false, available = false;
-  let sendRevision = '0';
+  let pending = null, lastAttempt = null, revision = 0, stopped = false, available = false, posting = false;
+  let cursor = table.dataset.cursor, sendRevision = table.dataset.revision, collectionCursor = collection.dataset.cursor;
+  const gapList = document.getElementById('collection-gaps');
+  const gaps = new Map(Array.from(gapList.children, node => [node.dataset.gapId, node]));
+  const gapHtml = new Map(Array.from(gapList.children, node => [node.dataset.gapId, node.outerHTML]));
+  const compareIds = (a, b) => a.length - b.length || a.localeCompare(b);
+  let timer = null, polling = false, urgent = false, failures = 0, activePoll = null;
+  const rows = new Set(Array.from(table.querySelectorAll('[data-archive-id]'), row => row.dataset.archiveId));
+  const outcomes = new Map(), recoveries = new Set();
+  const registerOutcomes = root => root.querySelectorAll('[data-submission-id]').forEach(node => {
+    const id = node.dataset.submissionId;
+    if (!outcomes.has(id)) outcomes.set(id, new Set());
+    outcomes.get(id).add(node);
+  });
+  registerOutcomes(document);
   const save = () => {
     try { sessionStorage.setItem(storageKey, JSON.stringify({draft: draft.value, pending, lastAttempt, revision})); } catch (_) {}
   };
@@ -157,10 +174,12 @@ namespace SudaGureum
   const updateSend = () => { send.disabled = stopped || !available || !!pending; };
   const show = value => { feedback.textContent = value; };
   const unknown = 'Send outcome unknown';
+  const stop = () => { stopped = true; available = false; clearTimeout(timer); if (activePoll) activePoll.abort(); updateSend(); };
+  document.getElementById('sign-out').addEventListener('submit', stop);
   const readResult = async response => {
     if (response.status === 401) {
-      stopped = true; available = false; updateSend();
-      throw new Error('Session expired. Sign in again to send.');
+      stop();
+      throw new Error('Session expired. Sign in again to continue.');
     }
     const result = await response.json();
     if (!response.ok) {
@@ -170,15 +189,15 @@ namespace SudaGureum
     return result;
   };
   const present = result => {
-    document.querySelectorAll('[data-submission-id="' + result.id + '"]').forEach(node => {
+    for (const node of outcomes.get(result.id) || []) {
       node.textContent = result.state === 'sent' ? (result.detail || 'Written to IRC; delivery is not confirmed.') :
         result.state === 'failed' ? (result.detail || 'Send failed') : result.state === 'unknown' ? unknown : 'Sending…';
-    });
+    }
   };
   const showAttempt = result => {
     present(result);
-    if (result.state !== 'failed' && result.state !== 'unknown') return;
-    if (document.querySelector('[data-recover-id="' + result.id + '"]')) return;
+    if (result.state !== 'failed' && result.state !== 'unknown' || recoveries.has(result.id)) return;
+    recoveries.add(result.id);
     const item = document.createElement('div');
     const status = document.createElement('p'); status.dataset.submissionId = result.id;
     status.textContent = result.state === 'unknown' ? unknown : result.detail || 'Send failed';
@@ -187,6 +206,7 @@ namespace SudaGureum
     button.textContent = 'Use text as draft';
     button.onclick = () => { draft.value = result.text; ++revision; save(); draft.focus(); };
     item.append(status, text, button); document.getElementById('updated-attempts').prepend(item);
+    registerOutcomes(item);
   };
   const retainAttempt = attempt => {
     lastAttempt = attempt;
@@ -194,82 +214,123 @@ namespace SudaGureum
     recover.hidden = false;
     recover.onclick = () => { draft.value = attempt.text; ++revision; save(); draft.focus(); };
   };
-  const follow = async () => {
-    if (!pending || stopped) return;
+  const settle = result => {
+    showAttempt(result);
+    if (!pending || pending.id !== result.id || posting) return;
     const attempt = pending;
-    try {
-      const result = await readResult(await fetch('/submission?id=' + attempt.id, {cache: 'no-store'}));
-      if (pending !== attempt) return;
-      present(result);
-      if (result.state === 'pending' || result.feedback_pending) {
-        show(result.state === 'pending' ? 'Sending…' : 'Written to IRC. Waiting for server feedback…');
-        setTimeout(follow, 500); return;
-      }
-      if (result.state === 'sent') {
-        if (revision === attempt.revision && draft.value === attempt.text) draft.value = '';
-        show('Written to IRC; delivery is not confirmed. Refresh to read the latest history.');
-        lastAttempt = null;
-      } else {
-        show(result.state === 'unknown' ? unknown + (result.detail && result.detail !== unknown ? '. ' + result.detail : '') : result.detail || 'Send failed');
-        retainAttempt(attempt);
-      }
-      pending = null; save(); updateSend();
-    } catch (error) {
-      show(stopped ? error.message : unknown + '. The submitted text is retained.');
-      if (error.status === 404) {
-        retainAttempt(attempt); pending = null; save(); updateSend(); return;
-      }
-      if (!stopped) setTimeout(follow, 2000);
+    if (result.state === 'pending' || result.feedback_pending) {
+      show(result.state === 'pending' ? 'Sending…' : 'Written to IRC. Waiting for server feedback…'); return;
     }
+    if (result.state === 'sent') {
+      if (revision === attempt.revision && draft.value === attempt.text) draft.value = '';
+      show('Written to IRC; delivery is not confirmed.'); lastAttempt = null;
+    } else {
+      show(result.state === 'unknown' ? unknown + (result.detail && result.detail !== unknown ? '. ' + result.detail : '') : result.detail || 'Send failed');
+      retainAttempt(attempt);
+    }
+    pending = null; save(); updateSend();
   };
   draft.addEventListener('input', () => { ++revision; save(); });
   document.querySelectorAll('[data-recover-id]').forEach(button => {
+    recoveries.add(button.dataset.recoverId);
     button.addEventListener('click', async () => {
       try {
         const result = await readResult(await fetch('/submission?id=' + button.dataset.recoverId, {cache: 'no-store'}));
+        if (stopped) return;
         draft.value = result.text; ++revision; save(); draft.focus();
       } catch (error) { show(error.message); }
     });
   });
+  const requestPoll = () => {
+    if (stopped) return;
+    clearTimeout(timer);
+    if (polling) urgent = true;
+    else timer = setTimeout(poll, 0);
+  };
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (pending || stopped || !available) return;
     const bytes = crypto.getRandomValues(new Uint8Array(16));
     pending = {id: Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''), text: draft.value, revision};
-    save(); updateSend(); show('Sending…');
+    posting = true; save(); updateSend(); show('Sending…');
     try {
-      await readResult(await fetch('/send', {method: 'POST', cache: 'no-store',
+      const result = await readResult(await fetch('/send', {method: 'POST', cache: 'no-store',
         body: new URLSearchParams({id: pending.id, text: pending.text, csrf: form.elements.csrf.value})}));
-      follow();
+      posting = false;
+      if (!stopped) settle(result);
     } catch (error) {
       if (stopped) { show(error.message); return; }
-      if (!error.status || error.status >= 500) {
-        show(unknown + '. Checking the saved result…'); setTimeout(follow, 1000); return;
-      }
-      show(error.message); retainAttempt(pending); pending = null; save(); updateSend();
-    }
+      if (!error.status || error.status >= 500) show(unknown + '. Checking the saved result…');
+      else { show(error.message); retainAttempt(pending); pending = null; save(); updateSend(); }
+    } finally { posting = false; requestPoll(); }
   });
-  const checkAvailability = async () => {
-    if (stopped) return;
+  const poll = async () => {
+    if (stopped || polling) return;
+    polling = true; urgent = false;
+    let delay = 1500;
+    activePoll = new AbortController();
+    const deadline = setTimeout(() => activePoll.abort(), 15000);
+    const requestedPending = !posting && pending ? pending.id : '';
     try {
-      const result = await readResult(await fetch('/send-availability?after=' + sendRevision, {cache: 'no-store'}));
+      const query = new URLSearchParams({after: cursor, revision: sendRevision, collection_after: collectionCursor});
+      if (requestedPending) query.set('pending', requestedPending);
+      const result = await readResult(await fetch('/updates?' + query, {cache: 'no-store', signal: activePoll.signal}));
+      if (stopped) return;
+      if (compareIds(result.cursor, cursor) < 0 || compareIds(result.revision, sendRevision) < 0 ||
+          compareIds(result.collection_cursor, collectionCursor) < 0) { delay = 0; return; }
+      // All IDs remain decimal strings, including IDs above JavaScript's safe integer range.
+      for (const message of result.messages) {
+        if (rows.has(message.id)) continue;
+        if (table.dataset.earlier !== 'true') {
+          const template = document.createElement('template'); template.innerHTML = message.html;
+          registerOutcomes(template.content); table.tBodies[0].append(template.content);
+          const empty = document.getElementById('history-empty'); if (empty) empty.hidden = true;
+        }
+        rows.add(message.id);
+      }
+      const collectionStatus = document.getElementById('collection-status');
+      if (collectionStatus.textContent !== result.collection_status) collectionStatus.textContent = result.collection_status;
+      for (const gap of result.gaps) {
+        if (gapHtml.get(gap.id) === gap.html) continue;
+        const template = document.createElement('template'); template.innerHTML = gap.html;
+        const node = template.content.firstElementChild;
+        const existing = gaps.get(gap.id);
+        // A resumed gap changes its prefix text; preserve its existing focused history link.
+        if (existing && existing.querySelector('a')?.getAttribute('href') === node.querySelector('a')?.getAttribute('href')) {
+          existing.firstChild.textContent = node.firstChild.textContent;
+        } else {
+          if (existing) existing.replaceWith(node); else gapList.append(node);
+          gaps.set(gap.id, node);
+        }
+        gapHtml.set(gap.id, gap.html);
+        document.getElementById('collection-interruptions').hidden = false;
+      }
       available = result.available;
       channelFeedback.textContent = result.feedback || '';
       availability.textContent = available ? 'Ready to send.' : 'Waiting for confirmed channel entry. Your draft remains editable.';
-      for (const id of result.changed_ids || []) {
-        const attempt = await readResult(await fetch('/submission?id=' + id, {cache: 'no-store'}));
-        showAttempt(attempt);
+      for (const attempt of result.attempts) settle(attempt);
+      if (result.pending_missing && pending && pending.id === requestedPending && !posting) {
+        show(unknown + '. The submitted text is retained.'); retainAttempt(pending); pending = null; save();
       }
-      sendRevision = result.revision || '0';
+      cursor = result.cursor; sendRevision = result.revision; collectionCursor = result.collection_cursor;
+      table.dataset.cursor = cursor; table.dataset.revision = sendRevision; collection.dataset.cursor = collectionCursor;
+      failures = 0;
+      liveStatus.textContent = result.more || result.attempts_more || result.collection_more ? 'Catching up…' : 'History is up to date.';
+      if (result.more || result.attempts_more || result.collection_more) delay = 0;
     } catch (error) {
       available = false;
       availability.textContent = stopped ? error.message : 'Connection status unavailable. Your draft remains editable.';
+      liveStatus.textContent = stopped ? error.message : 'Live updates paused. Reconnecting…';
+      if (pending) show(unknown + '. The submitted text is retained.');
+      delay = Math.min(1500 * 2 ** Math.min(++failures, 5), 30000);
+    } finally {
+      clearTimeout(deadline); activePoll = null; polling = false; updateSend();
+      if (!stopped) timer = setTimeout(poll, urgent ? 0 : delay);
     }
-    updateSend();
-    if (!stopped) setTimeout(checkAvailability, 1500);
   };
-  checkAvailability();
-  if (pending) { show(unknown + '. Checking the saved result…'); follow(); }
+  window.addEventListener('online', requestPoll);
+  poll();
+  if (pending) show(unknown + '. Checking the saved result…');
   else if (lastAttempt) retainAttempt(lastAttempt);
 })();)JS";
 
@@ -291,43 +352,59 @@ namespace SudaGureum
             return "<em>" + htmlText(action) + "</em>";
         }
 
-        std::string collectionHtml(const CollectionInfo &collection)
+        std::string historyRowHtml(const LogLine &message)
         {
-            std::string body = "<section aria-label=\"Collection status\"><p>";
-            switch(collection.state_)
+            std::string outcome;
+            if(message.sendState_)
+                outcome = "<p data-submission-id=\"" + htmlText(message.submissionId_) + "\">" +
+                    htmlText(*message.sendState_ == Submission::Unknown ? "Send outcome unknown" :
+                        *message.sendState_ == Submission::Failed ? "Send failed: " + message.sendError_ :
+                        message.sendError_.empty() ? "Written to IRC; delivery is not confirmed." : message.sendError_) + "</p>";
+            return "<tr data-archive-id=\"" + std::to_string(message.id_) + "\"><td>" +
+                std::format("{:%F %T}", std::chrono::floor<std::chrono::seconds>(message.time_)) +
+                "</td><td>" + htmlText(message.nickname_) + "</td><td><pre>" + historyMessageHtml(message) + "</pre>" + outcome + "</td></tr>";
+        }
+
+        std::string collectionStatusText(CollectionInfo::State state)
+        {
+            switch(state)
             {
-            case CollectionInfo::Waiting: body += "Waiting to join the channel for the first time."; break;
-            case CollectionInfo::Collecting: body += "Collecting messages."; break;
-            case CollectionInfo::Interrupted: body += "Collection stopped. Waiting to rejoin the channel."; break;
-            default: body += "Collection status is unavailable. Check the server logs."; break;
+            case CollectionInfo::Waiting: return "Waiting to join the channel for the first time.";
+            case CollectionInfo::Collecting: return "Collecting messages.";
+            case CollectionInfo::Interrupted: return "Collection stopped. Waiting to rejoin the channel.";
+            default: return "Collection status is unavailable. Check the server logs.";
             }
-            body += "</p></section>";
-            if(collection.gaps_.empty()) return body;
+        }
+
+        std::string collectionGapHtml(const CollectionGap &gap)
+        {
             auto utc = [](std::chrono::system_clock::time_point time)
             {
                 return std::format("{:%F %T} UTC", std::chrono::floor<std::chrono::seconds>(time));
             };
-            body += "<section aria-label=\"Collection interruptions\"><h3>Collection interruptions (UTC)</h3>"
-                "<p>Messages sent while collection was stopped may be missing.</p><ol>";
-            for(const auto &gap : collection.gaps_)
+            std::string body = "<li data-gap-id=\"" + std::to_string(gap.id_) + "\">";
+            if(gap.uncertainStart_)
+                body += "Last confirmed activity: " + utc(gap.stoppedAt_) + ". The interruption time is unknown. ";
+            else body += "Collection stopped: " + utc(gap.stoppedAt_) + ". ";
+            body += gap.resumedAt_ ? "Resumed: " + utc(*gap.resumedAt_) + ". " : "Not yet resumed. ";
+            if(gap.afterMessageId_ == 0) body += "Before the first archived message.";
+            else
             {
-                body += "<li>";
-                if(gap.uncertainStart_)
-                    body += "Last confirmed activity: " + utc(gap.stoppedAt_) + ". The interruption time is unknown. ";
-                else
-                    body += "Collection stopped: " + utc(gap.stoppedAt_) + ". ";
-                body += gap.resumedAt_ ? "Resumed: " + utc(*gap.resumedAt_) + ". " : "Not yet resumed. ";
-                if(gap.afterMessageId_ == 0)
-                    body += "Before the first archived message.";
-                else
-                {
-                    // Include the last pre-interruption message without overflowing an ID boundary.
-                    const auto target = gap.afterMessageId_ == std::numeric_limits<int64_t>::max() ? std::string("/history") :
-                        "/history?before=" + std::to_string(gap.afterMessageId_ + 1);
-                    body += "<a href=\"" + target + "\">Messages before this interruption</a>";
-                }
-                body += "</li>";
+                const auto target = gap.afterMessageId_ == std::numeric_limits<int64_t>::max() ? std::string("/history") :
+                    "/history?before=" + std::to_string(gap.afterMessageId_ + 1);
+                body += "<a href=\"" + target + "\">Messages before this interruption</a>";
             }
+            return body + "</li>";
+        }
+
+        std::string collectionHtml(const CollectionInfo &collection)
+        {
+            std::string body = "<section aria-label=\"Collection status\"><p id=\"collection-status\">" +
+                collectionStatusText(collection.state_) + "</p></section>";
+            body += "<section id=\"collection-interruptions\" aria-label=\"Collection interruptions\"" +
+                std::string(collection.gaps_.empty() ? " hidden" : "") + "><h3>Collection interruptions (UTC)</h3>"
+                "<p>Messages sent while collection was stopped may be missing.</p><ol id=\"collection-gaps\">";
+            for(const auto &gap : collection.gaps_) body += collectionGapHtml(gap);
             return body + "</ol></section>";
         }
 
@@ -365,17 +442,23 @@ namespace SudaGureum
             }
             const auto &server = *user->servers().begin();
             const auto &channel = server.channels_.front();
+            // Capture revisions before the rendered reads so concurrent changes remain eligible for the first poll.
+            const auto initialRevision = user->archive().submissionChanges(server.name_, channel, 0, 0).revision_;
+            const auto latest = beforeId ? user->archive().readRecentMessages(server.name_, channel, 1) : std::vector<LogLine>{};
             // One extra matching row determines whether an earlier page exists.
             constexpr size_t pageSize = 100;
             auto messages = beforeId ? user->archive().readEarlierMessages(server.name_, channel, *beforeId, pageSize + 1) :
                 user->archive().readRecentMessages(server.name_, channel, pageSize + 1);
             const bool hasEarlier = messages.size() > pageSize;
             if(hasEarlier) messages.erase(messages.begin());
+            const auto cursor = beforeId ? (latest.empty() ? 0 : latest.back().id_) : (messages.empty() ? 0 : messages.back().id_);
             std::string body = "<p>Signed in as " + htmlText(context.userId()) + "</p><h2>" +
                 htmlText(server.name_) + " / " + htmlText(channel) + "</h2>"
                 "<p><a href=\"/history\">Refresh to latest</a></p>"
-                "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>";
-            body += collectionHtml(user->collectionInfo(server.name_, channel));
+                "<form id=\"sign-out\" method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>";
+            const auto collection = user->collectionInfo(server.name_, channel);
+            body += "<div id=\"collection\" data-cursor=\"" + std::to_string(collection.gaps_.empty() ? 0 : collection.gaps_.back().id_) +
+                "\">" + collectionHtml(collection) + "</div>";
             body += "<section aria-label=\"Send a message\"><h3>Send to " + htmlText(channel) + "</h3>"
                 "<form id=\"composer\" method=\"post\" action=\"/send\" data-scope=\"" +
                 htmlText(context.userId() + ":" + server.name_ + ":" + channel) + "\">"
@@ -389,26 +472,15 @@ namespace SudaGureum
                 "<div id=\"updated-attempts\" aria-live=\"polite\"></div>"
                 "<noscript><p>Enable JavaScript to send a message.</p></noscript></section>"
                 "<script src=\"/history.js\" defer></script>";
+            body += "<p id=\"live-status\" role=\"status\">Connecting to live history…</p>";
             if(messages.empty())
-                body += beforeId ? "<p>No earlier messages.</p>" : "<p>No messages have been received in this channel yet.</p>";
-            else
-            {
-                body += std::string("<table><caption>") + (beforeId ? "Earlier messages" : "Recent messages") +
-                    " (up to 100)</caption>"
-                    "<thead><tr><th>Received (UTC)</th><th>Nickname</th><th>Message</th></tr></thead><tbody>";
-                for(const auto &message : messages)
-                {
-                    std::string outcome;
-                    if(message.sendState_)
-                        outcome = "<p data-submission-id=\"" + htmlText(message.submissionId_) + "\">" +
-                            htmlText(*message.sendState_ == Submission::Unknown ? "Send outcome unknown" :
-                                *message.sendState_ == Submission::Failed ? "Send failed: " + message.sendError_ :
-                                message.sendError_.empty() ? "Written to IRC; delivery is not confirmed." : message.sendError_) + "</p>";
-                    body += "<tr><td>" + std::format("{:%F %T}", std::chrono::floor<std::chrono::seconds>(message.time_)) +
-                        "</td><td>" + htmlText(message.nickname_) + "</td><td><pre>" + historyMessageHtml(message) + "</pre>" + outcome + "</td></tr>";
-                }
-                body += "</tbody></table>";
-            }
+                body += beforeId ? "<p id=\"history-empty\">No earlier messages.</p>" : "<p id=\"history-empty\">No messages have been received in this channel yet.</p>";
+            body += "<table id=\"history-messages\" data-cursor=\"" + std::to_string(cursor) +
+                "\" data-revision=\"" + std::to_string(initialRevision) + "\" data-earlier=\"" + (beforeId ? "true" : "false") +
+                "\"><caption>" + (beforeId ? "Earlier messages" : "Recent messages") + " (up to 100 on initial load)</caption>"
+                "<thead><tr><th>Received (UTC)</th><th>Nickname</th><th>Message</th></tr></thead><tbody>";
+            for(const auto &message : messages) body += historyRowHtml(message);
+            body += "</tbody></table>";
             const auto attempts = user->recentSubmissions();
             if(!attempts.empty())
             {
@@ -686,6 +758,92 @@ namespace SudaGureum
 
     void Application::registerHttpResourceProcessors(HttpServer &server)
     {
+        server.registerResourceProcessor("/updates",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                UserContext context;
+                if(!context.authorize(requestSession(request)))
+                {
+                    submissionResponse(response, 401, std::nullopt, "Sign in to continue."); return true;
+                }
+                int64_t after = 0, revision = 0, collectionAfter = 0;
+                std::string pending;
+                bool valid = request.queries_.contains("after") && request.queries_.contains("revision");
+                for(const auto &[key, value] : request.queries_)
+                {
+                    if(key == "pending") { pending = value; valid = valid && validSubmissionId(value); }
+                    else if(key == "after" || key == "revision" || key == "collection_after")
+                    {
+                        auto &number = key == "after" ? after : key == "revision" ? revision : collectionAfter;
+                        const auto parsed = std::from_chars(value.data(), value.data() + value.size(), number);
+                        valid = valid && !value.empty() && std::ranges::all_of(value, [](char c) { return c >= '0' && c <= '9'; }) &&
+                            parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size();
+                    }
+                    else valid = false;
+                }
+                if(!valid)
+                {
+                    submissionResponse(response, 400, std::nullopt, "Invalid history cursor."); return true;
+                }
+                try
+                {
+                    auto user = Users::instance().user(context.userId());
+                    const auto &server = *user->servers().begin();
+                    const auto &channel = server.channels_.front();
+                    constexpr size_t pageSize = 100;
+                    auto messages = user->archive().readLaterMessages(server.name_, channel, after, pageSize + 1);
+                    const auto more = messages.size() > pageSize;
+                    if(more) messages.pop_back();
+                    auto changes = user->submissionChanges(revision, pageSize);
+                    const auto pendingResult = pending.empty() ? std::optional<Submission>{} : user->submission(pending);
+                    if(pendingResult)
+                    {
+                        auto found = std::ranges::find(changes.submissions_, pending, &Submission::id_);
+                        if(found == changes.submissions_.end()) changes.submissions_.push_back(*pendingResult);
+                        else *found = *pendingResult;
+                    }
+                    rapidjson::StringBuffer buffer;
+                    rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+                    json.StartObject();
+                    json.Key("messages"); json.StartArray();
+                    for(const auto &message : messages)
+                    {
+                        json.StartObject(); json.Key("id"); json.String(std::to_string(message.id_));
+                        json.Key("html"); json.String(historyRowHtml(message)); json.EndObject();
+                    }
+                    json.EndArray();
+                    json.Key("cursor"); json.String(std::to_string(messages.empty() ? after : messages.back().id_));
+                    json.Key("more"); json.Bool(more);
+                    json.Key("revision"); json.String(std::to_string(changes.revision_));
+                    json.Key("attempts_more"); json.Bool(changes.more_);
+                    json.Key("attempts"); json.StartArray();
+                    for(const auto &attempt : changes.submissions_)
+                    { json.StartObject(); writeSubmission(json, attempt); json.EndObject(); }
+                    json.EndArray();
+                    json.Key("pending_missing"); json.Bool(!pending.empty() && !pendingResult);
+                    json.Key("available"); json.Bool(user->sendAvailable());
+                    json.Key("feedback"); json.String(user->sendFeedback());
+                    const auto collection = user->collectionInfo(server.name_, channel, collectionAfter);
+                    json.Key("collection_status"); json.String(collectionStatusText(collection.state_));
+                    json.Key("gaps"); json.StartArray();
+                    for(const auto &gap : collection.gaps_)
+                    {
+                        json.StartObject(); json.Key("id"); json.String(std::to_string(gap.id_));
+                        json.Key("html"); json.String(collectionGapHtml(gap)); json.EndObject();
+                    }
+                    json.EndArray();
+                    json.Key("collection_cursor"); json.String(std::to_string(collection.gaps_.empty() ? collectionAfter : collection.gaps_.back().id_));
+                    json.Key("collection_more"); json.Bool(collection.more_);
+                    json.Key("error"); json.String(""); json.EndObject();
+                    webResponse(response, 200, "");
+                    response.headers_["Content-Type"] = "application/json; charset=UTF-8";
+                    response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
+                }
+                catch(const std::exception &)
+                { submissionResponse(response, 503, std::nullopt, "Live history is temporarily unavailable."); }
+                return true;
+            });
         server.registerResourceProcessor("/send-availability",
             [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {

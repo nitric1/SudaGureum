@@ -51,9 +51,21 @@ namespace SudaGureum
         ArchiveDB::instance().updateCollection(userId_, serverName, channel, transition);
     }
 
-    CollectionInfo Archive::collectionInfo(const std::string &serverName, const std::string &channel)
+    std::vector<LogLine> Archive::readLaterMessages(const std::string &serverName, const std::string &channel,
+        int64_t afterId, size_t lines)
     {
-        return ArchiveDB::instance().collectionInfo(userId_, serverName, channel);
+        return ArchiveDB::instance().fetchMessages(userId_, serverName, channel, lines, std::nullopt, afterId);
+    }
+
+    SubmissionChanges Archive::submissionChanges(const std::string &serverName, const std::string &channel,
+        int64_t after, size_t lines)
+    {
+        return ArchiveDB::instance().submissionChanges(userId_, serverName, channel, after, lines);
+    }
+
+    CollectionInfo Archive::collectionInfo(const std::string &serverName, const std::string &channel, std::optional<int64_t> afterGapId)
+    {
+        return ArchiveDB::instance().collectionInfo(userId_, serverName, channel, afterGapId);
     }
 
     SubmissionReservation Archive::reserveSubmission(const std::string &serverName, const std::string &channel,

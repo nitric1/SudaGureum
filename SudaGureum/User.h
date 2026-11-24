@@ -69,10 +69,12 @@ namespace SudaGureum
     public:
         const std::string &userId() const;
         Archive &archive();
-        CollectionInfo collectionInfo(const std::string &serverName, const std::string &channel);
+        CollectionInfo collectionInfo(const std::string &serverName, const std::string &channel,
+            std::optional<int64_t> afterGapId = std::nullopt);
         SubmissionReservation submit(const std::string &id, const std::string &text);
         std::optional<Submission> submission(const std::string &id);
         std::vector<Submission> recentSubmissions();
+        SubmissionChanges submissionChanges(int64_t after, size_t count);
         bool sendAvailable();
         std::string sendFeedback();
         std::pair<uint64_t, std::vector<std::string>> sendChanges(uint64_t after);
@@ -80,6 +82,7 @@ namespace SudaGureum
     private:
         void onIrcClientCreate(IrcClient &ircClient);
         void recoverSubmissions();
+        void flushUnknownSubmissions(); // Caller holds collectionStateLock_.
         void onIrcClientConnect(std::weak_ptr<IrcClient> ircClient);
         void onIrcClientDisconnect(std::weak_ptr<IrcClient> ircClient);
         void updateCollection(const Server &server, const std::string &channel, std::optional<bool> active);

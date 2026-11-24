@@ -25,8 +25,8 @@ def history(cookie, state, path="/history"):
 
 
 def interruptions(body):
-    section = re.search(r'<section aria-label="Collection interruptions">(.*?)</section>', body)
-    return re.findall(r"<li>(.*?)</li>", section[1]) if section else []
+    section = re.search(r'<section\b[^>]*aria-label="Collection interruptions"[^>]*>(.*?)</section>', body)
+    return re.findall(r"<li\b[^>]*>(.*?)</li>", section[1]) if section else []
 
 
 def denied(path, cookie=None):

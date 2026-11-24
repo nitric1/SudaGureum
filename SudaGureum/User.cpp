@@ -175,12 +175,12 @@ namespace SudaGureum
         return archive_.submission(server.name_, server.channels_.front(), id);
     }
 
-    CollectionInfo User::collectionInfo(const std::string &serverName, const std::string &channel)
+    CollectionInfo User::collectionInfo(const std::string &serverName, const std::string &channel, std::optional<int64_t> afterGapId)
     {
         // Keep the status and its write-failure indicator in one snapshot for HTTP workers.
         std::lock_guard<std::mutex> lock(collectionStateLock_);
         flushCollection(serverName, channel);
-        auto info = archive_.collectionInfo(serverName, channel);
+        auto info = archive_.collectionInfo(serverName, channel, afterGapId);
         if(pendingCollection_.contains({serverName, channel})) info.state_ = CollectionInfo::Unknown;
         return info;
     }
@@ -190,6 +190,21 @@ namespace SudaGureum
         const auto &server = *servers_.begin();
         const auto &channel = server.channels_.front();
         std::lock_guard<std::mutex> lock(collectionStateLock_);
+        flushUnknownSubmissions();
+        auto attempts = archive_.recentSubmissions(server.name_, channel);
+        for(auto &attempt : attempts)
+            if(unpersistedUnknownSubmissions_.contains(attempt.id_))
+            {
+                attempt.state_ = Submission::Unknown;
+                attempt.error_ = "Send outcome unknown";
+            }
+        return attempts;
+    }
+
+    void User::flushUnknownSubmissions()
+    {
+        const auto &server = *servers_.begin();
+        const auto &channel = server.channels_.front();
         for(auto it = unpersistedUnknownSubmissions_.begin(); it != unpersistedUnknownSubmissions_.end();)
         {
             try
@@ -199,14 +214,32 @@ namespace SudaGureum
             }
             catch(const std::exception &) { ++it; }
         }
-        auto attempts = archive_.recentSubmissions(server.name_, channel);
-        for(auto &attempt : attempts)
-            if(unpersistedUnknownSubmissions_.contains(attempt.id_))
+    }
+
+    SubmissionChanges User::submissionChanges(int64_t after, size_t count)
+    {
+        const auto &server = *servers_.begin();
+        const auto &channel = server.channels_.front();
+        std::lock_guard<std::mutex> lock(collectionStateLock_);
+        flushUnknownSubmissions();
+        auto changes = archive_.submissionChanges(server.name_, channel, after, count);
+        // Readable reservations must expose the transport's unknown result even while writes are failing.
+        for(const auto &[id, nickname] : unpersistedUnknownSubmissions_)
+        {
+            auto found = std::ranges::find(changes.submissions_, id, &Submission::id_);
+            if(found != changes.submissions_.end())
+            { found->state_ = Submission::Unknown; found->error_ = "Send outcome unknown"; }
+            else if(changes.submissions_.size() < count)
             {
-                attempt.state_ = Submission::Unknown;
-                attempt.error_ = "Send outcome unknown";
+                auto value = archive_.submission(server.name_, channel, id);
+                if(value)
+                {
+                    value->state_ = Submission::Unknown; value->error_ = "Send outcome unknown";
+                    changes.submissions_.push_back(*value);
+                }
             }
-        return attempts;
+        }
+        return changes;
     }
 
     bool User::sendAvailable()

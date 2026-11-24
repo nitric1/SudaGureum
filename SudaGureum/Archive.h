@@ -22,6 +22,13 @@ namespace SudaGureum
         bool conflict_ = false;
     };
 
+    struct SubmissionChanges
+    {
+        int64_t revision_ = 0;
+        bool more_ = false;
+        std::vector<Submission> submissions_;
+    };
+
     struct EchoMatch
     {
         bool matched_ = false;
@@ -51,6 +58,7 @@ namespace SudaGureum
         enum State { Waiting, Collecting, Interrupted, Unknown };
         State state_ = Waiting;
         std::vector<CollectionGap> gaps_;
+        bool more_ = false;
     };
 
     struct LogLine
@@ -88,9 +96,14 @@ namespace SudaGureum
         std::vector<LogLine> readRecentMessages(const std::string &serverName, const std::string &channel, size_t lines);
         std::vector<LogLine> readEarlierMessages(const std::string &serverName, const std::string &channel,
             int64_t beforeId, size_t lines);
+        std::vector<LogLine> readLaterMessages(const std::string &serverName, const std::string &channel,
+            int64_t afterId, size_t lines);
+        SubmissionChanges submissionChanges(const std::string &serverName, const std::string &channel,
+            int64_t after, size_t lines);
         std::optional<int64_t> insert(const std::string &serverName, const std::string &channel, const LogLine &logLine);
         void updateCollection(const std::string &serverName, const std::string &channel, const CollectionTransition &transition);
-        CollectionInfo collectionInfo(const std::string &serverName, const std::string &channel);
+        CollectionInfo collectionInfo(const std::string &serverName, const std::string &channel,
+            std::optional<int64_t> afterGapId = std::nullopt);
         SubmissionReservation reserveSubmission(const std::string &serverName, const std::string &channel,
             const std::string &id, const std::string &text);
         void recoverSubmissions();

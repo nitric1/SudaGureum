@@ -63,6 +63,7 @@ namespace SudaGureum
         db_.exec(
             "CREATE INDEX IF NOT EXISTS LogIndex ON Log (userId, serverName, channel, logTime DESC)"
             );
+        db_.exec("CREATE INDEX IF NOT EXISTS ChannelMessageId ON Log (userId, serverName, channel, logType, idx)");
         db_.exec("CREATE TABLE IF NOT EXISTS CollectionState ("
             "userId TEXT NOT NULL, serverName TEXT NOT NULL, channel TEXT NOT NULL,"
             "state INTEGER NOT NULL, lastActivityTime INTEGER NOT NULL,"
@@ -71,6 +72,7 @@ namespace SudaGureum
             "idx INTEGER PRIMARY KEY AUTOINCREMENT, userId TEXT NOT NULL, serverName TEXT NOT NULL,"
             "channel TEXT NOT NULL, afterMessageId INTEGER NOT NULL, stoppedAt INTEGER NOT NULL,"
             "resumedAt INTEGER, uncertainStart INTEGER NOT NULL)");
+        db_.exec("CREATE INDEX IF NOT EXISTS ChannelGapId ON CollectionGap (userId, serverName, channel, idx)");
         db_.exec("CREATE UNIQUE INDEX IF NOT EXISTS OpenCollectionGap ON CollectionGap"
             " (userId, serverName, channel) WHERE resumedAt IS NULL");
         db_.exec("CREATE TABLE IF NOT EXISTS OutgoingSubmission ("
@@ -84,6 +86,17 @@ namespace SudaGureum
         db_.exec("CREATE INDEX IF NOT EXISTS PendingOutgoingEcho ON OutgoingEcho"
             " (userId, serverName, channel, attempt, text, sendOrder)");
         db_.exec("CREATE INDEX IF NOT EXISTS OutgoingArchive ON OutgoingSubmission (userId, serverName, channel, archiveId)");
+
+        db_.exec("CREATE TABLE IF NOT EXISTS SubmissionChange (revision INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "userId TEXT NOT NULL, serverName TEXT NOT NULL, channel TEXT NOT NULL, submissionId TEXT NOT NULL,"
+            "UNIQUE(userId, serverName, channel, submissionId))");
+        db_.exec("CREATE INDEX IF NOT EXISTS ChangedSubmission ON SubmissionChange (userId, serverName, channel, revision)");
+        // Revisions commit with the outcome itself and survive a browser outage or process restart.
+        for(const auto &event : {std::string("INSERT"), std::string("UPDATE OF state, error, archiveId")})
+            db_.exec("CREATE TRIGGER IF NOT EXISTS Submission" + std::string(event == "INSERT" ? "Inserted" : "Updated") +
+                " AFTER " + event + " ON OutgoingSubmission BEGIN"
+                " INSERT OR REPLACE INTO SubmissionChange(userId, serverName, channel, submissionId)"
+                " VALUES(NEW.userId, NEW.serverName, NEW.channel, NEW.submissionId); END");
 
         tran.commit();
     }
@@ -306,7 +319,7 @@ namespace SudaGureum
     }
 
     std::vector<LogLine> ArchiveDB::fetchMessages(const std::string &userId, const std::string &serverName,
-        const std::string &channel, size_t count, std::optional<int64_t> beforeId)
+        const std::string &channel, size_t count, std::optional<int64_t> beforeId, std::optional<int64_t> afterId)
     {
         std::lock_guard<std::mutex> lock(lock_);
         if(count == 0 || (beforeId && *beforeId <= 0))
@@ -319,13 +332,14 @@ namespace SudaGureum
             " AND outgoing.channel = Log.channel AND outgoing.archiveId = Log.idx"
             " WHERE Log.userId = @userId AND Log.serverName = @serverName AND Log.channel = @channel"
             " AND Log.logType = @messageType" + std::string(beforeId ? " AND Log.idx < @beforeId" : "") +
-            " ORDER BY Log.idx DESC LIMIT @count");
+            std::string(afterId ? " AND Log.idx > @afterId ORDER BY Log.idx ASC" : " ORDER BY Log.idx DESC") + " LIMIT @count");
         query.bind("@userId", userId);
         query.bind("@serverName", serverName);
         query.bind("@channel", channel);
         query.bind("@messageType", static_cast<int>(LogLine::PRIVMSG));
         query.bind("@count", static_cast<int64_t>(count));
         if(beforeId) query.bind("@beforeId", *beforeId);
+        if(afterId) query.bind("@afterId", *afterId);
         std::vector<LogLine> logs;
         while(query.executeStep())
         {
@@ -340,8 +354,36 @@ namespace SudaGureum
             }
             logs.push_back(std::move(line));
         }
-        std::reverse(logs.begin(), logs.end());
+        if(!afterId) std::reverse(logs.begin(), logs.end());
         return logs;
+    }
+
+    SubmissionChanges ArchiveDB::submissionChanges(const std::string &userId, const std::string &serverName,
+        const std::string &channel, int64_t after, size_t count)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        SubmissionChanges changes;
+        changes.revision_ = db_.execAndGet("SELECT COALESCE(MAX(revision), 0) FROM SubmissionChange").getInt64();
+        if(count == 0) return changes;
+        SQLite::Statement query(db_, "SELECT outgoing.submissionId, outgoing.text, outgoing.state, outgoing.nickname,"
+            " outgoing.archiveId, outgoing.error, changes.revision FROM SubmissionChange changes"
+            " JOIN OutgoingSubmission outgoing ON outgoing.userId = changes.userId AND outgoing.serverName = changes.serverName"
+            " AND outgoing.channel = changes.channel AND outgoing.submissionId = changes.submissionId"
+            " WHERE changes.userId = ? AND changes.serverName = ? AND changes.channel = ? AND changes.revision > ?"
+            " ORDER BY changes.revision LIMIT ?");
+        query.bind(1, userId); query.bind(2, serverName); query.bind(3, channel); query.bind(4, after);
+        query.bind(5, static_cast<int64_t>(count + 1));
+        int64_t lastRevision = after;
+        while(query.executeStep())
+        {
+            if(changes.submissions_.size() == count) { changes.more_ = true; break; }
+            changes.submissions_.push_back({query.getColumn(0).getString(), query.getColumn(1).getString(),
+                static_cast<Submission::State>(query.getColumn(2).getInt()), query.getColumn(3).getString(),
+                query.isColumnNull(4) ? std::nullopt : std::optional(query.getColumn(4).getInt64()), query.getColumn(5).getString()});
+            lastRevision = query.getColumn(6).getInt64();
+        }
+        if(changes.more_) changes.revision_ = lastRevision;
+        return changes;
     }
 
     std::vector<LogLine> ArchiveDB::fetchLogs(SQLite::Statement &query)
@@ -467,7 +509,7 @@ namespace SudaGureum
     }
 
     CollectionInfo ArchiveDB::collectionInfo(const std::string &userId, const std::string &serverName,
-        const std::string &channel)
+        const std::string &channel, std::optional<int64_t> afterGapId)
     {
         std::lock_guard<std::mutex> lock(lock_);
         CollectionInfo result;
@@ -477,15 +519,20 @@ namespace SudaGureum
         state.bind(3, channel);
         if(state.executeStep()) result.state_ = static_cast<CollectionInfo::State>(state.getColumn(0).getInt());
         SQLite::Statement gaps(db_, "SELECT idx, afterMessageId, stoppedAt, resumedAt, uncertainStart FROM CollectionGap"
-            " WHERE userId = ? AND serverName = ? AND channel = ? ORDER BY idx");
+            " WHERE userId = ? AND serverName = ? AND channel = ?" +
+            std::string(afterGapId ? " AND idx >= ? ORDER BY idx LIMIT 101" : " ORDER BY idx"));
         gaps.bind(1, userId);
         gaps.bind(2, serverName);
         gaps.bind(3, channel);
+        if(afterGapId) gaps.bind(4, *afterGapId);
         while(gaps.executeStep())
+        {
+            if(afterGapId && result.gaps_.size() == 100) { result.more_ = true; break; }
             result.gaps_.push_back({gaps.getColumn(0).getInt64(), gaps.getColumn(1).getInt64(),
                 std::chrono::system_clock::from_time_t(gaps.getColumn(2).getInt64()),
                 gaps.isColumnNull(3) ? std::nullopt : std::optional(std::chrono::system_clock::from_time_t(gaps.getColumn(3).getInt64())),
                 gaps.getColumn(4).getInt() != 0});
+        }
         return result;
     }
 
