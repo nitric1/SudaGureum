@@ -16,9 +16,11 @@ from stage3_history import prepare
 
 
 class FeedbackIrc(SendingIrc):
-    def __init__(self):
+    def __init__(self, labels=False):
+        self.labels = labels
         self.auto_pong = False
         self.barriers = []
+        self.labels_seen = []
         super().__init__()
 
     def read(self, conn):
@@ -28,6 +30,10 @@ class FeedbackIrc(SendingIrc):
                 for raw in stream:
                     line = raw.decode().rstrip('\r\n')
                     plain = line
+                    label = ''
+                    if line.startswith('@'):
+                        tags, _, plain = line.partition(' ')
+                        label = dict(tag.partition('=')[::2] for tag in tags[1:].split(';')).get('label', '')
                     command, _, value = plain.partition(' ')
                     if command == 'NICK':
                         self.names[conn] = value.lstrip(':')
@@ -37,11 +43,17 @@ class FeedbackIrc(SendingIrc):
                     with self.changed:
                         self.frames.append((nick, plain))
                         self.changed.notify_all()
+                    if command == 'CAP' and value == 'LS :302' and self.labels:
+                        self.send(conn, b':local CAP * LS * :batch\r\n:local CAP * LS :labeled-response\r\n')
+                    elif command == 'CAP' and value.startswith('REQ ') and self.labels:
+                        self.send(conn, f':local CAP * ACK :{value[4:].lstrip(":")}\r\n'.encode())
                     if nick and user_seen and not registered:
                         registered = True
                         self.send(conn, f':local 001 {nick} :Welcome\r\n'.encode())
                     if command == 'JOIN':
                         self.confirm(conn, value.lstrip(':'))
+                    elif command == 'PRIVMSG':
+                        self.labels_seen.append(label)
                     elif command == 'PING':
                         token = value.lstrip(':')
                         self.barriers.append(token)
@@ -65,8 +77,9 @@ class FeedbackIrc(SendingIrc):
         eventually(lambda: len(self.barriers) > index, 'Response barrier missing')
         return self.barriers[index]
 
-    def reject(self, conn, text='Cannot send to channel'):
-        self.send(conn, f':local 404 {self.names[conn]} #send :{text}\r\n'.encode())
+    def reject(self, conn, text='Cannot send to channel', label=''):
+        tag = f'@label={label} ' if label else ''
+        self.send(conn, f'{tag}:local 404 {self.names[conn]} #send :{text}\r\n'.encode())
 
 
 def settled(cookie, identifier, state):
@@ -164,6 +177,53 @@ def classic(executable, directory, certificates):
     print('      outcome history/recovery, revision deltas, final transaction failure, restart and sign-out')
 
 
+def labeled(executable, directory, certificates):
+    irc = FeedbackIrc(labels=True)
+    values = prepare(executable, directory, irc, certificates, '#send')
+    try:
+        with web_server(executable, directory, irc, values) as conn:
+            cookie = login(values)
+            token = csrf(cookie)
+            _, _, first = submit(cookie, token, 'older labeled send')
+            first_barrier = irc.barrier(0)
+            check(irc.labels_seen[0] == first_barrier, 'Negotiated label missing')
+            check(len(first_barrier.encode()) <= 64, 'IRCv3 label exceeds its 64-byte limit')
+            irc.send(conn, f'@label={first_barrier} :local ACK\r\n'.encode())
+            settled(cookie, first, 'sent')
+            _, _, second = submit(cookie, token, 'newer labeled send')
+            second_barrier = irc.barrier(1)
+            # A late label for the older send must never attach to the current window.
+            irc.send(conn, f'@label={first_barrier} :local BATCH +late labeled-response\r\n'
+                     f'@batch=late :local 404 Collector #send :older rejected\r\n:local BATCH -late\r\n'.encode())
+            settled(cookie, first, 'failed')
+            check(result(cookie, second)['state'] == 'sent' and result(cookie, second)['feedback_pending'],
+                  'Older label altered the newer send')
+            irc.send(conn, f'@label={second_barrier} :Collector!test@localhost PRIVMSG #send :newer labeled send\r\n'.encode())
+            settled(cookie, second, 'sent')
+            # Only an actual PRIVMSG failure may reject a submission on plain IRC.
+            _, _, third = submit(cookie, token, 'unrelated FAIL JOIN')
+            third_barrier = irc.barrier(2)
+            irc.send(conn, b':local FAIL JOIN NEED_KEY #send :unrelated join failed\r\n')
+            irc.pong(conn, third_barrier)
+            settled(cookie, third, 'sent')
+            # Escaped/duplicate unrelated tags and a legal large tag section cannot disconnect IRC.
+            irc.send(conn, ('@example=' + 'x' * 6000 + ';other=old;other=new\\svalue :local NOTICE #send :tagged notice\r\n').encode())
+            ping(irc, conn, 'Collector', 'after-large-tags')
+            check(availability(cookie)['available'], 'Unrelated valid tags disconnected IRC')
+            check(len(irc.wire_messages()) == 3, 'Correlated replies replayed a send')
+            irc.auto_pong = True
+            for index in range(66):
+                _, _, newer = submit(cookie, token, 'later success ' + str(index))
+                settled(cookie, newer, 'sent')
+            irc.reject(conn, 'older label remains attributable', third_barrier)
+            settled(cookie, third, 'failed')
+            check(result(cookie, newer)['state'] == 'sent', 'Durable older label altered the latest send')
+    finally:
+        irc.close()
+    print('PASS: multiline capability negotiation without message-tags, ACK/echo completion, late labeled batch')
+    print('      rejection without misattribution, unrelated FAIL JOIN, escaped/duplicate and large tags')
+
+
 def echo_evidence(executable, directory, certificates):
     irc = FeedbackIrc()
     values = prepare(executable, directory, irc, certificates, '#send')
@@ -209,7 +269,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='sudagureum-outcomes-') as temporary:
         root = Path(temporary)
         certificate(root, args.openssl)
-        for name, run in (('classic', classic), ('echo-evidence', echo_evidence)):
+        for name, run in (('classic', classic), ('labeled', labeled), ('echo-evidence', echo_evidence)):
             directory = root / name
             directory.mkdir()
             run(args.executable.resolve(), directory, root)

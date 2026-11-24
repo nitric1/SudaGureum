@@ -1,4 +1,4 @@
-#include "Common.h"
+﻿#include "Common.h"
 
 #include "IrcClient.h"
 
@@ -89,6 +89,9 @@ namespace SudaGureum
         int64_t sendOrder_ = 0;
         std::optional<size_t> deferredRead_;
         bool writeFailed_ = false;
+        bool labelsEnabled_ = false;
+        std::string capabilities_;
+        std::map<std::string, std::string> responseBatches_;
 
         Attempt(asio::io_context &ioc, const std::shared_ptr<asio::ssl::context> &tlsContext, const std::string &host)
             : resolver_(ioc)
@@ -460,6 +463,7 @@ namespace SudaGureum
                         }
                         self->connected_ = true;
                         self->connectBeginning_ = true;
+                        self->sendMessage(IrcMessage("CAP", {"LS", "302"}));
                         self->sendMessage(IrcMessage("USER", {self->nicknameCandidates_[0], "0", "*", self->nicknameCandidates_[0]}));
                         self->nickname(self->nicknameCandidates_[0]);
                         self->read();
@@ -555,6 +559,7 @@ namespace SudaGureum
             {
                 message->barrier_ = attempt->echoScope_ + (message->submissionId_.empty() ?
                     "-" + std::to_string(attempt->sendOrder_) : message->submissionId_);
+                if(attempt->labelsEnabled_) message->line_ = "@label=" + message->barrier_ + " " + message->line_;
             }
             activeWrite_ = message;
 
@@ -773,23 +778,29 @@ namespace SudaGureum
         write();
     }
 
-    bool IrcClient::handleSubmissionFeedback(const IrcMessage &message)
+    bool IrcClient::handleSubmissionFeedback(const IrcMessage &message, const std::string &label)
     {
         const bool numericError = (message.command_.size() == 3 && message.command_[0] >= '4' && message.command_[0] <= '5') ||
             message.command_ == "716";
         if(!numericError && message.command_ != "FAIL") return false;
         auto current = awaitingResponse_;
+        bool correlated = false;
+        if(!label.empty())
+        {
+            if(!current || current->barrier_ != label) return false;
+            correlated = true;
+        }
         if(!current) return false;
         const size_t targetIndex = message.command_ == "FAIL" ? 2 : 1;
         const bool target = message.params_.size() > targetIndex && sameChannel(message.params_[targetIndex], current->target_);
         if(message.command_ == "FAIL" && (message.params_.empty() || message.params_[0] != "PRIVMSG")) return false;
-        if(!target) return false;
+        if(!target && !correlated) return false;
         // Only explicit send rejections inside an uninterrupted plain-IRC window can be attributed.
         const bool explicitRejection = message.command_ == "404" || message.command_ == "442" ||
             message.command_ == "401" || message.command_ == "407" || message.command_ == "411" ||
             message.command_ == "412" || message.command_ == "413" || message.command_ == "414" ||
             message.command_ == "415" || message.command_ == "716" || message.command_ == "FAIL";
-        if(plainAttributionSafe_ && target && explicitRejection)
+        if(correlated || (label.empty() && plainAttributionSafe_ && target && explicitRejection))
         {
             current->rejected_ = true;
             current->callback_(WriteOutcome::Failed, current->nickname_, "IRC rejected the message: " +
@@ -812,18 +823,85 @@ namespace SudaGureum
         //print(decodeUtf8(nickname_ + "<<< " + encodeMessage(message)) + L"\r\n");
         Log::instance().info("{}<<< {}", nickname_, encodeMessage(message));
 
-        const bool attributed = handleSubmissionFeedback(message);
+        std::string label;
+        if(attempt_->labelsEnabled_)
+        {
+            if(auto tag = message.tags_.find("label"); tag != message.tags_.end()) label = tag->second;
+            else if(auto batch = message.tags_.find("batch"); batch != message.tags_.end())
+                if(auto found = attempt_->responseBatches_.find(batch->second); found != attempt_->responseBatches_.end()) label = found->second;
+        }
+        if(message.command_ == "BATCH" && !message.params_.empty())
+        {
+            const auto &id = message.params_[0];
+            if(id.starts_with('+') && !label.empty() && attempt_->responseBatches_.size() < 32)
+                attempt_->responseBatches_[id.substr(1)] = label;
+            else if(id.starts_with('-'))
+            {
+                if(auto found = attempt_->responseBatches_.find(id.substr(1)); found != attempt_->responseBatches_.end())
+                {
+                    if(awaitingResponse_ && awaitingResponse_->barrier_ == found->second) finishResponseWindow(false);
+                    attempt_->responseBatches_.erase(found);
+                }
+            }
+            return;
+        }
+        const bool attributed = handleSubmissionFeedback(message, label);
         if((message.command_.size() == 3 && message.command_[0] >= '4' && message.command_[0] <= '5') ||
             message.command_ == "716" || message.command_ == "FAIL")
+        {
+            std::string rejected;
+            const std::string &prefix = attempt_->echoScope_;
+            if(attempt_->labelsEnabled_ && label.starts_with(prefix) && label.size() == prefix.size() + 32 &&
+                (message.command_ != "FAIL" || (!message.params_.empty() && message.params_[0] == "PRIVMSG")))
+            {
+                auto id = label.substr(prefix.size());
+                if(std::ranges::all_of(id, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }))
+                    rejected = std::move(id);
+            }
             onServerMessage(ServerMessageArgs{shared_from_this(), message.command_,
-                message.params_.empty() ? "" : message.params_.back(), message.params_, attributed});
+                message.params_.empty() ? "" : message.params_.back(), message.params_, label, attributed, rejected});
+        }
 
+        if(message.command_ == "CAP" && message.params_.size() >= 3)
+        {
+            if(message.params_[1] == "LS")
+            {
+                attempt_->capabilities_ += " " + message.params_.back();
+                if(attempt_->capabilities_.size() > 16384)
+                {
+                    attempt_->capabilities_.clear();
+                    sendMessage(IrcMessage("CAP", {"END"}));
+                    return;
+                }
+                if(message.params_.size() > 3 && message.params_[2] == "*") return;
+                std::vector<std::string> caps;
+                boost::split(caps, attempt_->capabilities_, boost::is_any_of(" "));
+                auto has = [&caps](const char *cap) { return std::ranges::find(caps, cap) != caps.end(); };
+                if(has("labeled-response") && has("batch"))
+                    sendMessage(IrcMessage("CAP", {"REQ", "batch labeled-response"}));
+                else sendMessage(IrcMessage("CAP", {"END"}));
+            }
+            else if(message.params_[1] == "ACK" || message.params_[1] == "NAK")
+            {
+                std::vector<std::string> caps;
+                boost::split(caps, message.params_.back(), boost::is_any_of(" "));
+                attempt_->labelsEnabled_ = message.params_[1] == "ACK" &&
+                    std::ranges::find(caps, "labeled-response") != caps.end() &&
+                    std::ranges::find(caps, "batch") != caps.end();
+                sendMessage(IrcMessage("CAP", {"END"}));
+            }
+            return;
+        }
         if(message.command_ == "PONG")
         {
             if(awaitingResponse_ && !message.params_.empty() && message.params_.back() == awaitingResponse_->barrier_)
                 finishResponseWindow(false);
             return;
         }
+        if(!label.empty() && awaitingResponse_ && awaitingResponse_->barrier_ == label &&
+            (message.command_ == "ACK" || message.command_ == "PRIVMSG" || attributed))
+            finishResponseWindow(false);
+
         // Dictionary order; letters first.
 
         if(message.command_ == "ERROR")

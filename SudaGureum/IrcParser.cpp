@@ -48,7 +48,7 @@ namespace SudaGureum
 
         auto append = [this](char ch)
         {
-            static const size_t BufferSizeThreshold = 4096;
+            const size_t BufferSizeThreshold = !buffer_.empty() && buffer_.front() == '@' ? 8703 : 4096;
 
             buffer_ += ch;
             if(buffer_.size() > BufferSizeThreshold)
@@ -132,9 +132,39 @@ namespace SudaGureum
         } state = ParseMessageState::None;
 
         std::vector<std::string> words;
-        boost::algorithm::split(words, line, boost::algorithm::is_any_of(" "));
-
         IrcMessage message;
+        std::string_view content = line;
+        if(content.starts_with('@'))
+        {
+            const auto space = content.find(' ');
+            if(space == std::string_view::npos) return false;
+            std::vector<std::string> tags;
+            boost::split(tags, content.substr(1, space - 1), boost::is_any_of(";"));
+            for(const auto &tag : tags)
+            {
+                const auto equal = tag.find('=');
+                auto key = tag.substr(0, equal);
+                if(key.empty()) return false;
+                std::string value;
+                auto encoded = equal == std::string::npos ? std::string_view{} : std::string_view(tag).substr(equal + 1);
+                for(size_t i = 0; i < encoded.size(); ++i)
+                {
+                    char c = encoded[i];
+                    if(c == '\\')
+                    {
+                        if(++i == encoded.size()) break;
+                        c = encoded[i];
+                        if(c == ':') c = ';'; else if(c == 's') c = ' ';
+                        else if(c == 'r') c = '\r'; else if(c == 'n') c = '\n';
+                    }
+                    value += c;
+                }
+                message.tags_.insert_or_assign(std::move(key), std::move(value));
+            }
+            content.remove_prefix(space + 1);
+            if(space + 1 > 8191 || content.size() > 510) return false;
+        }
+        boost::algorithm::split(words, content, boost::algorithm::is_any_of(" "));
         for(const std::string &word: words)
         {
             if(state != ParseMessageState::InTrailing && word.empty())

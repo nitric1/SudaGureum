@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "Comparator.h"
 #include "Event.h"
@@ -97,7 +97,9 @@ namespace SudaGureum
             std::string command_;
             std::string text_;
             std::vector<std::string> params_;
+            std::string label_;
             bool attributed_ = false;
+            std::string rejectedSubmission_;
         };
 
         struct JoinChannelArgs
@@ -196,7 +198,7 @@ namespace SudaGureum
         void sendMessage(const IrcMessage &message);
         void write();
         void finishResponseWindow(bool timeout);
-        bool handleSubmissionFeedback(const IrcMessage &message);
+        bool handleSubmissionFeedback(const IrcMessage &message, const std::string &label);
         void close();
         void forceClose();
         bool isMyPrefix(const std::string &prefix) const;

@@ -278,6 +278,25 @@ namespace SudaGureum
         auto info = client ? serverInfo(client.get()) : nullptr;
         if(!info) return;
         const auto &channel = info->channels_.front();
+        if(!args.rejectedSubmission_.empty())
+        {
+            try
+            {
+                std::lock_guard<std::mutex> lock(collectionStateLock_);
+                if(auto value = archive_.submission(info->name_, channel, args.rejectedSubmission_))
+                {
+                    archive_.finishSubmission(info->name_, channel, value->id_, Submission::Failed, value->nickname_,
+                        "IRC rejected the message: " + args.text_);
+                    sendChanges_.emplace_back(++sendRevision_, value->id_);
+                    if(sendChanges_.size() > 100) sendChanges_.pop_front();
+                    return;
+                }
+            }
+            catch(const std::exception &error)
+            {
+                Log::instance().error("Late IRC rejection could not be saved for user '{}': {}", userId_, error.what());
+            }
+        }
         const bool relevant = std::ranges::any_of(args.params_, [client, &channel](const auto &parameter)
             { return client->sameChannel(parameter, channel); });
         if(!relevant) return;

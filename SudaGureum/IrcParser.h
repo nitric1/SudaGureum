@@ -7,6 +7,7 @@ namespace SudaGureum
         std::string prefix_;
         std::string command_;
         std::vector<std::string> params_;
+        std::map<std::string, std::string> tags_;
 
         IrcMessage();
         explicit IrcMessage(std::string command);
