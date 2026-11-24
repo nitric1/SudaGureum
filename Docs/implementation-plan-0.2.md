@@ -2,11 +2,11 @@
 
 Implement the [0.2 product plan](product-plan-0.2.md) in three stages. First deliver a browser reply that can be found again in history. Then handle interruptions and IRC rejections. Finally, let the reader follow the conversation without refreshing or losing their place.
 
-## Starting points
+## Version 0.1 baseline
 
-- [Application.cpp](../SudaGureum/Application.cpp) already authenticates history requests, selects the configured channel, and renders recent and earlier pages. Its content security policy currently disables scripts and browser connections. Serve the history script from the application and allow same-origin scripts and requests on the history page. Keep private responses non-cacheable.
-- [IrcClient.cpp](../SudaGureum/IrcClient.cpp) already encodes and queues a channel `PRIVMSG`. Its write callback knows the connection attempt and byte count, but `privmsg` returns no submission result. [User.cpp](../SudaGureum/User.cpp) tracks confirmed membership and archives incoming channel messages. Keep membership, the current nickname and write completion on the IRC execution path. HTTP workers must not read mutable IRC state directly.
-- [Archive.h](../SudaGureum/Archive.h) exposes recent and earlier reads and returns a stored ID on insertion. Extend [DB.cpp](../SudaGureum/DB.cpp) additively so existing message IDs, pagination and collection gap anchors survive the upgrade.
+- In 0.1, [Application.cpp](../SudaGureum/Application.cpp) authenticated history requests, selected the configured channel, and rendered recent and earlier pages. Its content security policy disabled scripts and browser connections. Version 0.2 serves the history script from the application and allows same-origin requests on the signed-in page. Private responses remain non-cacheable.
+- [IrcClient.cpp](../SudaGureum/IrcClient.cpp) could encode and queue a channel `PRIVMSG`. Its write callback knew the connection attempt and byte count. Browser submissions needed a result from that write. [User.cpp](../SudaGureum/User.cpp) tracked confirmed membership and archived incoming channel messages. Membership, the current nickname and write completion stay on the IRC execution path.
+- [Archive.h](../SudaGureum/Archive.h) exposed recent and earlier reads and returned a stored ID on insertion. Version 0.2 extends the [archive schema](../SudaGureum/DB.cpp) additively to preserve existing message IDs, pagination and collection gap anchors.
 
 Each numbered item is a candidate feature commit. Include the calling route or screen and its tests in the same commit. Build from the staged sources and run the item's checks before committing, following the [contributor guidelines](../AGENTS.md). Use a temporary data directory and the existing local IRC and HTTPS fixtures throughout.
 
@@ -60,6 +60,16 @@ The [crash test](../Test/stage2_crash.py) terminates the sending process as soon
 
    **Verify** criterion 4 in a browser from both a scrolled-up latest page and a paginated earlier page. Receive three messages across multiple polls, including a repeated poll response. Confirm the count is three, the same passage remains visible, and selecting the control shows the latest conversation with each arrival present once.
 
+### Stage 3 completion
+
+The latest history page reads messages after its last displayed archive ID. An earlier page starts counting at the channel's latest ID when the page opens. Send outcomes and collection interruptions have independent cursors so a rejection or rejoin can update the page between messages. The [live history tests](../Test/stage3_live.py) cover paged recovery for all three cursors, sparse IDs above the JavaScript integer precision limit, and session revocation.
+
+In Chrome, both a scrolled-up latest page and an earlier page held the same passage within two pixels while the peer sent three messages across multiple polls. Repeating one response left the count at three. Selecting **New messages** displayed all three once in order. After a browser outage, the page caught up on 107 messages with the draft text and keyboard focus intact.
+
 ## Release acceptance
 
 Run all five [product acceptance criteria](product-plan-0.2.md#acceptance-criteria) on one Release build with a browser, a local IRC server and a separate client. Observe the peer's transcript as well as the web page and reopened archive. Repeat the exchange using an existing 0.1 database containing earlier pages and collection gaps. Run the [existing integration suites](../README.md#testing), particularly authentication, archive pagination, nickname and membership changes, reconnect, gap display and HTTP connection handling. Record browser observations separately from fixture results for transport failures.
+
+The [browser acceptance suite](../Test/stage3_browser.py) exercised all five criteria on one x64 Release build. It ran the exchange on an empty archive without IRC echo and on a 0.1-format fixture with echo, 225 prior messages and a closed collection gap. In both runs the peer received the browser submission once, the reply appeared without a refresh, and both entries survived sign-in and process restart. The legacy gap link still opened its original message. The browser also recovered a lost POST response without retransmission and stopped reading and sending when a second tab signed out. The [process interruption test](../Test/stage2_crash.py) covers the separate case where the peer received a message before the archive transaction committed.
+
+All 22 command-line integration suites listed in the [testing instructions](../README.md#testing) passed with the same Release configuration. The application also built in x64 Debug.

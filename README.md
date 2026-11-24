@@ -45,6 +45,7 @@ python -B Test/stage1_echo.py <executable>
 python -B Test/stage2_availability.py <executable>
 python -B Test/stage2_outcomes.py <executable>
 python -B Test/stage2_crash.py <executable>
+python -B Test/stage3_live.py <executable>
 ```
 
 Archive tests also require the test reader. Build it in a Visual Studio developer shell using the application's dependency settings:
@@ -64,6 +65,12 @@ python -B Test/stage1_transport.py x64/IrcSend/Debug/IrcSend.exe
 ```
 
 Substitute `Release` for `Debug` when using a Release build.
+
+To exercise the signed-in page in a real browser, make the Node.js `playwright` package available to Node and run the browser suite with an installed Chrome browser:
+
+```text
+python -B Test/stage3_browser.py <executable>
+```
 
 ## Plans
 
