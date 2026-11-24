@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from stage1_integration import check
-from stage1_send import SendingIrc, completed, csrf, result, submit
+from stage1_send import Peer, SendingIrc, completed, csrf, result, submit
 from stage2_integration import eventually, ping, rows
 from stage3_auth import certificate, login, request, sign_out, web_server
 from stage3_history import prepare
@@ -92,6 +92,62 @@ def availability(cookie, revision='0'):
     status, _, body = request(path='/send-availability?after=' + revision, cookie=cookie)
     check(status == 200, body)
     return json.loads(body)
+
+
+class RejectFirstIrc(SendingIrc):
+    def __init__(self):
+        self.rejected = False
+        super().__init__(echo=True)
+
+    def send(self, conn, data):
+        if data.startswith(b':Collector!test@localhost PRIVMSG ') and len(self.wire_messages()) == 1:
+            if not self.rejected:
+                self.rejected = True
+                super().send(self.connections[0], b':local 404 Collector #send :First attempt rejected\r\n')
+            return
+        super().send(conn, data)
+
+
+def retry_after_rejection(executable, directory, certificates):
+    irc = RejectFirstIrc()
+    values = prepare(executable, directory, irc, certificates, '#send')
+    archive = Path(values['data_path']) / 'Archive.db'
+    peer = None
+    try:
+        with web_server(executable, directory, irc, values) as conn:
+            peer = Peer(irc, '#send')
+            cookie = login(values)
+            token = csrf(cookie)
+            text = 'same text after rejection'
+            _, _, rejected = submit(cookie, token, text)
+            settled(cookie, rejected, 'failed')
+            check(not peer.transcript, 'Peer received the rejected attempt')
+            _, _, retried = submit(cookie, token, text)
+            check(retried != rejected, 'Explicit retry reused the failed submission')
+            settled(cookie, retried, 'sent')
+            eventually(lambda: len(peer.transcript) == 1, 'Peer did not receive exactly one successful retry')
+            ping(irc, conn, 'Collector', 'retry-echo-processed')
+            with closing(sqlite3.connect(archive)) as db:
+                check(db.execute('SELECT submissionId,state FROM OutgoingSubmission ORDER BY rowid').fetchall() ==
+                      [(rejected, 2), (retried, 1)], 'Retry lost the distinct failed attempt')
+                check(db.execute('SELECT count(*) FROM Log').fetchone()[0] == 2, 'Retry echo created duplicate history')
+                check(not db.execute('SELECT submissionId FROM OutgoingEcho').fetchall(), 'Retry echo was not consumed')
+                check(db.execute('SELECT count(*) FROM Log JOIN OutgoingSubmission ON archiveId=idx WHERE state=1').fetchone()[0] == 1,
+                      'Retry did not have exactly one ordinary successful history row')
+            body = request(path='/history', cookie=cookie)[2]
+            check('Send failed:' in body and f'data-recover-id="{rejected}"' in body,
+                  'Later history hid the rejected attempt or its recoverable text')
+        with web_server(executable, directory, irc, values):
+            cookie = login(values)
+            settled(cookie, rejected, 'failed')
+            settled(cookie, retried, 'sent')
+            check(len(rows(archive)) == 2 and not irc.wire_messages(), 'Restart changed retry history or replayed a send')
+    finally:
+        if peer:
+            peer.close()
+        irc.close()
+    print('PASS: rejected echo reservation discarded, same-text explicit retry echoed once, one peer receipt,')
+    print('      one ordinary successful row, distinct failed/recoverable attempt and restart without replay')
 
 
 def classic(executable, directory, certificates):
@@ -269,7 +325,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix='sudagureum-outcomes-') as temporary:
         root = Path(temporary)
         certificate(root, args.openssl)
-        for name, run in (('classic', classic), ('labeled', labeled), ('echo-evidence', echo_evidence)):
+        for name, run in (('classic', classic), ('labeled', labeled), ('echo-evidence', echo_evidence),
+                          ('rejected-retry', retry_after_rejection)):
             directory = root / name
             directory.mkdir()
             run(args.executable.resolve(), directory, root)

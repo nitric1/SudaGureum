@@ -216,6 +216,14 @@ namespace SudaGureum
         if(archiveId) update.bind(3, *archiveId); else update.bind(3);
         update.bind(4, error); update.bind(5, userId); update.bind(6, serverName); update.bind(7, channel); update.bind(8, id);
         if(update.exec() != 1) throw std::runtime_error("Submission result update failed");
+        if(state == Submission::Failed)
+        {
+            // A rejected attempt cannot consume the echo of a later intentional retry with identical text.
+            SQLite::Statement discard(db_, "DELETE FROM OutgoingEcho"
+                " WHERE userId = ? AND serverName = ? AND channel = ? AND submissionId = ?");
+            discard.bind(1, userId); discard.bind(2, serverName); discard.bind(3, channel); discard.bind(4, id);
+            discard.exec();
+        }
         return inserted ? archiveId : std::nullopt;
     }
 
