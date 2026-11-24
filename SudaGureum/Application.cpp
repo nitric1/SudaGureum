@@ -145,6 +145,35 @@ namespace SudaGureum
   const table = document.getElementById('history-messages');
   const collection = document.getElementById('collection');
   const liveStatus = document.getElementById('live-status');
+  const arrivals = document.getElementById('new-messages');
+  const earlier = table.dataset.earlier === 'true';
+  let following = !earlier, unread = 0;
+  const atLiveEnd = () => document.documentElement.scrollHeight - window.scrollY - window.innerHeight <= 64;
+  const showArrivals = () => {
+    arrivals.textContent = 'New messages (' + unread + ')';
+    arrivals.hidden = unread === 0;
+  };
+  const capturePosition = () => {
+    for (const y of [window.innerHeight / 2, 24, window.innerHeight - 24]) {
+      for (const x of [16, window.innerWidth / 2]) {
+        const element = document.elementFromPoint(x, y);
+        const row = element?.closest('[data-archive-id]');
+        if (row) return {element: row, top: row.getBoundingClientRect().top};
+      }
+    }
+    return null;
+  };
+  window.addEventListener('scroll', () => {
+    if (earlier) return;
+    following = atLiveEnd();
+    if (following) { unread = 0; showArrivals(); }
+  }, {passive: true});
+  arrivals.addEventListener('click', () => {
+    if (earlier) { window.location.assign('/history'); return; }
+    following = true; unread = 0; showArrivals();
+    window.scrollTo(0, document.documentElement.scrollHeight);
+  });
+  if (following) window.scrollTo(0, document.documentElement.scrollHeight);
   const storageKey = 'SudaGureumDraft:' + form.dataset.scope;
   let pending = null, lastAttempt = null, revision = 0, stopped = false, available = false, posting = false;
   let cursor = table.dataset.cursor, sendRevision = table.dataset.revision, collectionCursor = collection.dataset.cursor;
@@ -278,15 +307,18 @@ namespace SudaGureum
       if (stopped) return;
       if (compareIds(result.cursor, cursor) < 0 || compareIds(result.revision, sendRevision) < 0 ||
           compareIds(result.collection_cursor, collectionCursor) < 0) { delay = 0; return; }
+      const followAtApply = following && atLiveEnd();
+      const position = followAtApply ? null : capturePosition();
+      let arrived = 0;
       // All IDs remain decimal strings, including IDs above JavaScript's safe integer range.
       for (const message of result.messages) {
         if (rows.has(message.id)) continue;
-        if (table.dataset.earlier !== 'true') {
+        if (!earlier) {
           const template = document.createElement('template'); template.innerHTML = message.html;
           registerOutcomes(template.content); table.tBodies[0].append(template.content);
           const empty = document.getElementById('history-empty'); if (empty) empty.hidden = true;
         }
-        rows.add(message.id);
+        rows.add(message.id); ++arrived;
       }
       const collectionStatus = document.getElementById('collection-status');
       if (collectionStatus.textContent !== result.collection_status) collectionStatus.textContent = result.collection_status;
@@ -314,6 +346,15 @@ namespace SudaGureum
       }
       cursor = result.cursor; sendRevision = result.revision; collectionCursor = result.collection_cursor;
       table.dataset.cursor = cursor; table.dataset.revision = sendRevision; collection.dataset.cursor = collectionCursor;
+      if (followAtApply) {
+        following = true; unread = 0;
+        window.scrollTo(0, document.documentElement.scrollHeight);
+      } else {
+        unread += arrived;
+        if (position && position.element.isConnected)
+          window.scrollBy(0, position.element.getBoundingClientRect().top - position.top);
+      }
+      showArrivals();
       failures = 0;
       liveStatus.textContent = result.more || result.attempts_more || result.collection_more ? 'Catching up…' : 'History is up to date.';
       if (result.more || result.attempts_more || result.collection_more) delay = 0;
@@ -472,15 +513,16 @@ namespace SudaGureum
                 "<div id=\"updated-attempts\" aria-live=\"polite\"></div>"
                 "<noscript><p>Enable JavaScript to send a message.</p></noscript></section>"
                 "<script src=\"/history.js\" defer></script>";
+            body += "<link rel=\"stylesheet\" href=\"/history.css\"><button id=\"new-messages\" type=\"button\" hidden>New messages (0)</button>";
             body += "<p id=\"live-status\" role=\"status\">Connecting to live history…</p>";
             if(messages.empty())
                 body += beforeId ? "<p id=\"history-empty\">No earlier messages.</p>" : "<p id=\"history-empty\">No messages have been received in this channel yet.</p>";
-            body += "<table id=\"history-messages\" data-cursor=\"" + std::to_string(cursor) +
+            std::string historyTable = "<table id=\"history-messages\" data-cursor=\"" + std::to_string(cursor) +
                 "\" data-revision=\"" + std::to_string(initialRevision) + "\" data-earlier=\"" + (beforeId ? "true" : "false") +
                 "\"><caption>" + (beforeId ? "Earlier messages" : "Recent messages") + " (up to 100 on initial load)</caption>"
                 "<thead><tr><th>Received (UTC)</th><th>Nickname</th><th>Message</th></tr></thead><tbody>";
-            for(const auto &message : messages) body += historyRowHtml(message);
-            body += "</tbody></table>";
+            for(const auto &message : messages) historyTable += historyRowHtml(message);
+            historyTable += "</tbody></table>";
             const auto attempts = user->recentSubmissions();
             if(!attempts.empty())
             {
@@ -495,8 +537,9 @@ namespace SudaGureum
             }
             if(hasEarlier)
                 body += "<p><a href=\"/history?before=" + std::to_string(messages.front().id_) + "\">Earlier messages</a></p>";
+            body += historyTable;
             webResponse(response, 200, body);
-            response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self';"
+            response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self';"
                 " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
         }
 
@@ -877,6 +920,24 @@ namespace SudaGureum
                     json.EndArray();
                     json.Key("error"); json.String(""); json.EndObject();
                     response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
+                }
+                return true;
+            });
+        server.registerResourceProcessor("/history.css",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                UserContext context;
+                if(!context.authorize(requestSession(request)))
+                    submissionResponse(response, 401, std::nullopt, "Sign in to continue.");
+                else
+                {
+                    webResponse(response, 200, "");
+                    response.headers_["Content-Type"] = "text/css; charset=UTF-8";
+                    const std::string css = "#new-messages { position: fixed; right: 1rem; bottom: 1rem; z-index: 1;"
+                        " padding: .75rem 1rem; border: 2px solid currentColor; border-radius: .25rem;"
+                        " background: white; color: black; box-shadow: 0 .15rem .5rem #888; }";
+                    response.body_.assign(css.begin(), css.end());
                 }
                 return true;
             });

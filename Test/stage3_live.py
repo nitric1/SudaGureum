@@ -45,6 +45,12 @@ def main():
                 check("Collecting messages." in empty["collection_status"], empty)
                 _, _, page = request(path="/history", cookie=cookie)
                 check('data-cursor="0"' in page and 'data-revision="0"' in page, "Empty snapshot cursor missing")
+                style_status, style_headers, style = request(path="/history.css", cookie=cookie)
+                check(style_status == 200 and style_headers.get("Cache-Control") == "no-store" and
+                      style_headers.get("Content-Type") == "text/css; charset=UTF-8" and "#new-messages" in style,
+                      "Arrival control stylesheet was not privately served")
+                check(request(path="/history.css")[0] == 401, "Anonymous stylesheet response was not protected")
+                check('id="new-messages"' in page, "Arrival control missing")
                 check(request(path="/updates?after=0&revision=0")[0] == 401, "Anonymous updates leaked")
                 for query in ("", "after=0", "after=-1&revision=0", "after=1.0&revision=0",
                               "after=9223372036854775808&revision=0", "after=0&revision=+1",
