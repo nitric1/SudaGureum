@@ -27,6 +27,8 @@ namespace SudaGureum
             {
                 *static_cast<UserServerInfo *>(&server) = info;
                 server.catalog_ = archive_.initializeChannels(info.name_, info.channels_.front());
+                for(const auto &[channel, key] : archive_.channelKeys(info.name_))
+                    membershipKeys_[{info.name_, channel}] = key;
                 server.channels_.clear();
                 for(const auto &channel : server.catalog_.channels_)
                 {
@@ -71,7 +73,7 @@ namespace SudaGureum
                 ChannelRecord record;
                 Server updated;
                 bool added = false;
-                bool reselected = false;
+                bool acceptKey = false;
                 {
                     std::lock_guard<std::mutex> lock(self->serversLock_);
                     auto server = self->servers_.find(serverName);
@@ -79,13 +81,13 @@ namespace SudaGureum
                     const auto existing = std::ranges::find_if(server->catalog_.channels_, [&irc, &channel](const auto &entry)
                         { return irc.sameChannel(entry.channel_, channel); });
                     // Resolve equivalent names before persistence, on the same path as IRC replies and retries.
-                    if(existing != server->catalog_.channels_.end() && existing->desiredMembership_) record = *existing;
-                    else
+                    added = existing == server->catalog_.channels_.end();
+                    acceptKey = added || !existing->desiredMembership_ ||
+                        self->membershipInfo(serverName, existing->channel_).state_ == MembershipInfo::Refused;
+                    if(acceptKey)
                     {
-                        reselected = true;
-                        const auto archiveChannel = existing == server->catalog_.channels_.end() ? channel : existing->channel_;
-                        record = self->archive_.selectChannel(serverName, archiveChannel);
-                        added = existing == server->catalog_.channels_.end();
+                        const auto archiveChannel = added ? channel : existing->channel_;
+                        record = self->archive_.selectChannel(serverName, archiveChannel, key);
                         self->servers_.modify(server, [&record, added](Server &value)
                         {
                             if(added)
@@ -96,6 +98,7 @@ namespace SudaGureum
                             else *std::ranges::find(value.catalog_.channels_, record.id_, &ChannelRecord::id_) = record;
                         });
                     }
+                    else record = *existing;
                     updated = *server;
                 }
                 if(added) self->updateCollection(updated, record.channel_, std::nullopt);
@@ -104,7 +107,7 @@ namespace SudaGureum
                     std::lock_guard<std::mutex> lock(self->collectionStateLock_);
                     // Only a new selection or an explicitly refused attempt accepts a replacement key.
                     // Duplicate clicks while joining or joined must retain the original membership's key.
-                    if(reselected || self->memberships_[{serverName, record.channel_}].state_ == MembershipInfo::Refused)
+                    if(acceptKey)
                         self->membershipKeys_[{serverName, record.channel_}] = key;
                     selectedKey = self->membershipKeys_[{serverName, record.channel_}];
                     if(!self->sendAvailability_[{serverName, record.channel_}])
@@ -401,6 +404,13 @@ namespace SudaGureum
                     std::lock_guard<std::mutex> lock(collectionStateLock_);
                     memberships_[{info->name_, channel.channel_}] = {MembershipInfo::Joining, {}};
                     key = membershipKeys_[{info->name_, channel.channel_}];
+                }
+                if(!ircClientLock->validJoinTarget(channel.channel_, key, true))
+                {
+                    std::lock_guard<std::mutex> lock(collectionStateLock_);
+                    memberships_[{info->name_, channel.channel_}] =
+                        {MembershipInfo::Refused, "The saved channel or key cannot be used with this server."};
+                    continue;
                 }
                 ircClientLock->join(channel.channel_, key);
             }

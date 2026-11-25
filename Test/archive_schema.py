@@ -19,4 +19,7 @@ def current_archive_schema():
             desiredMembership INTEGER NOT NULL, readPosition INTEGER NOT NULL,
             UNIQUE (userId, serverName, channel)
         );
+        CREATE TABLE ChannelKey (
+            channelId INTEGER PRIMARY KEY, key TEXT NOT NULL
+        );
     """

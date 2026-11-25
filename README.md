@@ -23,6 +23,8 @@ Open `https://localhost:44444/`, or use your server's hostname remotely. Use a c
 
 The configured `data_path` contains `User.db` for the account and `Archive.db` for the channel list, messages, browser submissions and collection intervals. On first startup for a user and server, `irc_channel` seeds the channel list. Later starts use the saved channel choices. Keep `user_id` and `irc_server_name` stable to access the same conversations. IRC text uses UTF-8.
 
+For unattended rejoin, `Archive.db` stores channel keys as readable text in the `ChannelKey` table. Restrict access to the data directory and its backups.
+
 Startup checks the archive schema before opening IRC or HTTPS. If startup reports an incompatible archive, move it aside while the server is stopped and restart to create a fresh archive. Keep `User.db` to continue using the same account.
 
 ## Testing

@@ -162,7 +162,7 @@ namespace SudaGureum
     public:
         size_t connectionId() const;
         bool sameChannel(std::string_view lhs, std::string_view rhs) const;
-        bool validJoinTarget(const std::string &channel, const std::string &key = {}) const;
+        bool validJoinTarget(const std::string &channel, const std::string &key = {}, bool restoring = false) const;
         void dispatch(std::function<void(IrcClient &)> operation);
 
         // self

@@ -54,6 +54,7 @@ namespace SudaGureum
                 "userId TEXT NOT NULL, serverName TEXT NOT NULL, channel TEXT NOT NULL,"
                 "desiredMembership INTEGER NOT NULL, readPosition INTEGER NOT NULL,"
                 "UNIQUE (userId, serverName, channel))");
+            db.exec("CREATE TABLE ChannelKey (channelId INTEGER PRIMARY KEY, key TEXT NOT NULL)");
             db.exec(
                 "CREATE TABLE Log ("
                 "    idx INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -314,7 +315,7 @@ namespace SudaGureum
         {
             std::map<std::string, std::vector<std::string>> triggers;
             SQLite::Statement query(db, "SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name COLLATE NOCASE IN"
-                " ('ChannelServer', 'Channel', 'Log', 'CollectionState', 'CollectionGap', 'OutgoingSubmission', 'OutgoingEcho', 'SubmissionChange')");
+                " ('ChannelServer', 'Channel', 'ChannelKey', 'Log', 'CollectionState', 'CollectionGap', 'OutgoingSubmission', 'OutgoingEcho', 'SubmissionChange')");
             while(query.executeStep())
             {
                 auto tokens = schemaTokens(query.getColumn(1).getString());
@@ -349,7 +350,7 @@ namespace SudaGureum
         {
             SQLite::Database expected(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
             createArchiveSchema(expected);
-            for(const auto table : {"ChannelServer", "Channel", "Log", "CollectionState", "CollectionGap", "OutgoingSubmission", "OutgoingEcho", "SubmissionChange"})
+            for(const auto table : {"ChannelServer", "Channel", "ChannelKey", "Log", "CollectionState", "CollectionGap", "OutgoingSubmission", "OutgoingEcho", "SubmissionChange"})
                 checkArchiveTable(db, expected, table);
             checkArchiveTriggers(db, expected);
         }
@@ -460,7 +461,8 @@ namespace SudaGureum
         return catalog;
     }
 
-    ChannelRecord ArchiveDB::selectChannel(const std::string &userId, const std::string &serverName, const std::string &channel)
+    ChannelRecord ArchiveDB::selectChannel(const std::string &userId, const std::string &serverName, const std::string &channel,
+        const std::string &key)
     {
         std::lock_guard<std::mutex> lock(lock_);
         SQLite::Transaction transaction(db_);
@@ -480,8 +482,32 @@ namespace SudaGureum
             insert.bind(1, userId); insert.bind(2, serverName); insert.bind(3, channel); insert.exec();
             record.id_ = db_.getLastInsertRowid();
         }
+        if(key.empty())
+        {
+            SQLite::Statement erase(db_, "DELETE FROM ChannelKey WHERE channelId = ?");
+            erase.bind(1, record.id_); erase.exec();
+        }
+        else
+        {
+            SQLite::Statement save(db_, "INSERT INTO ChannelKey(channelId, key) VALUES(?, ?)"
+                " ON CONFLICT(channelId) DO UPDATE SET key = excluded.key");
+            save.bind(1, record.id_); save.bind(2, key); save.exec();
+        }
         transaction.commit();
         return record;
+    }
+
+    std::map<std::string, std::string> ArchiveDB::channelKeys(const std::string &userId, const std::string &serverName)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        // Keys never enter the browser catalog, and an identity from another account or server cannot select them.
+        SQLite::Statement query(db_, "SELECT Channel.channel, ChannelKey.key FROM ChannelKey"
+            " JOIN Channel ON Channel.idx = ChannelKey.channelId"
+            " WHERE Channel.userId = ? AND Channel.serverName = ? AND Channel.desiredMembership = 1");
+        query.bind(1, userId); query.bind(2, serverName);
+        std::map<std::string, std::string> keys;
+        while(query.executeStep()) keys.emplace(query.getColumn(0).getString(), query.getColumn(1).getString());
+        return keys;
     }
 
     std::vector<LogLine> ArchiveDB::fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,

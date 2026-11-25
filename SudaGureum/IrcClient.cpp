@@ -255,10 +255,12 @@ namespace SudaGureum
     }
 
     // self
-    bool IrcClient::validJoinTarget(const std::string &channel, const std::string &key) const
+    bool IrcClient::validJoinTarget(const std::string &channel, const std::string &key, bool restoring) const
     {
         const std::string_view types = serverOptions_.contains("CHANTYPES") ? std::string_view(channelTypes_) : std::string_view("#&+!");
-        if(channel.size() < 2 || types.find(channel.front()) == std::string_view::npos ||
+        // A saved target was validated under an earlier connection's channel types. Registration may precede 005.
+        const bool savedPrefix = restoring && !serverOptions_.contains("CHANTYPES");
+        if(channel.size() < 2 || (!savedPrefix && types.find(channel.front()) == std::string_view::npos) ||
             std::ranges::any_of(channel, [](unsigned char c) { return c <= 32 || c == 127 || c == ',' || c == ':'; })) return false;
         if(std::ranges::any_of(key, [](unsigned char c) { return c <= 32 || c == 127 || c == ','; })) return false;
         try { decodeUtf8(channel); decodeUtf8(key); } catch(const std::exception &) { return false; }

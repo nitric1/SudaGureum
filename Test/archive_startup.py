@@ -59,6 +59,12 @@ def run(executable, directory, openssl):
         schema = current_archive_schema()
         with closing(sqlite3.connect(archive)) as db:
             db.executescript(schema)
+            db.execute("DROP TABLE ChannelKey")
+        check_rejection(executable, directory, archive, irc, ("ChannelKey", "move"))
+        archive.rename(directory / "before-key-storage.db")
+
+        with closing(sqlite3.connect(archive)) as db:
+            db.executescript(schema)
             db.execute("ALTER TABLE Log DROP COLUMN message")
         check_rejection(executable, directory, archive, irc, ("Log", "message", "move"))
         archive.rename(directory / "missing-column.db")
