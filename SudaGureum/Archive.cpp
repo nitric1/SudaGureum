@@ -14,6 +14,11 @@ namespace SudaGureum
     {
     }
 
+    ChannelCatalog Archive::initializeChannels(const std::string &serverName, const std::string &configuredChannel)
+    {
+        return ArchiveDB::instance().initializeChannels(userId_, serverName, configuredChannel);
+    }
+
     // [begin, end)
     std::vector<LogLine> Archive::read(const std::string &serverName, const std::string &channel,
         std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end)

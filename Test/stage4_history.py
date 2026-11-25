@@ -10,6 +10,7 @@ import sqlite3
 import tempfile
 import time
 
+from archive_schema import current_archive_schema
 from stage1_integration import check
 from stage2_integration import MappingIrc, eventually, ping, rows, sender
 from stage3_auth import certificate, login, request, sign_out, web_server
@@ -116,7 +117,7 @@ def existing_archive_case(executable, directory, certificates, count):
     expected = [("Sender", f"message {index:03}") for index in range(count)]
     ids = []
     with closing(sqlite3.connect(archive)) as db:
-        db.executescript(Path(__file__).with_name("archive_0_2.sql").read_text(encoding="utf-8"))
+        db.executescript(current_archive_schema())
         insert = "INSERT INTO Log VALUES(?,?,?,?,?,?,?,?)"
         next_id = 2 ** 31
         for nickname, message in expected:

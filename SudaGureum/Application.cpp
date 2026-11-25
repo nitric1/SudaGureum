@@ -449,6 +449,21 @@ namespace SudaGureum
             return body + "</ol></section>";
         }
 
+        std::string channelListHtml(const User &user)
+        {
+            std::string body = "<section aria-label=\"Channels\"><h2>Channels</h2><ul id=\"channel-list\">";
+            for(const auto &server : user.servers())
+                for(const auto &channel : server.catalog_.channels_)
+                {
+                    body += "<li data-channel-id=\"" + std::to_string(channel.id_) + "\">";
+                    const auto label = htmlText(server.name_) + " / " + htmlText(channel.channel_);
+                    body += channel.channel_ == server.catalog_.initialChannel_ ?
+                        "<a href=\"/history\">" + label + "</a>" : label;
+                    body += channel.desiredMembership_ ? " (selected for automatic join)</li>" : " (archived)</li>";
+                }
+            return body + "</ul></section>";
+        }
+
         void channelHistory(const UserContext &context, const HttpRequest &request, HttpResponse &response)
         {
             // History keys come only from the signed-in account and server configuration.
@@ -482,7 +497,7 @@ namespace SudaGureum
                 beforeId = id;
             }
             const auto &server = *user->servers().begin();
-            const auto &channel = server.channels_.front();
+            const auto &channel = server.catalog_.initialChannel_;
             // Capture revisions before the rendered reads so concurrent changes remain eligible for the first poll.
             const auto initialRevision = user->archive().submissionChanges(server.name_, channel, 0, 0).revision_;
             const auto latest = beforeId ? user->archive().readRecentMessages(server.name_, channel, 1) : std::vector<LogLine>{};
@@ -497,6 +512,7 @@ namespace SudaGureum
                 htmlText(server.name_) + " / " + htmlText(channel) + "</h2>"
                 "<p><a href=\"/history\">Refresh to latest</a></p>"
                 "<form id=\"sign-out\" method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>";
+            body += channelListHtml(*user);
             const auto collection = user->collectionInfo(server.name_, channel);
             body += "<div id=\"collection\" data-cursor=\"" + std::to_string(collection.gaps_.empty() ? 0 : collection.gaps_.back().id_) +
                 "\">" + collectionHtml(collection) + "</div>";
@@ -802,6 +818,24 @@ namespace SudaGureum
 
     void Application::registerHttpResourceProcessors(HttpServer &server)
     {
+        server.registerResourceProcessor("/channels",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                UserContext context;
+                if(!context.authorize(requestSession(request)))
+                {
+                    submissionResponse(response, 401, std::nullopt, "Sign in to view channels."); return true;
+                }
+                if(!request.queries_.empty())
+                {
+                    webResponse(response, 400, "<p>This channel list link is invalid.</p>"); return true;
+                }
+                auto user = Users::instance().user(context.userId());
+                webResponse(response, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>" +
+                    channelListHtml(*user) + "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>");
+                return true;
+            });
         server.registerResourceProcessor("/updates",
             [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
@@ -834,7 +868,7 @@ namespace SudaGureum
                 {
                     auto user = Users::instance().user(context.userId());
                     const auto &server = *user->servers().begin();
-                    const auto &channel = server.channels_.front();
+                    const auto &channel = server.catalog_.initialChannel_;
                     constexpr size_t pageSize = 100;
                     auto messages = user->archive().readLaterMessages(server.name_, channel, after, pageSize + 1);
                     const auto more = messages.size() > pageSize;
@@ -978,7 +1012,7 @@ namespace SudaGureum
                 const auto &id = request.form_.find("id")->second;
                 const auto &text = request.form_.find("text")->second;
                 auto user = Users::instance().user(context.userId());
-                const auto &channel = user->servers().begin()->channels_.front();
+                const auto &channel = user->servers().begin()->catalog_.initialChannel_;
                 bool valid = validSubmissionId(id) && !text.empty() &&
                     text.find_first_of(std::string("\0\r\n\x01", 4)) == std::string::npos;
                 try { decodeUtf8(text); } catch(const std::exception &) { valid = false; }

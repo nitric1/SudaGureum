@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import time
 
+from archive_schema import current_archive_schema
 from stage1_integration import check
 from stage1_send import Peer, SendingIrc
 from stage2_integration import eventually
@@ -38,7 +39,7 @@ def seeded_archive(archive, values):
     first = 2**53 + 1
     archive.parent.mkdir(exist_ok=True)
     with closing(sqlite3.connect(archive)) as db:
-        db.executescript(Path(__file__).with_name("archive_0_2.sql").read_text(encoding="utf-8"))
+        db.executescript(current_archive_schema())
         db.executemany('INSERT INTO Log VALUES(?,?,?,?,?,?,5,?)',
                        ((first + 3*i, *key, stamp, 'Reader', f'prior {i:03}') for i in range(225)))
         db.execute('INSERT INTO CollectionGap(userId,serverName,channel,afterMessageId,stoppedAt,'

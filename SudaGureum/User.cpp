@@ -23,9 +23,12 @@ namespace SudaGureum
                 // TODO: error
             }
 
-            auto modifier = [&servers, &info](Server &server)
+            auto modifier = [this, &info](Server &server)
             {
                 *static_cast<UserServerInfo *>(&server) = info;
+                server.catalog_ = archive_.initializeChannels(info.name_, info.channels_.front());
+                server.channels_.clear();
+                for(const auto &channel : server.catalog_.channels_) server.channels_.push_back(channel.channel_);
             };
             bool res = servers_.modify(inserted.first, modifier);
             assert(res);
@@ -91,7 +94,7 @@ namespace SudaGureum
     {
         recoverSubmissions();
         const auto &server = *servers_.begin();
-        const auto &channel = server.channels_.front();
+        const auto &channel = server.catalog_.initialChannel_;
         auto result = archive_.reserveSubmission(server.name_, channel, id, text);
         if(!result.created_) return result;
         auto finish = [self = shared_from_this(), serverName = server.name_, channel, id](IrcClient::WriteOutcome outcome,
@@ -162,17 +165,17 @@ namespace SudaGureum
         {
             try
             {
-                archive_.finishSubmission(server.name_, server.channels_.front(), id, Submission::Unknown, pending->second, "Send outcome unknown");
+                archive_.finishSubmission(server.name_, server.catalog_.initialChannel_, id, Submission::Unknown, pending->second, "Send outcome unknown");
                 unpersistedUnknownSubmissions_.erase(pending);
             }
             catch(const std::exception &)
             {
-                auto result = archive_.submission(server.name_, server.channels_.front(), id);
+                auto result = archive_.submission(server.name_, server.catalog_.initialChannel_, id);
                 if(result) { result->state_ = Submission::Unknown; result->error_ = "Send outcome unknown"; }
                 return result;
             }
         }
-        return archive_.submission(server.name_, server.channels_.front(), id);
+        return archive_.submission(server.name_, server.catalog_.initialChannel_, id);
     }
 
     CollectionInfo User::collectionInfo(const std::string &serverName, const std::string &channel, std::optional<int64_t> afterGapId)
@@ -188,7 +191,7 @@ namespace SudaGureum
     std::vector<Submission> User::recentSubmissions()
     {
         const auto &server = *servers_.begin();
-        const auto &channel = server.channels_.front();
+        const auto &channel = server.catalog_.initialChannel_;
         std::lock_guard<std::mutex> lock(collectionStateLock_);
         flushUnknownSubmissions();
         auto attempts = archive_.recentSubmissions(server.name_, channel);
@@ -204,7 +207,7 @@ namespace SudaGureum
     void User::flushUnknownSubmissions()
     {
         const auto &server = *servers_.begin();
-        const auto &channel = server.channels_.front();
+        const auto &channel = server.catalog_.initialChannel_;
         for(auto it = unpersistedUnknownSubmissions_.begin(); it != unpersistedUnknownSubmissions_.end();)
         {
             try
@@ -219,7 +222,7 @@ namespace SudaGureum
     SubmissionChanges User::submissionChanges(int64_t after, size_t count)
     {
         const auto &server = *servers_.begin();
-        const auto &channel = server.channels_.front();
+        const auto &channel = server.catalog_.initialChannel_;
         std::lock_guard<std::mutex> lock(collectionStateLock_);
         flushUnknownSubmissions();
         auto changes = archive_.submissionChanges(server.name_, channel, after, count);
@@ -246,7 +249,7 @@ namespace SudaGureum
     {
         std::lock_guard<std::mutex> lock(collectionStateLock_);
         const auto &server = *servers_.begin();
-        return sendAvailability_[{server.name_, server.channels_.front()}];
+        return sendAvailability_[{server.name_, server.catalog_.initialChannel_}];
     }
 
     std::string User::sendFeedback()
@@ -297,9 +300,9 @@ namespace SudaGureum
             return;
         }
 
-        for(auto &channel: info->channels_)
+        for(const auto &channel: info->catalog_.channels_)
         {
-            ircClientLock->join(channel);
+            if(channel.desiredMembership_) ircClientLock->join(channel.channel_);
         }
     }
 
@@ -310,7 +313,7 @@ namespace SudaGureum
         auto client = args.ircClient_.lock();
         auto info = client ? serverInfo(client.get()) : nullptr;
         if(!info) return;
-        const auto &channel = info->channels_.front();
+        const auto &channel = info->catalog_.initialChannel_;
         if(!args.rejectedSubmission_.empty())
         {
             try

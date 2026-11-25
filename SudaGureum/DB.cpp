@@ -48,6 +48,12 @@ namespace SudaGureum
     {
         void createArchiveSchema(SQLite::Database &db)
         {
+            db.exec("CREATE TABLE ChannelServer (userId TEXT NOT NULL, serverName TEXT NOT NULL,"
+                "initialChannel TEXT NOT NULL, PRIMARY KEY (userId, serverName))");
+            db.exec("CREATE TABLE Channel (idx INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "userId TEXT NOT NULL, serverName TEXT NOT NULL, channel TEXT NOT NULL,"
+                "desiredMembership INTEGER NOT NULL, readPosition INTEGER NOT NULL,"
+                "UNIQUE (userId, serverName, channel))");
             db.exec(
                 "CREATE TABLE Log ("
                 "    idx INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -308,7 +314,7 @@ namespace SudaGureum
         {
             std::map<std::string, std::vector<std::string>> triggers;
             SQLite::Statement query(db, "SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name COLLATE NOCASE IN"
-                " ('Log', 'CollectionState', 'CollectionGap', 'OutgoingSubmission', 'OutgoingEcho', 'SubmissionChange')");
+                " ('ChannelServer', 'Channel', 'Log', 'CollectionState', 'CollectionGap', 'OutgoingSubmission', 'OutgoingEcho', 'SubmissionChange')");
             while(query.executeStep())
             {
                 auto tokens = schemaTokens(query.getColumn(1).getString());
@@ -343,7 +349,7 @@ namespace SudaGureum
         {
             SQLite::Database expected(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
             createArchiveSchema(expected);
-            for(const auto table : {"Log", "CollectionState", "CollectionGap", "OutgoingSubmission", "OutgoingEcho", "SubmissionChange"})
+            for(const auto table : {"ChannelServer", "Channel", "Log", "CollectionState", "CollectionGap", "OutgoingSubmission", "OutgoingEcho", "SubmissionChange"})
                 checkArchiveTable(db, expected, table);
             checkArchiveTriggers(db, expected);
         }
@@ -424,6 +430,34 @@ namespace SudaGureum
     ArchiveDB::ArchiveDB()
         : db_(openArchiveDatabase())
     {
+    }
+
+    ChannelCatalog ArchiveDB::initializeChannels(const std::string &userId, const std::string &serverName,
+        const std::string &configuredChannel)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        SQLite::Transaction transaction(db_);
+        SQLite::Statement initialized(db_, "SELECT initialChannel FROM ChannelServer WHERE userId = ? AND serverName = ?");
+        initialized.bind(1, userId); initialized.bind(2, serverName);
+        ChannelCatalog catalog;
+        if(initialized.executeStep()) catalog.initialChannel_ = initialized.getColumn(0).getString();
+        else
+        {
+            SQLite::Statement channel(db_, "INSERT INTO Channel(userId, serverName, channel, desiredMembership, readPosition)"
+                " VALUES(?, ?, ?, 1, 0)");
+            channel.bind(1, userId); channel.bind(2, serverName); channel.bind(3, configuredChannel); channel.exec();
+            SQLite::Statement server(db_, "INSERT INTO ChannelServer(userId, serverName, initialChannel) VALUES(?, ?, ?)");
+            server.bind(1, userId); server.bind(2, serverName); server.bind(3, configuredChannel); server.exec();
+            catalog.initialChannel_ = configuredChannel;
+        }
+        SQLite::Statement channels(db_, "SELECT idx, channel, desiredMembership, readPosition FROM Channel"
+            " WHERE userId = ? AND serverName = ? ORDER BY idx");
+        channels.bind(1, userId); channels.bind(2, serverName);
+        while(channels.executeStep())
+            catalog.channels_.push_back({channels.getColumn(0).getInt64(), channels.getColumn(1).getString(),
+                channels.getColumn(2).getInt() != 0, channels.getColumn(3).getInt64()});
+        transaction.commit();
+        return catalog;
     }
 
     std::vector<LogLine> ArchiveDB::fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,

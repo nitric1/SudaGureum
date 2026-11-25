@@ -289,7 +289,9 @@ def main():
                                        (True, "\uc218\ub2e4\uad6c\ub984", "#tls-test")):
             irc = LocalIrc(context if tls else None)
             config = directory / "test.conf"
-            write_config(config, config_text(directory, irc.port, tls, nickname, channel))
+            values = config_text(directory, irc.port, tls, nickname, channel)
+            values['data_path'] = str(directory / ('tls-data' if tls else 'plain-data'))
+            write_config(config, values)
             original_config = config.read_bytes()
             try:
                 for _ in range(2):
@@ -299,7 +301,9 @@ def main():
                 irc.close()
             print(f"PASS: {'TLS' if tls else 'plain'} configured JOIN, EOF/PING, HTTPS, shutdown, unchanged-config restart")
         irc = LocalIrc(context, ignore_quit=True)
-        write_config(config, config_text(directory, irc.port, True, "SlowPeer", "#slow-peer"))
+        values = config_text(directory, irc.port, True, "SlowPeer", "#slow-peer")
+        values['data_path'] = str(directory / 'slow-peer-data')
+        write_config(config, values)
         try:
             connection_case(executable, directory, irc, config, "SlowPeer", "#slow-peer")
         finally:

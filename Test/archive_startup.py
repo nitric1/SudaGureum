@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import tempfile
 
+from archive_schema import archive_0_2_schema, current_archive_schema
 from stage1_integration import certificate, check
 from stage2_integration import MappingIrc
 from stage3_auth import login, web_server
@@ -45,17 +46,19 @@ def run(executable, directory, openssl):
             history(login(values), [])
         archive.rename(directory / "fresh.db")
 
-        schema = Path(__file__).with_name("archive_0_2.sql").read_text(encoding="utf-8")
+        old_schema = archive_0_2_schema()
         with closing(sqlite3.connect(archive)) as db:
-            db.executescript(schema)
+            db.executescript(old_schema)
             db.execute("INSERT INTO Log(userId,serverName,channel,logTime,nickname,logType,message)"
                        " VALUES(?,?,?,1,'Peer',5,'From 0.2')",
                        (values["user_id"], values["irc_server_name"], values["irc_channel"]))
             db.commit()
-        with web_server(executable, directory, irc, values):
-            history(login(values), [("Peer", "From 0.2")])
+        check_rejection(executable, directory, archive, irc, ("Channel", "move"))
+        archive.rename(directory / "original-0.2.db")
 
+        schema = current_archive_schema()
         with closing(sqlite3.connect(archive)) as db:
+            db.executescript(schema)
             db.execute("ALTER TABLE Log DROP COLUMN message")
         check_rejection(executable, directory, archive, irc, ("Log", "message", "move"))
         archive.rename(directory / "missing-column.db")
@@ -89,7 +92,7 @@ def run(executable, directory, openssl):
             history(login(values), [])
     finally:
         irc.close()
-    print("PASS: fresh archive, populated 0.2 archive, startup rejection before services, and fresh-start sign-in")
+    print("PASS: fresh startup, intact rejected 0.2 archive, incompatible current schemas, and fresh-start sign-in")
 
 
 if __name__ == "__main__":

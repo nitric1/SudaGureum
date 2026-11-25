@@ -4,6 +4,20 @@
 
 namespace SudaGureum
 {
+    struct ChannelRecord
+    {
+        int64_t id_;
+        std::string channel_;
+        bool desiredMembership_;
+        int64_t readPosition_;
+    };
+
+    struct ChannelCatalog
+    {
+        std::string initialChannel_;
+        std::vector<ChannelRecord> channels_;
+    };
+
     struct Submission
     {
         enum State { Pending, Sent, Failed, Unknown, AwaitingFeedback };
@@ -89,6 +103,7 @@ namespace SudaGureum
         Archive(std::string userId);
 
     public:
+        ChannelCatalog initializeChannels(const std::string &serverName, const std::string &configuredChannel);
         std::vector<LogLine> read(const std::string &serverName, const std::string &channel,
             std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end);
         std::vector<LogLine> read(const std::string &serverName, const std::string &channel,

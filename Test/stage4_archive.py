@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 
+from archive_schema import current_archive_schema
 from stage1_integration import check
 
 
@@ -34,7 +35,7 @@ def archive_case(reader, directory):
     same_second = int(time.time()) - 100
     next_id = 2 ** 31
     with closing(sqlite3.connect(archive)) as db:
-        db.executescript(Path(__file__).with_name("archive_0_2.sql").read_text(encoding="utf-8"))
+        db.executescript(current_archive_schema())
         for index in range(11):
             next_id += 5
             message = f"message {index:02}"

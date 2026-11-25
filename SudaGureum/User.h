@@ -42,6 +42,7 @@ namespace SudaGureum
         struct Server : UserServerInfo
         {
             std::weak_ptr<IrcClient> ircClient_;
+            ChannelCatalog catalog_;
         };
 
         typedef boost::multi_index_container<

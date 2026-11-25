@@ -12,6 +12,8 @@ namespace SudaGureum
         ArchiveDB();
 
     public:
+        ChannelCatalog initializeChannels(const std::string &userId, const std::string &serverName,
+            const std::string &configuredChannel);
         std::vector<LogLine> fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
             std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end);
         std::vector<LogLine> fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
