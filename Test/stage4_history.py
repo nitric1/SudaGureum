@@ -116,9 +116,7 @@ def existing_archive_case(executable, directory, certificates, count):
     expected = [("Sender", f"message {index:03}") for index in range(count)]
     ids = []
     with closing(sqlite3.connect(archive)) as db:
-        db.execute("CREATE TABLE Log(idx INTEGER PRIMARY KEY AUTOINCREMENT,userId TEXT NOT NULL,"
-                   "serverName TEXT NOT NULL,channel TEXT NOT NULL,logTime INTEGER NOT NULL,"
-                   "nickname TEXT,logType INTEGER NOT NULL,message TEXT)")
+        db.executescript(Path(__file__).with_name("archive_0_2.sql").read_text(encoding="utf-8"))
         insert = "INSERT INTO Log VALUES(?,?,?,?,?,?,?,?)"
         next_id = 2 ** 31
         for nickname, message in expected:

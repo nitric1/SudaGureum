@@ -22,83 +22,408 @@ namespace SQLite // SQLiteCpp custom function implementation
 
 namespace SudaGureum
 {
-    // TODO: db versioning
-
     namespace
     {
+        std::filesystem::path databasePath(const std::string &dbName)
+        {
+            const std::filesystem::path dataPath = decodeUtf8(Configure::instance().get("data_path").value_or("./Data"));
+            return std::filesystem::absolute(dataPath / (dbName + ".db"));
+        }
+
         std::filesystem::path databaseFile(const std::string &dbName)
         {
-            std::filesystem::path dataPath = decodeUtf8(Configure::instance().get("data_path").value_or("./Data"));
+            const auto path = databasePath(dbName);
             std::error_code ec;
-            if(!std::filesystem::create_directories(dataPath, ec) && ec)
+            if(!std::filesystem::create_directories(path.parent_path(), ec) && ec)
             {
                 throw(std::runtime_error(std::format("cannot create data directory: {}", ec.message())));
                 return {};
             }
 
-            return dataPath / (dbName + ".db");
+            return path;
         }
     }
 
-    const std::string ArchiveDB::DBName = "Archive";
+    namespace
+    {
+        void createArchiveSchema(SQLite::Database &db)
+        {
+            db.exec(
+                "CREATE TABLE Log ("
+                "    idx INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "    userId TEXT NOT NULL,"
+                "    serverName TEXT NOT NULL,"
+                "    channel TEXT NOT NULL,"
+                "    logTime INTEGER NOT NULL,"
+                "    nickname TEXT,"
+                "    logType INTEGER NOT NULL,"
+                "    message TEXT"
+                ")"
+                );
+            db.exec(
+                "CREATE INDEX LogIndex ON Log (userId, serverName, channel, logTime DESC)"
+                );
+            db.exec("CREATE INDEX ChannelMessageId ON Log (userId, serverName, channel, logType, idx)");
+            db.exec("CREATE TABLE CollectionState ("
+                "userId TEXT NOT NULL, serverName TEXT NOT NULL, channel TEXT NOT NULL,"
+                "state INTEGER NOT NULL, lastActivityTime INTEGER NOT NULL,"
+                "PRIMARY KEY (userId, serverName, channel))");
+            db.exec("CREATE TABLE CollectionGap ("
+                "idx INTEGER PRIMARY KEY AUTOINCREMENT, userId TEXT NOT NULL, serverName TEXT NOT NULL,"
+                "channel TEXT NOT NULL, afterMessageId INTEGER NOT NULL, stoppedAt INTEGER NOT NULL,"
+                "resumedAt INTEGER, uncertainStart INTEGER NOT NULL)");
+            db.exec("CREATE INDEX ChannelGapId ON CollectionGap (userId, serverName, channel, idx)");
+            db.exec("CREATE UNIQUE INDEX OpenCollectionGap ON CollectionGap"
+                " (userId, serverName, channel) WHERE resumedAt IS NULL");
+            db.exec("CREATE TABLE OutgoingSubmission ("
+                "userId TEXT NOT NULL, serverName TEXT NOT NULL, channel TEXT NOT NULL, submissionId TEXT NOT NULL,"
+                "text TEXT NOT NULL, state INTEGER NOT NULL, nickname TEXT NOT NULL DEFAULT '', archiveId INTEGER,"
+                "error TEXT NOT NULL DEFAULT '', PRIMARY KEY(userId, serverName, channel, submissionId))");
+            db.exec("CREATE TABLE OutgoingEcho ("
+                "userId TEXT NOT NULL, serverName TEXT NOT NULL, channel TEXT NOT NULL, attempt TEXT NOT NULL,"
+                "sendOrder INTEGER NOT NULL, submissionId TEXT NOT NULL, nickname TEXT NOT NULL, text TEXT NOT NULL,"
+                "PRIMARY KEY(userId, serverName, channel, attempt, sendOrder))");
+            db.exec("CREATE INDEX PendingOutgoingEcho ON OutgoingEcho"
+                " (userId, serverName, channel, attempt, text, sendOrder)");
+            db.exec("CREATE INDEX OutgoingArchive ON OutgoingSubmission (userId, serverName, channel, archiveId)");
+
+            db.exec("CREATE TABLE SubmissionChange (revision INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "userId TEXT NOT NULL, serverName TEXT NOT NULL, channel TEXT NOT NULL, submissionId TEXT NOT NULL,"
+                "UNIQUE(userId, serverName, channel, submissionId))");
+            db.exec("CREATE INDEX ChangedSubmission ON SubmissionChange (userId, serverName, channel, revision)");
+            // Revisions commit with the outcome itself and survive a browser outage or process restart.
+            for(const auto &event : {std::string("INSERT"), std::string("UPDATE OF state, error, archiveId")})
+                db.exec("CREATE TRIGGER Submission" + std::string(event == "INSERT" ? "Inserted" : "Updated") +
+                    " AFTER " + event + " ON OutgoingSubmission BEGIN"
+                    " INSERT OR REPLACE INTO SubmissionChange(userId, serverName, channel, submissionId)"
+                    " VALUES(NEW.userId, NEW.serverName, NEW.channel, NEW.submissionId); END");
+        }
+
+        std::string foldedName(std::string value)
+        {
+            for(auto &character : value)
+                if(character >= 'A' && character <= 'Z') character += 'a' - 'A';
+            return value;
+        }
+
+        class ArchiveSchemaError : public std::runtime_error
+        {
+        public:
+            using std::runtime_error::runtime_error;
+        };
+
+        std::vector<std::string> schemaTokens(std::string_view sql, bool preserveIdentifierQuotes = false)
+        {
+            // Tokenize stored expressions without preparing or executing archive-supplied SQL.
+            std::vector<std::string> tokens;
+            auto word = [](unsigned char c) { return c >= 128 || (c >= 'a' && c <= 'z') ||
+                (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$'; };
+            for(size_t i = 0; i < sql.size();)
+            {
+                const char c = sql[i];
+                if(static_cast<unsigned char>(c) <= ' ') { ++i; continue; }
+                if(sql.substr(i, 2) == "--")
+                {
+                    i = sql.find('\n', i + 2);
+                    if(i == std::string_view::npos) break;
+                    continue;
+                }
+                if(sql.substr(i, 2) == "/*")
+                {
+                    i = sql.find("*/", i + 2);
+                    if(i == std::string_view::npos) throw ArchiveSchemaError("unterminated schema comment");
+                    i += 2;
+                    continue;
+                }
+                if(c == '\'' || c == '"' || c == '`' || c == '[')
+                {
+                    const char end = c == '[' ? ']' : c;
+                    std::string value;
+                    bool closed = false;
+                    ++i;
+                    while(i < sql.size())
+                    {
+                        if(sql[i] == end)
+                        {
+                            if(c != '[' && i + 1 < sql.size() && sql[i + 1] == end) { value += end; i += 2; continue; }
+                            ++i;
+                            closed = true;
+                            break;
+                        }
+                        value += sql[i++];
+                    }
+                    if(!closed) throw ArchiveSchemaError("unterminated schema quotation");
+                    tokens.push_back(c == '\'' ? "'" + value + "'" :
+                        preserveIdentifierQuotes ? "\"" + foldedName(std::move(value)) + "\"" : foldedName(std::move(value)));
+                    continue;
+                }
+                const auto begin = i++;
+                if(word(c)) while(i < sql.size() && word(sql[i])) ++i;
+                tokens.push_back(foldedName(std::string(sql.substr(begin, i - begin))));
+            }
+            return tokens;
+        }
+
+        std::string columnDefault(const std::string &expression)
+        {
+            auto tokens = schemaTokens(expression, true);
+            std::erase_if(tokens, [](const auto &token) { return token == "(" || token == ")"; });
+            if(tokens.empty() || tokens == std::vector<std::string>{"null"}) return "null";
+            if(tokens == std::vector<std::string>{"''"} || tokens == std::vector<std::string>{"\"\""}) return "empty text";
+            return "other:" + expression;
+        }
+
+        std::string columnAffinity(std::string type)
+        {
+            type = foldedName(std::move(type));
+            if(type.find("int") != std::string::npos) return "integer";
+            for(const auto name : {"char", "clob", "text"})
+                if(type.find(name) != std::string::npos) return "text";
+            if(type.empty() || type.find("blob") != std::string::npos) return "blob";
+            for(const auto name : {"real", "floa", "doub"})
+                if(type.find(name) != std::string::npos) return "real";
+            return "numeric";
+        }
+
+        struct ArchiveColumn
+        {
+            std::string type;
+            bool notNull;
+            std::string defaultValue;
+            int primaryKey;
+            int hidden;
+            bool autoIncrement;
+            std::string collation;
+        };
+
+        std::map<std::string, ArchiveColumn> archiveColumns(SQLite::Database &db, const std::string &table)
+        {
+            std::map<std::string, ArchiveColumn> columns;
+            SQLite::Statement query(db, "SELECT name, type, \"notnull\", dflt_value, pk, hidden FROM pragma_table_xinfo(?)");
+            query.bind(1, table);
+            while(query.executeStep())
+            {
+                const auto name = query.getColumn(0).getString();
+                const char *collation = nullptr;
+                int autoIncrement = 0;
+                const auto status = sqlite3_table_column_metadata(db.getHandle(), "main", table.c_str(), name.c_str(),
+                    nullptr, &collation, nullptr, nullptr, &autoIncrement);
+                if(status != SQLITE_OK) throw SQLite::Exception(db.getHandle(), status);
+                const auto collationName = foldedName(collation ? collation : "BINARY");
+                columns.emplace(foldedName(name), ArchiveColumn{
+                    foldedName(query.getColumn(1).getString()), query.getColumn(2).getInt() != 0,
+                    columnDefault(query.isColumnNull(3) ? "NULL" : query.getColumn(3).getString()),
+                    query.getColumn(4).getInt(), query.getColumn(5).getInt(), autoIncrement != 0, collationName});
+            }
+            return columns;
+        }
+
+        struct ArchiveUniqueIndex
+        {
+            std::string name;
+            bool partial;
+            std::vector<std::string> predicate;
+            // Compare key columns, their collations and sort order, independently of the index name.
+            std::vector<std::string> key;
+        };
+
+        std::vector<ArchiveUniqueIndex> archiveUniqueIndexes(SQLite::Database &db, const std::string &table)
+        {
+            std::vector<ArchiveUniqueIndex> indexes;
+            SQLite::Statement query(db, "SELECT name, partial FROM pragma_index_list(?) WHERE \"unique\" = 1");
+            query.bind(1, table);
+            while(query.executeStep())
+            {
+                ArchiveUniqueIndex index{query.getColumn(0).getString(), query.getColumn(1).getInt() != 0, {}, {}};
+                SQLite::Statement keys(db, "SELECT name, coll, desc FROM pragma_index_xinfo(?) WHERE key = 1 ORDER BY seqno");
+                keys.bind(1, index.name);
+                while(keys.executeStep())
+                    index.key.push_back(foldedName(keys.getColumn(0).getString()) + ":" +
+                        foldedName(keys.getColumn(1).getString()) + ":" + std::to_string(keys.getColumn(2).getInt()));
+                if(index.partial)
+                {
+                    SQLite::Statement definition(db, "SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = ?");
+                    definition.bind(1, index.name);
+                    if(!definition.executeStep()) throw ArchiveSchemaError("missing index definition " + index.name);
+                    const auto tokens = schemaTokens(definition.getColumn(0).getString());
+                    const auto where = std::ranges::find(tokens, "where");
+                    if(where == tokens.end()) throw ArchiveSchemaError("missing index predicate " + index.name);
+                    index.predicate.assign(where + 1, tokens.end());
+                    std::erase_if(index.predicate, [](const auto &token) { return token == "(" || token == ")" || token == ";"; });
+                }
+                indexes.push_back(std::move(index));
+            }
+            return indexes;
+        }
+
+        void checkArchiveTable(SQLite::Database &db, SQLite::Database &expected, const std::string &table)
+        {
+            SQLite::Statement definition(db, "SELECT type, sql FROM sqlite_schema WHERE name = ? COLLATE NOCASE");
+            definition.bind(1, table);
+            if(!definition.executeStep() || definition.getColumn(0).getString() != "table")
+                throw ArchiveSchemaError("missing required table " + table);
+            const auto tableTokens = schemaTokens(definition.getColumn(1).getString(), true);
+            for(const auto constraint : {"check", "references", "foreign"})
+                if(std::ranges::find(tableTokens, constraint) != tableTokens.end())
+                    throw ArchiveSchemaError("unsupported " + std::string(constraint) + " constraint on " + table);
+            for(size_t i = 0; i + 2 < tableTokens.size(); ++i)
+                if(tableTokens[i] == "on" && tableTokens[i + 1] == "conflict" && tableTokens[i + 2] != "abort")
+                    throw ArchiveSchemaError("unsupported ON CONFLICT policy on " + table);
+            SQLite::Statement layout(db, "SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = ? COLLATE NOCASE");
+            layout.bind(1, table);
+            if(!layout.executeStep() || layout.getColumn(0).getInt() != 0)
+                throw ArchiveSchemaError("required rowid layout is missing on " + table);
+
+            const auto columns = archiveColumns(db, table);
+            const auto required = archiveColumns(expected, table);
+            for(const auto &[name, column] : required)
+            {
+                const auto found = columns.find(name);
+                if(found == columns.end()) throw ArchiveSchemaError("missing required column " + table + "." + name);
+                const auto &actual = found->second;
+                const bool rowId = column.primaryKey == 1 && column.type == "integer";
+                if(columnAffinity(actual.type) != columnAffinity(column.type) || (!rowId && actual.notNull != column.notNull) ||
+                    actual.defaultValue != column.defaultValue || actual.primaryKey != column.primaryKey || actual.hidden != 0 ||
+                    actual.autoIncrement != column.autoIncrement || actual.collation != column.collation ||
+                    (rowId && actual.type != "integer"))
+                    throw ArchiveSchemaError("incompatible type, nullability, default, primary key, AUTOINCREMENT or collation for " + table + "." + name);
+            }
+            for(const auto &[name, column] : columns)
+                if(!required.contains(name) && (column.primaryKey || column.hidden || (column.notNull && column.defaultValue == "null")))
+                    throw ArchiveSchemaError("additional required column " + table + "." + name);
+
+            const auto indexes = archiveUniqueIndexes(db, table);
+            const auto requiredIndexes = archiveUniqueIndexes(expected, table);
+            auto matches = [](const auto &left, const auto &right) { return left.partial == right.partial &&
+                left.key == right.key && left.predicate == right.predicate; };
+            for(const auto &index : requiredIndexes)
+                if(std::ranges::none_of(indexes, [&index, &matches](const auto &actual) { return matches(actual, index); }))
+                    throw ArchiveSchemaError("missing or incompatible unique constraint " + index.name + " on " + table);
+            for(const auto &index : indexes)
+                if(std::ranges::none_of(requiredIndexes, [&index, &matches](const auto &requiredIndex) { return matches(index, requiredIndex); }))
+                    throw ArchiveSchemaError("additional unique constraint " + index.name + " on " + table);
+        }
+
+        std::map<std::string, std::vector<std::string>> archiveTriggers(SQLite::Database &db)
+        {
+            std::map<std::string, std::vector<std::string>> triggers;
+            SQLite::Statement query(db, "SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name COLLATE NOCASE IN"
+                " ('Log', 'CollectionState', 'CollectionGap', 'OutgoingSubmission', 'OutgoingEcho', 'SubmissionChange')");
+            while(query.executeStep())
+            {
+                auto tokens = schemaTokens(query.getColumn(1).getString());
+                if(tokens.size() >= 2 && tokens[0] == "create" && tokens[1] == "trigger")
+                {
+                    tokens.erase(tokens.begin(), tokens.begin() + 2);
+                    if(tokens.size() >= 3 && tokens[0] == "if" && tokens[1] == "not" && tokens[2] == "exists")
+                        tokens.erase(tokens.begin(), tokens.begin() + 3);
+                    if(!tokens.empty()) tokens.erase(tokens.begin()); // The trigger name does not affect its behavior.
+                }
+                if(!tokens.empty() && tokens.back() == ";") tokens.pop_back();
+                triggers.emplace(query.getColumn(0).getString(), std::move(tokens));
+            }
+            return triggers;
+        }
+
+        void checkArchiveTriggers(SQLite::Database &db, SQLite::Database &expected)
+        {
+            auto triggers = archiveTriggers(db);
+            const auto required = archiveTriggers(expected);
+            for(const auto &[name, tokens] : required)
+            {
+                const auto match = std::ranges::find_if(triggers, [&tokens](const auto &trigger) { return trigger.second == tokens; });
+                if(match == triggers.end())
+                    throw ArchiveSchemaError("missing or incompatible trigger " + name);
+                triggers.erase(match);
+            }
+            if(!triggers.empty()) throw ArchiveSchemaError("additional unsupported trigger " + triggers.begin()->first);
+        }
+
+        void checkArchiveSchema(SQLite::Database &db)
+        {
+            SQLite::Database expected(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+            createArchiveSchema(expected);
+            for(const auto table : {"Log", "CollectionState", "CollectionGap", "OutgoingSubmission", "OutgoingEcho", "SubmissionChange"})
+                checkArchiveTable(db, expected, table);
+            checkArchiveTriggers(db, expected);
+        }
+
+        bool createArchiveFile(const std::filesystem::path &path)
+        {
+            // Claim only an absent file. Another startup must never turn an existing empty archive into a fresh one.
+#ifdef _WIN32
+            const auto file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if(file != INVALID_HANDLE_VALUE) { CloseHandle(file); return true; }
+            const auto error = GetLastError();
+            if(error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS) return false;
+            throw std::system_error(static_cast<int>(error), std::system_category(), "cannot create archive");
+#else
+            const auto file = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
+            if(file >= 0) { close(file); return true; }
+            if(errno == EEXIST) return false;
+            throw std::system_error(errno, std::generic_category(), "cannot create archive");
+#endif
+        }
+
+        SQLite::Database openArchiveDatabase()
+        {
+            const auto path = databasePath("Archive");
+            const auto utf8Path = path.u8string();
+            const std::string displayPath(utf8Path.begin(), utf8Path.end());
+            auto startupError = [&displayPath](const std::exception &error, bool incompatible)
+            {
+                auto message = std::format("Cannot start with archive '{}': {}.", displayPath, error.what());
+                if(incompatible)
+                    message += " Move Archive.db and any accompanying -wal/-shm/-journal files aside to keep them,"
+                        " then restart to create a fresh archive. The existing User.db account can be kept.";
+                else
+                    message += " Check the data path, file access and whether another process is using the archive, then retry.";
+                return std::runtime_error(message);
+            };
+            try
+            {
+                const auto archive = databaseFile("Archive");
+                if(createArchiveFile(archive))
+                {
+                    SQLite::Database db(archive, SQLITE_OPEN_READWRITE, 5000);
+                    SQLite::Transaction transaction(db);
+                    createArchiveSchema(db);
+                    transaction.commit();
+                    return db;
+                }
+
+                SQLite::Database reader(archive, SQLITE_OPEN_READONLY, 5000);
+                SQLite::Transaction readTransaction(reader);
+                checkArchiveSchema(reader);
+                const auto schemaVersion = reader.execAndGet("PRAGMA schema_version").getInt();
+                SQLite::Database db(archive, SQLITE_OPEN_READWRITE, 5000);
+                readTransaction.commit();
+                // Recheck the schema under the write lock without blocking a writer behind our read lock.
+                db.exec("BEGIN IMMEDIATE");
+                if(db.execAndGet("PRAGMA schema_version").getInt() != schemaVersion)
+                    throw std::runtime_error("archive schema changed during startup; try again");
+                db.exec("COMMIT");
+                return db;
+            }
+            catch(const ArchiveSchemaError &error)
+            {
+                throw startupError(error, true);
+            }
+            catch(const SQLite::Exception &error)
+            {
+                throw startupError(error, error.getErrorCode() == SQLITE_NOTADB || error.getErrorCode() == SQLITE_CORRUPT);
+            }
+            catch(const std::exception &error)
+            {
+                throw startupError(error, false);
+            }
+        }
+    }
 
     ArchiveDB::ArchiveDB()
-        : db_(databaseFile(DBName), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)
+        : db_(openArchiveDatabase())
     {
-        db_.setBusyTimeout(5000);
-        SQLite::Transaction tran(db_);
-
-        db_.exec(
-            "CREATE TABLE IF NOT EXISTS Log ("
-            "    idx INTEGER PRIMARY KEY AUTOINCREMENT,"
-            "    userId TEXT NOT NULL,"
-            "    serverName TEXT NOT NULL,"
-            "    channel TEXT NOT NULL,"
-            "    logTime INTEGER NOT NULL,"
-            "    nickname TEXT,"
-            "    logType INTEGER NOT NULL,"
-            "    message TEXT"
-            ")"
-            );
-        db_.exec(
-            "CREATE INDEX IF NOT EXISTS LogIndex ON Log (userId, serverName, channel, logTime DESC)"
-            );
-        db_.exec("CREATE INDEX IF NOT EXISTS ChannelMessageId ON Log (userId, serverName, channel, logType, idx)");
-        db_.exec("CREATE TABLE IF NOT EXISTS CollectionState ("
-            "userId TEXT NOT NULL, serverName TEXT NOT NULL, channel TEXT NOT NULL,"
-            "state INTEGER NOT NULL, lastActivityTime INTEGER NOT NULL,"
-            "PRIMARY KEY (userId, serverName, channel))");
-        db_.exec("CREATE TABLE IF NOT EXISTS CollectionGap ("
-            "idx INTEGER PRIMARY KEY AUTOINCREMENT, userId TEXT NOT NULL, serverName TEXT NOT NULL,"
-            "channel TEXT NOT NULL, afterMessageId INTEGER NOT NULL, stoppedAt INTEGER NOT NULL,"
-            "resumedAt INTEGER, uncertainStart INTEGER NOT NULL)");
-        db_.exec("CREATE INDEX IF NOT EXISTS ChannelGapId ON CollectionGap (userId, serverName, channel, idx)");
-        db_.exec("CREATE UNIQUE INDEX IF NOT EXISTS OpenCollectionGap ON CollectionGap"
-            " (userId, serverName, channel) WHERE resumedAt IS NULL");
-        db_.exec("CREATE TABLE IF NOT EXISTS OutgoingSubmission ("
-            "userId TEXT NOT NULL, serverName TEXT NOT NULL, channel TEXT NOT NULL, submissionId TEXT NOT NULL,"
-            "text TEXT NOT NULL, state INTEGER NOT NULL, nickname TEXT NOT NULL DEFAULT '', archiveId INTEGER,"
-            "error TEXT NOT NULL DEFAULT '', PRIMARY KEY(userId, serverName, channel, submissionId))");
-        db_.exec("CREATE TABLE IF NOT EXISTS OutgoingEcho ("
-            "userId TEXT NOT NULL, serverName TEXT NOT NULL, channel TEXT NOT NULL, attempt TEXT NOT NULL,"
-            "sendOrder INTEGER NOT NULL, submissionId TEXT NOT NULL, nickname TEXT NOT NULL, text TEXT NOT NULL,"
-            "PRIMARY KEY(userId, serverName, channel, attempt, sendOrder))");
-        db_.exec("CREATE INDEX IF NOT EXISTS PendingOutgoingEcho ON OutgoingEcho"
-            " (userId, serverName, channel, attempt, text, sendOrder)");
-        db_.exec("CREATE INDEX IF NOT EXISTS OutgoingArchive ON OutgoingSubmission (userId, serverName, channel, archiveId)");
-
-        db_.exec("CREATE TABLE IF NOT EXISTS SubmissionChange (revision INTEGER PRIMARY KEY AUTOINCREMENT,"
-            "userId TEXT NOT NULL, serverName TEXT NOT NULL, channel TEXT NOT NULL, submissionId TEXT NOT NULL,"
-            "UNIQUE(userId, serverName, channel, submissionId))");
-        db_.exec("CREATE INDEX IF NOT EXISTS ChangedSubmission ON SubmissionChange (userId, serverName, channel, revision)");
-        // Revisions commit with the outcome itself and survive a browser outage or process restart.
-        for(const auto &event : {std::string("INSERT"), std::string("UPDATE OF state, error, archiveId")})
-            db_.exec("CREATE TRIGGER IF NOT EXISTS Submission" + std::string(event == "INSERT" ? "Inserted" : "Updated") +
-                " AFTER " + event + " ON OutgoingSubmission BEGIN"
-                " INSERT OR REPLACE INTO SubmissionChange(userId, serverName, channel, submissionId)"
-                " VALUES(NEW.userId, NEW.serverName, NEW.channel, NEW.submissionId); END");
-
-        tran.commit();
     }
 
     std::vector<LogLine> ArchiveDB::fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,

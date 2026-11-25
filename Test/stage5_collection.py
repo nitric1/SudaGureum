@@ -145,11 +145,9 @@ def lifecycle_case(executable, reader, directory, certificates):
     irc = RecoveryIrc(hold_joins=True)
     values = prepare(executable, directory, irc, certificates)
     archive = Path(values["data_path"]) / "Archive.db"
-    # Use the original schema and a preexisting 64-bit ID before the new tables exist.
+    # Keep a preexisting 64-bit message ID as the collection boundary.
     with closing(sqlite3.connect(archive)) as db:
-        db.execute("CREATE TABLE Log(idx INTEGER PRIMARY KEY AUTOINCREMENT,userId TEXT NOT NULL,"
-                   "serverName TEXT NOT NULL,channel TEXT NOT NULL,logTime INTEGER NOT NULL,"
-                   "nickname TEXT,logType INTEGER NOT NULL,message TEXT)")
+        db.executescript(Path(__file__).with_name("archive_0_2.sql").read_text(encoding="utf-8"))
         db.execute("INSERT INTO Log VALUES(?,?,?,?,?,?,?,?)", (2 ** 31 + 7, values["user_id"],
                    values["irc_server_name"], values["irc_channel"], int(time.time()) - 60, "Earlier", 5, "legacy message"))
         db.commit()

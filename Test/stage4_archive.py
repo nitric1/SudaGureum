@@ -28,15 +28,13 @@ def archive_case(reader, directory):
     data = directory / "Data"
     data.mkdir()
     archive = data / "Archive.db"
-    # Use the original schema and sparse 64-bit IDs, without a migration.
+    # Seed sparse 64-bit IDs in a compatible archive.
     insert = "INSERT INTO Log VALUES(?,?,?,?,?,?,?,?)"
     expected = []
     same_second = int(time.time()) - 100
     next_id = 2 ** 31
     with closing(sqlite3.connect(archive)) as db:
-        db.execute("CREATE TABLE Log(idx INTEGER PRIMARY KEY AUTOINCREMENT,userId TEXT NOT NULL,"
-                   "serverName TEXT NOT NULL,channel TEXT NOT NULL,logTime INTEGER NOT NULL,"
-                   "nickname TEXT,logType INTEGER NOT NULL,message TEXT)")
+        db.executescript(Path(__file__).with_name("archive_0_2.sql").read_text(encoding="utf-8"))
         for index in range(11):
             next_id += 5
             message = f"message {index:02}"

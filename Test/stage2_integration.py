@@ -189,19 +189,19 @@ def failure_case(executable, directory):
     irc = MappingIrc()
     values = settings(directory, irc, "#failures")
     archive = Path(values["data_path"]) / "Archive.db"
-    # Startup and own-JOIN state writes must tolerate the same unavailable storage.
     blocked = Path(values["data_path"])
     blocked.parent.mkdir(parents=True)
     blocked.write_text("not a directory", encoding="ascii")
     try:
+        config = directory / "test.conf"
+        write_config(config, values)
+        refused = subprocess.run([executable, "--config", config], cwd=directory, capture_output=True, timeout=8)
+        check(refused.returncode != 0 and not irc.connections, "Server started with an unusable data directory")
+        blocked.unlink()
         with running(executable, directory, irc, values) as conn:
-            # A failed first database construction must also leave the IRC worker running.
             with sender(irc, "FailureSender") as send:
-                send(values["irc_channel"], "unavailable")
-                ping(irc, conn, values["irc_nickname"], "after-unavailable")
-                blocked.unlink()
                 send(values["irc_channel"], "before-failures")
-                eventually(lambda: len(rows(archive)) >= 1, "Archive did not recover after creation failure")
+                eventually(lambda: len(rows(archive)) >= 1, "Fresh startup did not resume collection")
                 for action in ("FAIL, 'injected storage failure'", "IGNORE"):
                     with contextlib.closing(sqlite3.connect(archive)) as db:
                         db.execute(f"CREATE TRIGGER block_insert BEFORE INSERT ON Log BEGIN SELECT RAISE({action}); END")
@@ -221,11 +221,11 @@ def failure_case(executable, directory):
             check(db.execute("SELECT state FROM CollectionState").fetchone() == (2,),
                   "Collection state did not recover before the final shutdown")
         output = (directory / "last-output.txt").read_text(encoding="utf-8")
-        check(output.count("Archive write failed for user 'test owner' server 'test network' channel '#failures'") == 3, output)
+        check(output.count("Archive write failed for user 'test owner' server 'test network' channel '#failures'") == 2, output)
         check("injected storage failure" in output and "no row inserted" in output, output)
     finally:
         irc.close()
-    print("PASS: unavailable storage, SQLite exception and false insert are reported; PING and collection recover")
+    print("PASS: unusable data directory blocks startup; collection recovers from runtime insert failures")
 
 
 def read_archive(reader, values):

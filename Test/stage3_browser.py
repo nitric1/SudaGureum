@@ -31,27 +31,14 @@ class BrowserIrc(SendingIrc):
         return next(conn for conn in reversed(self.connections) if self.names.get(conn) == 'Collector')
 
 
-def legacy_archive(archive, values):
-    # Version 0.1 archive before any browser submissions, with sparse IDs and one closed gap.
+def seeded_archive(archive, values):
+    # Seed sparse IDs and one closed gap in the compatible archive.
     key = (values['user_id'], values['irc_server_name'], values['irc_channel'])
     stamp = int(time.time()) - 3600
     first = 2**53 + 1
     archive.parent.mkdir(exist_ok=True)
     with closing(sqlite3.connect(archive)) as db:
-        db.executescript("""
-            CREATE TABLE Log(idx INTEGER PRIMARY KEY AUTOINCREMENT, userId TEXT NOT NULL,
-                serverName TEXT NOT NULL, channel TEXT NOT NULL, logTime INTEGER NOT NULL,
-                nickname TEXT, logType INTEGER NOT NULL, message TEXT);
-            CREATE INDEX LogIndex ON Log(userId,serverName,channel,logTime DESC);
-            CREATE TABLE CollectionState(userId TEXT NOT NULL, serverName TEXT NOT NULL,
-                channel TEXT NOT NULL, state INTEGER NOT NULL, lastActivityTime INTEGER NOT NULL,
-                PRIMARY KEY(userId,serverName,channel));
-            CREATE TABLE CollectionGap(idx INTEGER PRIMARY KEY AUTOINCREMENT, userId TEXT NOT NULL,
-                serverName TEXT NOT NULL, channel TEXT NOT NULL, afterMessageId INTEGER NOT NULL,
-                stoppedAt INTEGER NOT NULL, resumedAt INTEGER, uncertainStart INTEGER NOT NULL);
-            CREATE UNIQUE INDEX OpenCollectionGap ON CollectionGap(userId,serverName,channel)
-                WHERE resumedAt IS NULL;
-        """)
+        db.executescript(Path(__file__).with_name("archive_0_2.sql").read_text(encoding="utf-8"))
         db.executemany('INSERT INTO Log VALUES(?,?,?,?,?,?,5,?)',
                        ((first + 3*i, *key, stamp, 'Reader', f'prior {i:03}') for i in range(225)))
         db.execute('INSERT INTO CollectionGap(userId,serverName,channel,afterMessageId,stoppedAt,'
@@ -98,15 +85,15 @@ def browser(mode, irc, peer, values, archive, channel):
                 process.kill()
 
 
-def run(args, directory, certificates, legacy):
-    irc = BrowserIrc(echo=legacy)
+def run(args, directory, certificates, seeded):
+    irc = BrowserIrc(echo=seeded)
     try:
         executable = args.executable.resolve()
         values = prepare(executable, directory, irc, certificates, '#send')
         archive = Path(values['data_path']) / 'Archive.db'
-        if legacy:
-            legacy_archive(archive, values)
-        for mode in (('legacy' if legacy else 'empty'), 'reopened'):
+        if seeded:
+            seeded_archive(archive, values)
+        for mode in (('seeded' if seeded else 'empty'), 'reopened'):
             with web_server(executable, directory, irc, values):
                 peer = Peer(irc, '#send')
                 try:
@@ -126,7 +113,7 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='suda-live-browser-') as temp:
         root = Path(temp)
         certificate(root, args.openssl)
-        for legacy in (False, True):
-            directory = root / ('legacy' if legacy else 'empty')
+        for seeded in (False, True):
+            directory = root / ('seeded' if seeded else 'empty')
             directory.mkdir()
-            run(args, directory, root, legacy)
+            run(args, directory, root, seeded)

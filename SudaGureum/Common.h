@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <atomic>
 #include <bitset>
+#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <concepts>
@@ -53,6 +54,8 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
 #endif

@@ -1,0 +1,101 @@
+"""Exercise archive compatibility through server startup, sign-in, and IRC."""
+
+import argparse
+from contextlib import closing
+from pathlib import Path
+import socket
+import sqlite3
+import subprocess
+import tempfile
+
+from stage1_integration import certificate, check
+from stage2_integration import MappingIrc
+from stage3_auth import login, web_server
+from stage3_history import history, prepare
+
+
+def check_rejection(executable, directory, archive, irc, expected):
+    original = archive.read_bytes()
+    connections = len(irc.connections)
+    # An early HTTPS bind would fail on the reserved port before the archive diagnostic.
+    family = socket.AF_INET6 if socket.has_ipv6 else socket.AF_INET
+    with socket.socket(family) as reserved:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            reserved.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        reserved.bind(("::1" if family == socket.AF_INET6 else "127.0.0.1", 44444))
+        reserved.listen()
+        result = subprocess.run([executable, "--config", directory / "test.conf"], cwd=directory,
+                                capture_output=True, timeout=10)
+    diagnostic = (result.stderr + result.stdout).decode(errors="replace")
+    check(result.returncode != 0 and str(archive) in diagnostic, diagnostic)
+    for text in expected:
+        check(text.casefold() in diagnostic.casefold(), diagnostic)
+    check(archive.read_bytes() == original, "Rejected archive was modified")
+    check(len(irc.connections) == connections, "An IRC connection was opened on startup failure")
+
+
+def run(executable, directory, openssl):
+    certificate(directory, openssl)
+    irc = MappingIrc()
+    try:
+        values = prepare(executable, directory, irc, directory, "#archive")
+        archive = Path(values["data_path"]) / "Archive.db"
+        check(not archive.exists(), "Account setup unexpectedly created the archive")
+        with web_server(executable, directory, irc, values):
+            history(login(values), [])
+        archive.rename(directory / "fresh.db")
+
+        schema = Path(__file__).with_name("archive_0_2.sql").read_text(encoding="utf-8")
+        with closing(sqlite3.connect(archive)) as db:
+            db.executescript(schema)
+            db.execute("INSERT INTO Log(userId,serverName,channel,logTime,nickname,logType,message)"
+                       " VALUES(?,?,?,1,'Peer',5,'From 0.2')",
+                       (values["user_id"], values["irc_server_name"], values["irc_channel"]))
+            db.commit()
+        with web_server(executable, directory, irc, values):
+            history(login(values), [("Peer", "From 0.2")])
+
+        with closing(sqlite3.connect(archive)) as db:
+            db.execute("ALTER TABLE Log DROP COLUMN message")
+        check_rejection(executable, directory, archive, irc, ("Log", "message", "move"))
+        archive.rename(directory / "missing-column.db")
+
+        for statement, name in (("DROP INDEX OpenCollectionGap", "CollectionGap"),
+                                ("DROP TRIGGER SubmissionUpdated", "SubmissionUpdated")):
+            with closing(sqlite3.connect(archive)) as db:
+                db.executescript(schema)
+                db.execute(statement)
+            check_rejection(executable, directory, archive, irc, (name, "move"))
+            archive.rename(directory / f"missing-{name}.db")
+
+        for old, new, description in (
+                ("message TEXT", "message TEXT CHECK(length(message) < 10)", "restricted-messages"),
+                ("channel TEXT NOT NULL", "channel TEXT COLLATE NOCASE NOT NULL", "channel-collation"),
+                ("PRIMARY KEY(userId, serverName, channel, submissionId)",
+                 "PRIMARY KEY(userId, serverName, channel, submissionId) ON CONFLICT REPLACE", "duplicate-send")):
+            check(old in schema, f"Missing fixture definition for {description}")
+            with closing(sqlite3.connect(archive)) as db:
+                db.executescript(schema.replace(old, new, 1))
+            check_rejection(executable, directory, archive, irc, ("move",))
+            archive.rename(directory / f"{description}.db")
+
+        archive.touch()
+        check_rejection(executable, directory, archive, irc, ("move",))
+        archive.rename(directory / "empty-file.db")
+        archive.write_bytes(b"This is not a SQLite database.")
+        check_rejection(executable, directory, archive, irc, ())
+        archive.rename(directory / "unreadable.db")
+        with web_server(executable, directory, irc, values):
+            history(login(values), [])
+    finally:
+        irc.close()
+    print("PASS: fresh archive, populated 0.2 archive, startup rejection before services, and fresh-start sign-in")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path)
+    parser.add_argument("--openssl", default="openssl")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="sudagureum-archive-startup-") as temp:
+        run(args.executable.resolve(), Path(temp), args.openssl)

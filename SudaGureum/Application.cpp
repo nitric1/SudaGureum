@@ -771,6 +771,7 @@ namespace SudaGureum
 
         try // after logger setup
         {
+            ArchiveDB::instance();
             IrcClientPool pool;
             HttpServer server(44444, true);
             registerHttpResourceProcessors(server);

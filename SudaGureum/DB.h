@@ -9,9 +9,6 @@ namespace SudaGureum
     class ArchiveDB : public Singleton<ArchiveDB>
     {
     private:
-        static const std::string DBName;
-
-    private:
         ArchiveDB();
 
     public:
