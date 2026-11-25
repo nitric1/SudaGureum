@@ -90,11 +90,11 @@ namespace SudaGureum
         return archive_;
     }
 
-    SubmissionReservation User::submit(const std::string &id, const std::string &text)
+    SubmissionReservation User::submit(const Server &server, const ChannelRecord &record,
+        const std::string &id, const std::string &text)
     {
         recoverSubmissions();
-        const auto &server = *servers_.begin();
-        const auto &channel = server.catalog_.initialChannel_;
+        const auto &channel = record.channel_;
         auto result = archive_.reserveSubmission(server.name_, channel, id, text);
         if(!result.created_) return result;
         auto finish = [self = shared_from_this(), serverName = server.name_, channel, id](IrcClient::WriteOutcome outcome,
@@ -107,27 +107,25 @@ namespace SudaGureum
                 auto state = outcome == IrcClient::WriteOutcome::Written ? Submission::AwaitingFeedback :
                     outcome == IrcClient::WriteOutcome::Sent ? Submission::Sent :
                     outcome == IrcClient::WriteOutcome::Failed ? Submission::Failed : Submission::Unknown;
-                if(self->unpersistedUnknownSubmissions_.contains(id) &&
+                if(self->unpersistedUnknownSubmissions_.contains({serverName, channel, id}) &&
                     (state == Submission::Sent || state == Submission::AwaitingFeedback)) state = Submission::Unknown;
                 auto archiveId = self->archive_.finishSubmission(serverName, channel, id,
                     state, nickname, state == Submission::Unknown ? "Send outcome unknown" : error);
-                self->unpersistedUnknownSubmissions_.erase(id);
+                self->unpersistedUnknownSubmissions_.erase({serverName, channel, id});
                 if(archiveId) self->trackCollectionReceipt(serverName, channel, *archiveId, std::chrono::system_clock::now());
-                self->sendChanges_.emplace_back(++self->sendRevision_, id);
-                if(self->sendChanges_.size() > 100) self->sendChanges_.pop_front();
+                self->recordSendChange(serverName, channel, id);
             }
             catch(const std::exception &failure)
             {
                 Log::instance().error("Submission result write failed for user '{}': {}", self->userId_, failure.what());
                 // A rolled-back final transaction leaves no outgoing row and must not cause a retry.
                 std::lock_guard<std::mutex> lock(self->collectionStateLock_);
-                self->unpersistedUnknownSubmissions_[id] = nickname;
-                self->sendChanges_.emplace_back(++self->sendRevision_, id);
-                if(self->sendChanges_.size() > 100) self->sendChanges_.pop_front();
+                self->unpersistedUnknownSubmissions_[{serverName, channel, id}] = nickname;
+                self->recordSendChange(serverName, channel, id);
                 try
                 {
                     self->archive_.finishSubmission(serverName, channel, id, Submission::Unknown, nickname, "Send outcome unknown");
-                    self->unpersistedUnknownSubmissions_.erase(id);
+                    self->unpersistedUnknownSubmissions_.erase({serverName, channel, id});
                 }
                 catch(const std::exception &) {}
             }
@@ -143,7 +141,7 @@ namespace SudaGureum
             }
         };
         if(auto client = server.ircClient_.lock())
-            client->submitChannelMessage(channel, text, std::move(started), std::move(finish), id);
+            client->submitChannelMessage(channel, text, std::move(started), std::move(finish), id, record.id_);
         else finish(IrcClient::WriteOutcome::Failed, {}, "IRC connection is unavailable.");
         return result;
     }
@@ -156,26 +154,25 @@ namespace SudaGureum
         submissionsRecovered_ = true;
     }
 
-    std::optional<Submission> User::submission(const std::string &id)
+    std::optional<Submission> User::submission(const std::string &serverName, const std::string &channel, const std::string &id)
     {
         recoverSubmissions();
-        const auto &server = *servers_.begin();
         std::lock_guard<std::mutex> lock(collectionStateLock_);
-        if(auto pending = unpersistedUnknownSubmissions_.find(id); pending != unpersistedUnknownSubmissions_.end())
+        if(auto pending = unpersistedUnknownSubmissions_.find({serverName, channel, id}); pending != unpersistedUnknownSubmissions_.end())
         {
             try
             {
-                archive_.finishSubmission(server.name_, server.catalog_.initialChannel_, id, Submission::Unknown, pending->second, "Send outcome unknown");
+                archive_.finishSubmission(serverName, channel, id, Submission::Unknown, pending->second, "Send outcome unknown");
                 unpersistedUnknownSubmissions_.erase(pending);
             }
             catch(const std::exception &)
             {
-                auto result = archive_.submission(server.name_, server.catalog_.initialChannel_, id);
+                auto result = archive_.submission(serverName, channel, id);
                 if(result) { result->state_ = Submission::Unknown; result->error_ = "Send outcome unknown"; }
                 return result;
             }
         }
-        return archive_.submission(server.name_, server.catalog_.initialChannel_, id);
+        return archive_.submission(serverName, channel, id);
     }
 
     CollectionInfo User::collectionInfo(const std::string &serverName, const std::string &channel, std::optional<int64_t> afterGapId)
@@ -188,15 +185,13 @@ namespace SudaGureum
         return info;
     }
 
-    std::vector<Submission> User::recentSubmissions()
+    std::vector<Submission> User::recentSubmissions(const std::string &serverName, const std::string &channel)
     {
-        const auto &server = *servers_.begin();
-        const auto &channel = server.catalog_.initialChannel_;
         std::lock_guard<std::mutex> lock(collectionStateLock_);
         flushUnknownSubmissions();
-        auto attempts = archive_.recentSubmissions(server.name_, channel);
+        auto attempts = archive_.recentSubmissions(serverName, channel);
         for(auto &attempt : attempts)
-            if(unpersistedUnknownSubmissions_.contains(attempt.id_))
+            if(unpersistedUnknownSubmissions_.contains({serverName, channel, attempt.id_}))
             {
                 attempt.state_ = Submission::Unknown;
                 attempt.error_ = "Send outcome unknown";
@@ -206,35 +201,34 @@ namespace SudaGureum
 
     void User::flushUnknownSubmissions()
     {
-        const auto &server = *servers_.begin();
-        const auto &channel = server.catalog_.initialChannel_;
         for(auto it = unpersistedUnknownSubmissions_.begin(); it != unpersistedUnknownSubmissions_.end();)
         {
+            const auto &[serverName, channel, id] = it->first;
             try
             {
-                archive_.finishSubmission(server.name_, channel, it->first, Submission::Unknown, it->second, "Send outcome unknown");
+                archive_.finishSubmission(serverName, channel, id, Submission::Unknown, it->second, "Send outcome unknown");
                 it = unpersistedUnknownSubmissions_.erase(it);
             }
             catch(const std::exception &) { ++it; }
         }
     }
 
-    SubmissionChanges User::submissionChanges(int64_t after, size_t count)
+    SubmissionChanges User::submissionChanges(const std::string &serverName, const std::string &channel, int64_t after, size_t count)
     {
-        const auto &server = *servers_.begin();
-        const auto &channel = server.catalog_.initialChannel_;
         std::lock_guard<std::mutex> lock(collectionStateLock_);
         flushUnknownSubmissions();
-        auto changes = archive_.submissionChanges(server.name_, channel, after, count);
+        auto changes = archive_.submissionChanges(serverName, channel, after, count);
         // Readable reservations must expose the transport's unknown result even while writes are failing.
-        for(const auto &[id, nickname] : unpersistedUnknownSubmissions_)
+        for(const auto &[key, nickname] : unpersistedUnknownSubmissions_)
         {
+            const auto &[pendingServer, pendingChannel, id] = key;
+            if(pendingServer != serverName || pendingChannel != channel) continue;
             auto found = std::ranges::find(changes.submissions_, id, &Submission::id_);
             if(found != changes.submissions_.end())
             { found->state_ = Submission::Unknown; found->error_ = "Send outcome unknown"; }
             else if(changes.submissions_.size() < count)
             {
-                auto value = archive_.submission(server.name_, channel, id);
+                auto value = archive_.submission(serverName, channel, id);
                 if(value)
                 {
                     value->state_ = Submission::Unknown; value->error_ = "Send outcome unknown";
@@ -245,26 +239,33 @@ namespace SudaGureum
         return changes;
     }
 
-    bool User::sendAvailable()
+    bool User::sendAvailable(const std::string &serverName, const std::string &channel)
     {
         std::lock_guard<std::mutex> lock(collectionStateLock_);
-        const auto &server = *servers_.begin();
-        return sendAvailability_[{server.name_, server.catalog_.initialChannel_}];
+        return sendAvailability_[{serverName, channel}];
     }
 
-    std::string User::sendFeedback()
+    std::string User::sendFeedback(const std::string &serverName, const std::string &channel)
     {
         std::lock_guard<std::mutex> lock(collectionStateLock_);
-        return sendFeedback_;
+        return sendStates_[{serverName, channel}].feedback_;
     }
 
-    std::pair<uint64_t, std::vector<std::string>> User::sendChanges(uint64_t after)
+    void User::recordSendChange(const std::string &serverName, const std::string &channel, const std::string &id)
+    {
+        auto &state = sendStates_[{serverName, channel}];
+        state.changes_.emplace_back(++state.revision_, id);
+        if(state.changes_.size() > 100) state.changes_.pop_front();
+    }
+
+    std::pair<uint64_t, std::vector<std::string>> User::sendChanges(const std::string &serverName, const std::string &channel, uint64_t after)
     {
         std::lock_guard<std::mutex> lock(collectionStateLock_);
+        const auto &state = sendStates_[{serverName, channel}];
         std::set<std::string> unique;
-        for(const auto &[revision, id] : sendChanges_)
+        for(const auto &[revision, id] : state.changes_)
             if(revision > after) unique.insert(id);
-        return {sendRevision_, {unique.begin(), unique.end()}};
+        return {state.revision_, {unique.begin(), unique.end()}};
     }
 
     void User::onIrcClientCreate(IrcClient &ircClient)
@@ -313,18 +314,18 @@ namespace SudaGureum
         auto client = args.ircClient_.lock();
         auto info = client ? serverInfo(client.get()) : nullptr;
         if(!info) return;
-        const auto &channel = info->catalog_.initialChannel_;
         if(!args.rejectedSubmission_.empty())
         {
+            const auto record = std::ranges::find(info->catalog_.channels_, args.rejectedChannelId_, &ChannelRecord::id_);
+            if(record == info->catalog_.channels_.end()) return;
             try
             {
                 std::lock_guard<std::mutex> lock(collectionStateLock_);
-                if(auto value = archive_.submission(info->name_, channel, args.rejectedSubmission_))
+                if(auto value = archive_.submission(info->name_, record->channel_, args.rejectedSubmission_))
                 {
-                    archive_.finishSubmission(info->name_, channel, value->id_, Submission::Failed, value->nickname_,
+                    archive_.finishSubmission(info->name_, record->channel_, value->id_, Submission::Failed, value->nickname_,
                         "IRC rejected the message: " + args.text_);
-                    sendChanges_.emplace_back(++sendRevision_, value->id_);
-                    if(sendChanges_.size() > 100) sendChanges_.pop_front();
+                    recordSendChange(info->name_, record->channel_, value->id_);
                     return;
                 }
             }
@@ -333,11 +334,10 @@ namespace SudaGureum
                 Log::instance().error("Late IRC rejection could not be saved for user '{}': {}", userId_, error.what());
             }
         }
-        const bool relevant = std::ranges::any_of(args.params_, [client, &channel](const auto &parameter)
-            { return client->sameChannel(parameter, channel); });
-        if(!relevant) return;
         std::lock_guard<std::mutex> lock(collectionStateLock_);
-        sendFeedback_ = "IRC channel feedback (not attributed to a send): " + args.text_;
+        for(const auto &channel : info->catalog_.channels_)
+            if(!args.target_.empty() && client->sameChannel(args.target_, channel.channel_))
+                sendStates_[{info->name_, channel.channel_}].feedback_ = "IRC channel feedback (not attributed to a send): " + args.text_;
     }
 
     void User::onIrcClientJoinChannel(const IrcClient::JoinChannelArgs &args)
@@ -459,9 +459,8 @@ namespace SudaGureum
                 if(echo.matched_)
                 {
                     if(echo.insertedId_) trackCollectionReceipt(info->name_, *channel, *echo.insertedId_, logLine.time_);
-                    ircClient->confirmSubmissionEcho(args.attempt_, echo.submissionId_);
-                    sendChanges_.emplace_back(++sendRevision_, echo.submissionId_);
-                    if(sendChanges_.size() > 100) sendChanges_.pop_front();
+                    ircClient->confirmSubmissionEcho(args.attempt_, *channel, echo.submissionId_);
+                    recordSendChange(info->name_, *channel, echo.submissionId_);
                     return;
                 }
             }

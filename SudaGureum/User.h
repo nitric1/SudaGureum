@@ -72,18 +72,20 @@ namespace SudaGureum
         Archive &archive();
         CollectionInfo collectionInfo(const std::string &serverName, const std::string &channel,
             std::optional<int64_t> afterGapId = std::nullopt);
-        SubmissionReservation submit(const std::string &id, const std::string &text);
-        std::optional<Submission> submission(const std::string &id);
-        std::vector<Submission> recentSubmissions();
-        SubmissionChanges submissionChanges(int64_t after, size_t count);
-        bool sendAvailable();
-        std::string sendFeedback();
-        std::pair<uint64_t, std::vector<std::string>> sendChanges(uint64_t after);
+        SubmissionReservation submit(const Server &server, const ChannelRecord &channel,
+            const std::string &id, const std::string &text);
+        std::optional<Submission> submission(const std::string &serverName, const std::string &channel, const std::string &id);
+        std::vector<Submission> recentSubmissions(const std::string &serverName, const std::string &channel);
+        SubmissionChanges submissionChanges(const std::string &serverName, const std::string &channel, int64_t after, size_t count);
+        bool sendAvailable(const std::string &serverName, const std::string &channel);
+        std::string sendFeedback(const std::string &serverName, const std::string &channel);
+        std::pair<uint64_t, std::vector<std::string>> sendChanges(const std::string &serverName, const std::string &channel, uint64_t after);
 
     private:
         void onIrcClientCreate(IrcClient &ircClient);
         void recoverSubmissions();
         void flushUnknownSubmissions(); // Caller holds collectionStateLock_.
+        void recordSendChange(const std::string &serverName, const std::string &channel, const std::string &id); // Caller holds collectionStateLock_.
         void onIrcClientConnect(std::weak_ptr<IrcClient> ircClient);
         void onIrcClientDisconnect(std::weak_ptr<IrcClient> ircClient);
         void updateCollection(const Server &server, const std::string &channel, std::optional<bool> active);
@@ -107,10 +109,14 @@ namespace SudaGureum
         std::set<std::pair<std::string, std::string>> collectingChannels_;
         std::mutex collectionStateLock_;
         std::map<std::pair<std::string, std::string>, bool> sendAvailability_;
-        std::string sendFeedback_;
-        uint64_t sendRevision_ = 0;
-        std::deque<std::pair<uint64_t, std::string>> sendChanges_;
-        std::map<std::string, std::string> unpersistedUnknownSubmissions_;
+        struct SendState
+        {
+            std::string feedback_;
+            uint64_t revision_ = 0;
+            std::deque<std::pair<uint64_t, std::string>> changes_;
+        };
+        std::map<std::pair<std::string, std::string>, SendState> sendStates_;
+        std::map<std::tuple<std::string, std::string, std::string>, std::string> unpersistedUnknownSubmissions_;
         std::map<std::pair<std::string, std::string>, std::deque<CollectionTransition>> pendingCollection_;
     };
 

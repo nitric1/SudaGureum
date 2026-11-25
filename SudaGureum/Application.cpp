@@ -133,10 +133,60 @@ namespace SudaGureum
                 { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
         }
 
+        bool onlyParameters(const HttpRequest::Queries &parameters, const std::set<std::string, LessCaseInsensitive> &allowed)
+        {
+            return std::ranges::all_of(parameters, [&parameters, &allowed](const auto &parameter)
+                { return allowed.contains(parameter.first) && parameters.count(parameter.first) == 1; });
+        }
+
+        struct Conversation
+        {
+            const User::Server *server_;
+            const ChannelRecord *channel_;
+        };
+
+        std::optional<Conversation> resolveConversation(const User &user, const HttpRequest::Queries &parameters,
+            HttpResponse &response)
+        {
+            std::optional<int64_t> selected;
+            if(auto parameter = parameters.find("channel"); parameter != parameters.end())
+            {
+                int64_t id = 0;
+                const auto &value = parameter->second;
+                const auto parsed = std::from_chars(value.data(), value.data() + value.size(), id);
+                if(parameters.count("channel") != 1 || value.empty() ||
+                    !std::ranges::all_of(value, [](char c) { return c >= '0' && c <= '9'; }) ||
+                    parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || id <= 0)
+                {
+                    submissionResponse(response, 400, std::nullopt, "Invalid channel reference."); return std::nullopt;
+                }
+                selected = id;
+            }
+            if(!user.servers().empty())
+            {
+                const auto &server = *user.servers().begin();
+                for(const auto &channel : server.catalog_.channels_)
+                    if(selected ? channel.id_ == *selected : channel.channel_ == server.catalog_.initialChannel_)
+                        return Conversation{&server, &channel};
+            }
+            submissionResponse(response, 404, std::nullopt, "Channel not found.");
+            return std::nullopt;
+        }
+
+        std::string historyUrl(std::optional<int64_t> channel, std::optional<int64_t> before = std::nullopt)
+        {
+            std::string target = "/history";
+            if(before) target += "?before=" + std::to_string(*before);
+            if(channel) target += std::string(before ? "&" : "?") + "channel=" + std::to_string(*channel);
+            return target;
+        }
+
         const std::string HistoryScript = R"JS('use strict';
 (() => {
   const form = document.getElementById('composer');
   if (!form) return;
+  const channel = form.elements.channel.value;
+  const latestUrl = form.dataset.latest;
   const draft = document.getElementById('draft');
   const send = document.getElementById('send');
   const feedback = document.getElementById('send-status');
@@ -169,7 +219,7 @@ namespace SudaGureum
     if (following) { unread = 0; showArrivals(); }
   }, {passive: true});
   arrivals.addEventListener('click', () => {
-    if (earlier) { window.location.assign('/history'); return; }
+    if (earlier) { window.location.assign(latestUrl); return; }
     following = true; unread = 0; showArrivals();
     window.scrollTo(0, document.documentElement.scrollHeight);
   });
@@ -264,7 +314,7 @@ namespace SudaGureum
     recoveries.add(button.dataset.recoverId);
     button.addEventListener('click', async () => {
       try {
-        const result = await readResult(await fetch('/submission?id=' + button.dataset.recoverId, {cache: 'no-store'}));
+        const result = await readResult(await fetch('/submission?' + new URLSearchParams({channel, id: button.dataset.recoverId}), {cache: 'no-store'}));
         if (stopped) return;
         draft.value = result.text; ++revision; save(); draft.focus();
       } catch (error) { show(error.message); }
@@ -284,7 +334,7 @@ namespace SudaGureum
     posting = true; save(); updateSend(); show('Sending…');
     try {
       const result = await readResult(await fetch('/send', {method: 'POST', cache: 'no-store',
-        body: new URLSearchParams({id: pending.id, text: pending.text, csrf: form.elements.csrf.value})}));
+        body: new URLSearchParams({channel, id: pending.id, text: pending.text, csrf: form.elements.csrf.value})}));
       posting = false;
       if (!stopped) settle(result);
     } catch (error) {
@@ -301,7 +351,7 @@ namespace SudaGureum
     const deadline = setTimeout(() => activePoll.abort(), 15000);
     const requestedPending = !posting && pending ? pending.id : '';
     try {
-      const query = new URLSearchParams({after: cursor, revision: sendRevision, collection_after: collectionCursor});
+      const query = new URLSearchParams({channel, after: cursor, revision: sendRevision, collection_after: collectionCursor});
       if (requestedPending) query.set('pending', requestedPending);
       const result = await readResult(await fetch('/updates?' + query, {cache: 'no-store', signal: activePoll.signal}));
       if (stopped) return;
@@ -417,7 +467,7 @@ namespace SudaGureum
             }
         }
 
-        std::string collectionGapHtml(const CollectionGap &gap)
+        std::string collectionGapHtml(const CollectionGap &gap, std::optional<int64_t> channel = std::nullopt)
         {
             auto utc = [](std::chrono::system_clock::time_point time)
             {
@@ -431,21 +481,21 @@ namespace SudaGureum
             if(gap.afterMessageId_ == 0) body += "Before the first archived message.";
             else
             {
-                const auto target = gap.afterMessageId_ == std::numeric_limits<int64_t>::max() ? std::string("/history") :
-                    "/history?before=" + std::to_string(gap.afterMessageId_ + 1);
-                body += "<a href=\"" + target + "\">Messages before this interruption</a>";
+                const auto target = historyUrl(channel, gap.afterMessageId_ == std::numeric_limits<int64_t>::max() ?
+                    std::nullopt : std::optional(gap.afterMessageId_ + 1));
+                body += "<a href=\"" + htmlText(target) + "\">Messages before this interruption</a>";
             }
             return body + "</li>";
         }
 
-        std::string collectionHtml(const CollectionInfo &collection)
+        std::string collectionHtml(const CollectionInfo &collection, std::optional<int64_t> channel = std::nullopt)
         {
             std::string body = "<section aria-label=\"Collection status\"><p id=\"collection-status\">" +
                 collectionStatusText(collection.state_) + "</p></section>";
             body += "<section id=\"collection-interruptions\" aria-label=\"Collection interruptions\"" +
                 std::string(collection.gaps_.empty() ? " hidden" : "") + "><h3>Collection interruptions (UTC)</h3>"
                 "<p>Messages sent while collection was stopped may be missing.</p><ol id=\"collection-gaps\">";
-            for(const auto &gap : collection.gaps_) body += collectionGapHtml(gap);
+            for(const auto &gap : collection.gaps_) body += collectionGapHtml(gap, channel);
             return body + "</ol></section>";
         }
 
@@ -457,8 +507,7 @@ namespace SudaGureum
                 {
                     body += "<li data-channel-id=\"" + std::to_string(channel.id_) + "\">";
                     const auto label = htmlText(server.name_) + " / " + htmlText(channel.channel_);
-                    body += channel.channel_ == server.catalog_.initialChannel_ ?
-                        "<a href=\"/history\">" + label + "</a>" : label;
+                    body += "<a href=\"" + historyUrl(channel.id_) + "\">" + label + "</a>";
                     body += channel.desiredMembership_ ? " (selected for automatic join)</li>" : " (archived)</li>";
                 }
             return body + "</ul></section>";
@@ -473,31 +522,37 @@ namespace SudaGureum
                 redirect(response, "/login");
                 return;
             }
-            std::optional<int64_t> beforeId;
-            if(!request.queries_.empty())
+            const auto conversation = resolveConversation(*user, request.queries_, response);
+            if(!conversation)
             {
-                constexpr auto invalidLink = "<p>This history link is invalid.</p>"
-                    "<p><a href=\"/history\">Refresh to latest</a></p>";
-                auto boundary = request.queries_.find("before");
+                webResponse(response, response.status_, "<p>This history link is invalid.</p>"
+                    "<p><a href=\"/history\">Refresh to latest</a></p><p><a href=\"/channels\">Channels</a></p>");
+                return;
+            }
+            const auto &server = *conversation->server_;
+            const auto &record = *conversation->channel_;
+            const auto &channel = record.channel_;
+            const auto selector = request.queries_.contains("channel") ? std::optional(record.id_) : std::nullopt;
+            const auto latestUrl = historyUrl(selector);
+            std::optional<int64_t> beforeId;
+            if(!onlyParameters(request.queries_, {"channel", "before"}))
+            {
+                webResponse(response, 400, "<p>This history link is invalid.</p><p><a href=\"" +
+                    htmlText(latestUrl) + "\">Refresh to latest</a></p>"); return;
+            }
+            if(auto boundary = request.queries_.find("before"); boundary != request.queries_.end())
+            {
                 int64_t id = 0;
-                if(request.queries_.size() != 1 || boundary == request.queries_.end() ||
-                    boundary->second.empty() || !std::ranges::all_of(boundary->second,
-                        [](char c) { return c >= '0' && c <= '9'; }))
-                {
-                    webResponse(response, 400, invalidLink);
-                    return;
-                }
                 const auto &text = boundary->second;
-                auto parsed = std::from_chars(text.data(), text.data() + text.size(), id);
-                if(parsed.ec != std::errc() || parsed.ptr != text.data() + text.size() || id <= 0)
+                const auto parsed = std::from_chars(text.data(), text.data() + text.size(), id);
+                if(text.empty() || !std::ranges::all_of(text, [](char c) { return c >= '0' && c <= '9'; }) ||
+                    parsed.ec != std::errc() || parsed.ptr != text.data() + text.size() || id <= 0)
                 {
-                    webResponse(response, 400, invalidLink);
-                    return;
+                    webResponse(response, 400, "<p>This history link is invalid.</p><p><a href=\"" +
+                        htmlText(latestUrl) + "\">Refresh to latest</a></p>"); return;
                 }
                 beforeId = id;
             }
-            const auto &server = *user->servers().begin();
-            const auto &channel = server.catalog_.initialChannel_;
             // Capture revisions before the rendered reads so concurrent changes remain eligible for the first poll.
             const auto initialRevision = user->archive().submissionChanges(server.name_, channel, 0, 0).revision_;
             const auto latest = beforeId ? user->archive().readRecentMessages(server.name_, channel, 1) : std::vector<LogLine>{};
@@ -510,15 +565,16 @@ namespace SudaGureum
             const auto cursor = beforeId ? (latest.empty() ? 0 : latest.back().id_) : (messages.empty() ? 0 : messages.back().id_);
             std::string body = "<p>Signed in as " + htmlText(context.userId()) + "</p><h2>" +
                 htmlText(server.name_) + " / " + htmlText(channel) + "</h2>"
-                "<p><a href=\"/history\">Refresh to latest</a></p>"
+                "<p><a href=\"" + htmlText(latestUrl) + "\">Refresh to latest</a></p>"
                 "<form id=\"sign-out\" method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>";
             body += channelListHtml(*user);
             const auto collection = user->collectionInfo(server.name_, channel);
             body += "<div id=\"collection\" data-cursor=\"" + std::to_string(collection.gaps_.empty() ? 0 : collection.gaps_.back().id_) +
-                "\">" + collectionHtml(collection) + "</div>";
+                "\">" + collectionHtml(collection, selector) + "</div>";
             body += "<section aria-label=\"Send a message\"><h3>Send to " + htmlText(channel) + "</h3>"
                 "<form id=\"composer\" method=\"post\" action=\"/send\" data-scope=\"" +
-                htmlText(context.userId() + ":" + server.name_ + ":" + channel) + "\">"
+                htmlText(context.userId() + ":" + server.name_ + ":" + channel) + "\" data-latest=\"" + htmlText(latestUrl) + "\">"
+                "<input type=\"hidden\" name=\"channel\" value=\"" + std::to_string(record.id_) + "\">"
                 "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
                 "<p><label>Message <input id=\"draft\" name=\"text\" autocomplete=\"off\" required></label></p>"
                 "<button id=\"send\" type=\"submit\" disabled>Send</button>"
@@ -539,7 +595,7 @@ namespace SudaGureum
                 "<thead><tr><th>Received (UTC)</th><th>Nickname</th><th>Message</th></tr></thead><tbody>";
             for(const auto &message : messages) historyTable += historyRowHtml(message);
             historyTable += "</tbody></table>";
-            const auto attempts = user->recentSubmissions();
+            const auto attempts = user->recentSubmissions(server.name_, channel);
             if(!attempts.empty())
             {
                 body += "<section aria-label=\"Send attempts\"><h3>Send attempts needing attention (up to 100)</h3><ul>";
@@ -552,7 +608,7 @@ namespace SudaGureum
                 body += "</ul></section>";
             }
             if(hasEarlier)
-                body += "<p><a href=\"/history?before=" + std::to_string(messages.front().id_) + "\">Earlier messages</a></p>";
+                body += "<p><a href=\"" + htmlText(historyUrl(selector, messages.front().id_)) + "\">Earlier messages</a></p>";
             body += historyTable;
             webResponse(response, 200, body);
             response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self';"
@@ -825,7 +881,7 @@ namespace SudaGureum
                 UserContext context;
                 if(!context.authorize(requestSession(request)))
                 {
-                    submissionResponse(response, 401, std::nullopt, "Sign in to view channels."); return true;
+                    redirect(response, "/login"); return true;
                 }
                 if(!request.queries_.empty())
                 {
@@ -847,9 +903,11 @@ namespace SudaGureum
                 }
                 int64_t after = 0, revision = 0, collectionAfter = 0;
                 std::string pending;
-                bool valid = request.queries_.contains("after") && request.queries_.contains("revision");
+                bool valid = request.queries_.contains("after") && request.queries_.contains("revision") &&
+                    onlyParameters(request.queries_, {"channel", "after", "revision", "collection_after", "pending"});
                 for(const auto &[key, value] : request.queries_)
                 {
+                    if(key == "channel") continue;
                     if(key == "pending") { pending = value; valid = valid && validSubmissionId(value); }
                     else if(key == "after" || key == "revision" || key == "collection_after")
                     {
@@ -867,14 +925,16 @@ namespace SudaGureum
                 try
                 {
                     auto user = Users::instance().user(context.userId());
-                    const auto &server = *user->servers().begin();
-                    const auto &channel = server.catalog_.initialChannel_;
+                    const auto conversation = resolveConversation(*user, request.queries_, response);
+                    if(!conversation) return true;
+                    const auto &server = *conversation->server_;
+                    const auto &channel = conversation->channel_->channel_;
                     constexpr size_t pageSize = 100;
                     auto messages = user->archive().readLaterMessages(server.name_, channel, after, pageSize + 1);
                     const auto more = messages.size() > pageSize;
                     if(more) messages.pop_back();
-                    auto changes = user->submissionChanges(revision, pageSize);
-                    const auto pendingResult = pending.empty() ? std::optional<Submission>{} : user->submission(pending);
+                    auto changes = user->submissionChanges(server.name_, channel, revision, pageSize);
+                    const auto pendingResult = pending.empty() ? std::optional<Submission>{} : user->submission(server.name_, channel, pending);
                     if(pendingResult)
                     {
                         auto found = std::ranges::find(changes.submissions_, pending, &Submission::id_);
@@ -900,15 +960,16 @@ namespace SudaGureum
                     { json.StartObject(); writeSubmission(json, attempt); json.EndObject(); }
                     json.EndArray();
                     json.Key("pending_missing"); json.Bool(!pending.empty() && !pendingResult);
-                    json.Key("available"); json.Bool(user->sendAvailable());
-                    json.Key("feedback"); json.String(user->sendFeedback());
+                    json.Key("available"); json.Bool(user->sendAvailable(server.name_, channel));
+                    json.Key("feedback"); json.String(user->sendFeedback(server.name_, channel));
                     const auto collection = user->collectionInfo(server.name_, channel, collectionAfter);
                     json.Key("collection_status"); json.String(collectionStatusText(collection.state_));
                     json.Key("gaps"); json.StartArray();
                     for(const auto &gap : collection.gaps_)
                     {
                         json.StartObject(); json.Key("id"); json.String(std::to_string(gap.id_));
-                        json.Key("html"); json.String(collectionGapHtml(gap)); json.EndObject();
+                        json.Key("html"); json.String(collectionGapHtml(gap, request.queries_.contains("channel") ?
+                            std::optional(conversation->channel_->id_) : std::nullopt)); json.EndObject();
                     }
                     json.EndArray();
                     json.Key("collection_cursor"); json.String(std::to_string(collection.gaps_.empty() ? collectionAfter : collection.gaps_.back().id_));
@@ -931,24 +992,34 @@ namespace SudaGureum
                     submissionResponse(response, 401, std::nullopt, "Sign in to continue.");
                 else
                 {
+                    if(!onlyParameters(request.queries_, {"channel", "after"}))
+                    {
+                        submissionResponse(response, 400, std::nullopt, "Invalid send revision."); return true;
+                    }
                     uint64_t after = 0;
                     if(auto query = request.queries_.find("after"); query != request.queries_.end())
                     {
-                        auto parsed = std::from_chars(query->second.data(), query->second.data() + query->second.size(), after);
-                        if(parsed.ec != std::errc{} || parsed.ptr != query->second.data() + query->second.size())
+                        const auto &value = query->second;
+                        const auto parsed = std::from_chars(value.data(), value.data() + value.size(), after);
+                        if(value.empty() || !std::ranges::all_of(value, [](char c) { return c >= '0' && c <= '9'; }) ||
+                            parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size())
                         {
                             submissionResponse(response, 400, std::nullopt, "Invalid send revision."); return true;
                         }
                     }
+                    auto user = Users::instance().user(context.userId());
+                    const auto conversation = resolveConversation(*user, request.queries_, response);
+                    if(!conversation) return true;
+                    const auto &server = *conversation->server_;
+                    const auto &channel = conversation->channel_->channel_;
                     webResponse(response, 200, "");
                     response.headers_["Content-Type"] = "application/json; charset=UTF-8";
-                    auto user = Users::instance().user(context.userId());
                     rapidjson::StringBuffer buffer;
                     rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
                     json.StartObject();
-                    json.Key("available"); json.Bool(user->sendAvailable());
-                    json.Key("feedback"); json.String(user->sendFeedback());
-                    const auto [revision, changes] = user->sendChanges(after);
+                    json.Key("available"); json.Bool(user->sendAvailable(server.name_, channel));
+                    json.Key("feedback"); json.String(user->sendFeedback(server.name_, channel));
+                    const auto [revision, changes] = user->sendChanges(server.name_, channel, after);
                     json.Key("revision"); json.String(std::to_string(revision));
                     json.Key("changed_ids"); json.StartArray();
                     for(const auto &id : changes) json.String(id);
@@ -1000,8 +1071,8 @@ namespace SudaGureum
                 {
                     submissionResponse(response, 401, std::nullopt, "Sign in to send."); return true;
                 }
-                if(!request.queries_.empty() || request.form_.size() != 3 || request.form_.count("id") != 1 ||
-                    request.form_.count("text") != 1 || request.form_.count("csrf") != 1)
+                if(!request.queries_.empty() || !onlyParameters(request.form_, {"channel", "id", "text", "csrf"}) ||
+                    request.form_.count("id") != 1 || request.form_.count("text") != 1 || request.form_.count("csrf") != 1)
                 {
                     submissionResponse(response, 400, std::nullopt, "Provide one message and submission ID."); return true;
                 }
@@ -1012,7 +1083,9 @@ namespace SudaGureum
                 const auto &id = request.form_.find("id")->second;
                 const auto &text = request.form_.find("text")->second;
                 auto user = Users::instance().user(context.userId());
-                const auto &channel = user->servers().begin()->catalog_.initialChannel_;
+                const auto conversation = resolveConversation(*user, request.form_, response);
+                if(!conversation) return true;
+                const auto &channel = conversation->channel_->channel_;
                 bool valid = validSubmissionId(id) && !text.empty() &&
                     text.find_first_of(std::string("\0\r\n\x01", 4)) == std::string::npos;
                 try { decodeUtf8(text); } catch(const std::exception &) { valid = false; }
@@ -1023,7 +1096,7 @@ namespace SudaGureum
                 }
                 try
                 {
-                    const auto result = user->submit(id, text);
+                    const auto result = user->submit(*conversation->server_, *conversation->channel_, id, text);
                     submissionResponse(response, result.conflict_ ? 409 : result.submission_.state_ == Submission::Pending ? 202 : 200,
                         result.submission_, result.conflict_ ? "This submission ID already belongs to different text." : "");
                 }
@@ -1042,15 +1115,17 @@ namespace SudaGureum
                 {
                     submissionResponse(response, 401, std::nullopt, "Sign in to read a send result."); return true;
                 }
-                if(request.queries_.size() != 1 || request.queries_.count("id") != 1 ||
+                if(!onlyParameters(request.queries_, {"channel", "id"}) || request.queries_.count("id") != 1 ||
                     !validSubmissionId(request.queries_.find("id")->second))
                 {
                     submissionResponse(response, 400, std::nullopt, "Provide one submission ID."); return true;
                 }
                 auto user = Users::instance().user(context.userId());
+                const auto conversation = resolveConversation(*user, request.queries_, response);
+                if(!conversation) return true;
                 try
                 {
-                    auto result = user->submission(request.queries_.find("id")->second);
+                    auto result = user->submission(conversation->server_->name_, conversation->channel_->channel_, request.queries_.find("id")->second);
                     submissionResponse(response, result ? 200 : 404, result, result ? "" : "Submission not found.");
                 }
                 catch(const std::exception &) { submissionResponse(response, 503, std::nullopt, "Send outcome unknown"); }

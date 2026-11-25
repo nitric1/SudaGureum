@@ -13,6 +13,47 @@ namespace SudaGureum
 {
     namespace
     {
+        std::string feedbackTarget(const IrcMessage &message)
+        {
+            const bool numeric = (message.command_.size() == 3 && message.command_[0] >= '4' && message.command_[0] <= '5') ||
+                message.command_ == "716";
+            if(!numeric && message.command_ != "FAIL") return {};
+            const size_t targetIndex = message.command_ == "FAIL" ? 2 : 1;
+            // A final description is free-form text, even when it looks exactly like a channel name.
+            return message.params_.size() > targetIndex + 1 ? message.params_[targetIndex] : std::string{};
+        }
+
+        std::string compactHex(const std::string &hex)
+        {
+            std::array<uint8_t, 16> bytes{};
+            if(hex.size() != bytes.size() * 2) return {};
+            for(size_t i = 0; i < bytes.size(); ++i)
+            {
+                unsigned int byte = 0;
+                const auto parsed = std::from_chars(hex.data() + i * 2, hex.data() + i * 2 + 2, byte, 16);
+                if(parsed.ec != std::errc{} || parsed.ptr != hex.data() + i * 2 + 2) return {};
+                bytes[i] = static_cast<uint8_t>(byte);
+            }
+            auto result = encodeBase64(bytes).substr(0, 22);
+            std::replace(result.begin(), result.end(), '+', '-');
+            std::replace(result.begin(), result.end(), '/', '_');
+            return result;
+        }
+
+        std::string expandHex(std::string compact)
+        {
+            if(compact.size() != 22 || !std::ranges::all_of(compact, [](unsigned char c)
+                { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') || c == '-' || c == '_'; })) return {};
+            const auto original = compact;
+            std::replace(compact.begin(), compact.end(), '-', '+');
+            std::replace(compact.begin(), compact.end(), '_', '/');
+            const auto bytes = decodeBase64(compact + "==");
+            std::string hex;
+            for(auto byte : bytes) hex += std::format("{:02x}", byte);
+            return compactHex(hex) == original ? hex : std::string{};
+        }
+
         void print(const std::wstring &wstr)
         {
 #ifdef _WIN32
@@ -134,6 +175,7 @@ namespace SudaGureum
         bool uncertain_ = false;
         bool echoConfirmed_ = false;
         std::string submissionId_;
+        int64_t channelId_ = 0;
     };
 
     std::string IrcClient::getNicknameFromPrefix(std::string prefix)
@@ -343,10 +385,10 @@ namespace SudaGureum
     }
 
     void IrcClient::submitChannelMessage(std::string target, std::string message, SubmissionStartCallback started,
-        SubmissionCallback callback, std::string submissionId)
+        SubmissionCallback callback, std::string submissionId, int64_t channelId)
     {
         asio::post(ioc_, [self = shared_from_this(), target = std::move(target), message = std::move(message),
-            callback = std::move(callback), started = std::move(started), submissionId = std::move(submissionId)]() mutable
+            callback = std::move(callback), started = std::move(started), submissionId = std::move(submissionId), channelId]() mutable
         {
             auto line = encodeMessage(IrcMessage("PRIVMSG", {target, message})) + "\r\n";
             if(line.size() > 512)
@@ -367,6 +409,7 @@ namespace SudaGureum
             write->callback_ = std::move(callback);
             write->started_ = std::move(started);
             write->submissionId_ = std::move(submissionId);
+            write->channelId_ = channelId;
             {
                 std::lock_guard<std::mutex> lock(self->bufferWriteLock_);
                 self->bufferToWrite_.push_back(write);
@@ -401,10 +444,11 @@ namespace SudaGureum
         startAttempt();
     }
 
-    void IrcClient::confirmSubmissionEcho(const std::string &attempt, const std::string &id)
+    void IrcClient::confirmSubmissionEcho(const std::string &attempt, const std::string &channel, const std::string &id)
     {
         // Called only from the IRC event path after the archive consumed the exact echo reservation.
-        if(awaitingResponse_ && attempt_ && attempt_->echoScope_ == attempt && awaitingResponse_->submissionId_ == id)
+        if(awaitingResponse_ && attempt_ && attempt_->echoScope_ == attempt && awaitingResponse_->submissionId_ == id &&
+            sameChannel(awaitingResponse_->target_, channel))
         {
             awaitingResponse_->echoConfirmed_ = true;
             awaitingResponse_->uncertain_ = false;
@@ -423,7 +467,7 @@ namespace SudaGureum
         channelModes_ = {};
         channelTypes_.clear();
         nicknamePrefixMap_ = DefaultNicknamePrefixMap;
-        plainAttributionSafe_ = true;
+        ambiguousFeedbackChannels_.clear();
         channels_.clear();
         cancelJoinRequests();
         {
@@ -557,8 +601,11 @@ namespace SudaGureum
             message->nickname_ = nickname_;
             if(message->callback_)
             {
-                message->barrier_ = attempt->echoScope_ + (message->submissionId_.empty() ?
-                    "-" + std::to_string(attempt->sendOrder_) : message->submissionId_);
+                // Fixed widths retain both random identities and the full channel identity within the 64-byte label limit.
+                const auto submission = compactHex(message->submissionId_);
+                message->barrier_ = message->channelId_ > 0 && !submission.empty() ?
+                    compactHex(attempt->echoScope_) + std::format("{:016x}", message->channelId_) + submission :
+                    attempt->echoScope_ + "-" + std::to_string(attempt->sendOrder_);
                 if(attempt->labelsEnabled_) message->line_ = "@label=" + message->barrier_ + " " + message->line_;
             }
             activeWrite_ = message;
@@ -771,7 +818,9 @@ namespace SudaGureum
         auto message = std::move(awaitingResponse_);
         if(!message) return;
         responseTimer_.cancel();
-        if(timeout) plainAttributionSafe_ = false;
+        if(timeout && !std::ranges::any_of(ambiguousFeedbackChannels_, [this, &message](const auto &channel)
+            { return sameChannel(channel, message->target_); }))
+            ambiguousFeedbackChannels_.push_back(message->target_);
         if(!message->rejected_)
             message->callback_(message->uncertain_ ? WriteOutcome::Unknown : WriteOutcome::Sent,
                 message->nickname_, message->uncertain_ ? "Send outcome unknown" : "");
@@ -791,8 +840,8 @@ namespace SudaGureum
             correlated = true;
         }
         if(!current) return false;
-        const size_t targetIndex = message.command_ == "FAIL" ? 2 : 1;
-        const bool target = message.params_.size() > targetIndex && sameChannel(message.params_[targetIndex], current->target_);
+        const auto destination = feedbackTarget(message);
+        const bool target = !destination.empty() && sameChannel(destination, current->target_);
         if(message.command_ == "FAIL" && (message.params_.empty() || message.params_[0] != "PRIVMSG")) return false;
         if(!target && !correlated) return false;
         // Only explicit send rejections inside an uninterrupted plain-IRC window can be attributed.
@@ -800,7 +849,9 @@ namespace SudaGureum
             message.command_ == "401" || message.command_ == "407" || message.command_ == "411" ||
             message.command_ == "412" || message.command_ == "413" || message.command_ == "414" ||
             message.command_ == "415" || message.command_ == "716" || message.command_ == "FAIL";
-        if(correlated || (label.empty() && plainAttributionSafe_ && target && explicitRejection))
+        const bool plainAttributionSafe = !std::ranges::any_of(ambiguousFeedbackChannels_, [this, &current](const auto &channel)
+            { return sameChannel(channel, current->target_); });
+        if(correlated || (label.empty() && plainAttributionSafe && target && explicitRejection))
         {
             current->rejected_ = true;
             current->callback_(WriteOutcome::Failed, current->nickname_, "IRC rejected the message: " +
@@ -850,16 +901,18 @@ namespace SudaGureum
             message.command_ == "716" || message.command_ == "FAIL")
         {
             std::string rejected;
-            const std::string &prefix = attempt_->echoScope_;
-            if(attempt_->labelsEnabled_ && label.starts_with(prefix) && label.size() == prefix.size() + 32 &&
+            int64_t rejectedChannel = 0;
+            const auto prefix = compactHex(attempt_->echoScope_);
+            if(attempt_->labelsEnabled_ && label.starts_with(prefix) && label.size() == 60 &&
                 (message.command_ != "FAIL" || (!message.params_.empty() && message.params_[0] == "PRIVMSG")))
             {
-                auto id = label.substr(prefix.size());
-                if(std::ranges::all_of(id, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }))
-                    rejected = std::move(id);
+                const auto parsed = std::from_chars(label.data() + 22, label.data() + 38, rejectedChannel, 16);
+                if(parsed.ec == std::errc{} && parsed.ptr == label.data() + 38 && rejectedChannel > 0)
+                    rejected = expandHex(label.substr(38));
             }
             onServerMessage(ServerMessageArgs{shared_from_this(), message.command_,
-                message.params_.empty() ? "" : message.params_.back(), message.params_, label, attributed, rejected});
+                message.params_.empty() ? "" : message.params_.back(), message.params_, label, attributed, rejected, rejectedChannel,
+                feedbackTarget(message)});
         }
 
         if(message.command_ == "CAP" && message.params_.size() >= 3)

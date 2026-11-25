@@ -100,6 +100,8 @@ namespace SudaGureum
             std::string label_;
             bool attributed_ = false;
             std::string rejectedSubmission_;
+            int64_t rejectedChannelId_ = 0;
+            std::string target_;
         };
 
         struct JoinChannelArgs
@@ -169,8 +171,8 @@ namespace SudaGureum
         using SubmissionCallback = std::function<void(WriteOutcome, const std::string &, const std::string &)>;
         using SubmissionStartCallback = std::function<bool(const std::string &, int64_t, const std::string &)>;
         void submitChannelMessage(std::string target, std::string message, SubmissionStartCallback started,
-            SubmissionCallback callback, std::string submissionId = {});
-        void confirmSubmissionEcho(const std::string &attempt, const std::string &id);
+            SubmissionCallback callback, std::string submissionId = {}, int64_t channelId = 0);
+        void confirmSubmissionEcho(const std::string &attempt, const std::string &channel, const std::string &id);
 
     public:
         Event<std::weak_ptr<IrcClient>> onConnect;
@@ -228,7 +230,7 @@ namespace SudaGureum
         std::shared_ptr<PendingWrite> activeWrite_;
         std::shared_ptr<PendingWrite> awaitingResponse_;
         asio::steady_timer responseTimer_;
-        bool plainAttributionSafe_ = true;
+        std::vector<std::string> ambiguousFeedbackChannels_;
         std::mutex writeLock_;
         std::atomic<bool> inWrite_;
 

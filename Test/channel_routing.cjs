@@ -1,0 +1,53 @@
+const {chromium} = require('playwright');
+const {expect} = require('playwright/test');
+
+async function run() {
+    const browser = await chromium.launch({channel: process.argv[2]});
+    try {
+        const context = await browser.newContext({ignoreHTTPSErrors: true});
+        const page = await context.newPage();
+        await page.goto('https://localhost:44444/channels');
+        await page.getByLabel('User ID').fill(process.env.SUDA_TEST_USER);
+        await page.getByLabel('Password').fill(process.env.SUDA_TEST_PASSWORD);
+        await page.getByRole('button', {name: 'Sign in'}).click();
+        const channel = name => page.locator('#channel-list a').filter({hasText: name});
+        await channel('#send').click();
+        await page.locator('#draft').fill('draft in first channel');
+        await channel('#other').click();
+        await expect(page.locator('#draft')).toHaveValue('');
+        const otherPage = new URL(page.url());
+        const id = otherPage.searchParams.get('channel');
+        await expect(id).toBe('9007199254740993');
+
+        await page.getByRole('link', {name: 'Earlier messages', exact: true}).click();
+        await expect(page.locator('tbody')).toContainText('history #other');
+        await expect(page.locator('tbody')).not.toContainText('history #send');
+        await page.getByRole('link', {name: 'Refresh to latest'}).click();
+        await page.getByRole('link', {name: 'Messages before this interruption'}).first().click();
+        await expect(page.locator('tbody tr').last()).toContainText('history #other');
+        await page.getByRole('link', {name: 'Refresh to latest'}).click();
+        await expect(new URL(page.url()).searchParams.get('channel')).toBe(id);
+
+        await page.locator('#draft').fill('from selected channel');
+        await page.locator('#send').click();
+        await expect(page.getByText('from selected channel', {exact: true}).and(page.locator('tbody pre'))).toHaveCount(1);
+        await channel('#send').click();
+        await expect(page.locator('#draft')).toHaveValue('draft in first channel');
+        await expect(page.locator('tbody')).not.toContainText('from selected channel');
+        await channel('#left').click();
+        await expect(page.locator('tbody')).toContainText('history #left');
+        await expect(page.locator('#send')).toBeDisabled();
+        await channel('#other').click();
+        const secondTab = await context.newPage();
+        await secondTab.goto(otherPage.href);
+        await secondTab.getByRole('button', {name: 'Sign out'}).click();
+        await expect(page.locator('#send')).toBeDisabled({timeout: 15000});
+        await page.goto('https://localhost:44444/channels');
+        await expect(page.getByLabel('Password')).toBeVisible();
+        console.log('PASS: Chrome channel navigation, pagination, gap links, drafts, sends and cross-tab sign-out');
+    } finally {
+        await browser.close();
+    }
+}
+
+run().catch(error => { console.error(error); process.exitCode = 1; });
