@@ -13,6 +13,15 @@ namespace SudaGureum
 {
     namespace
     {
+        bool joinRefusal(const IrcMessage &message)
+        {
+            const auto &command = message.command_;
+            return command == "403" || command == "405" || command == "437" || command == "471" ||
+                command == "473" || command == "474" || command == "475" || command == "476" ||
+                command == "477" || command == "479" || command == "489" ||
+                (command == "FAIL" && !message.params_.empty() && message.params_[0] == "JOIN");
+        }
+
         std::string feedbackTarget(const IrcMessage &message)
         {
             const bool numeric = (message.command_.size() == 3 && message.command_[0] >= '4' && message.command_[0] <= '5') ||
@@ -246,13 +255,15 @@ namespace SudaGureum
     }
 
     // self
-    bool IrcClient::validJoinTarget(const std::string &channel) const
+    bool IrcClient::validJoinTarget(const std::string &channel, const std::string &key) const
     {
-        const std::string_view types = channelTypes_.empty() ? std::string_view("#&+!") : channelTypes_;
+        const std::string_view types = serverOptions_.contains("CHANTYPES") ? std::string_view(channelTypes_) : std::string_view("#&+!");
         if(channel.size() < 2 || types.find(channel.front()) == std::string_view::npos ||
             std::ranges::any_of(channel, [](unsigned char c) { return c <= 32 || c == 127 || c == ',' || c == ':'; })) return false;
-        try { decodeUtf8(channel); } catch(const std::exception &) { return false; }
-        return encodeMessage(IrcMessage("JOIN", {channel})).size() + 2 <= 512;
+        if(std::ranges::any_of(key, [](unsigned char c) { return c <= 32 || c == 127 || c == ','; })) return false;
+        try { decodeUtf8(channel); decodeUtf8(key); } catch(const std::exception &) { return false; }
+        const auto message = key.empty() ? IrcMessage("JOIN", {channel}) : IrcMessage("JOIN", {channel, key});
+        return encodeMessage(message).size() + 2 <= 512;
     }
 
     void IrcClient::dispatch(std::function<void(IrcClient &)> operation)
@@ -287,7 +298,7 @@ namespace SudaGureum
             request = std::make_shared<JoinRequest>(ioc_, channel, key);
             joinRequests_.push_back(request);
         }
-        else
+        else if(request->permanentlyRefused_)
         {
             request->key_ = key;
             request->permanentlyRefused_ = false;
@@ -555,12 +566,50 @@ namespace SudaGureum
             });
     }
 
+    IrcMessage IrcClient::messageForDisplay(const IrcMessage &message) const
+    {
+        const bool privateFailure = joinRefusal(message) || (message.command_ == "FAIL" &&
+            (message.params_.empty() || message.params_[0] != "PRIVMSG"));
+        if(!privateFailure) return message;
+        // Copy only a recognized membership target; the server can reflect a key in any other field.
+        std::string channel;
+        const auto target = feedbackTarget(message);
+        if(auto request = findJoinRequest(target)) channel = request->channel_;
+        else
+        {
+            const auto joined = std::ranges::find_if(channels_, [this, &target](const auto &entry)
+                { return sameChannel(entry.first, target); });
+            if(joined != channels_.end()) channel = joined->first;
+        }
+        if(message.command_ == "FAIL")
+            return IrcMessage("FAIL", {"JOIN", "JOIN_REFUSED", channel, "The server refused the channel join."});
+        return IrcMessage(message.command_, {"", channel, "The server refused the channel join."});
+    }
+
+    std::string IrcClient::messageForLog(const IrcMessage &message) const
+    {
+        auto safe = messageForDisplay(message);
+        if(joinRefusal(message) || message.command_ == "FAIL")
+            return message.command_ + " :Server refusal details omitted.";
+        else if(message.command_ == "324" || (message.command_ == "MODE" && message.params_.size() > 1 &&
+            message.params_[1].find('k') != std::string::npos))
+            return message.command_ + " :Channel mode details omitted.";
+        else if(message.command_ == "PASS" || message.command_ == "AUTHENTICATE")
+            return message.command_ + " :[redacted]";
+        else if(message.command_ == "JOIN" && safe.params_.size() > 1)
+        {
+            safe.params_.resize(1);
+            safe.params_.push_back("[redacted]");
+        }
+        return encodeMessage(safe);
+    }
+
     void IrcClient::sendMessage(const IrcMessage &message)
     {
         if(closed_ || !attempt_) return;
         {
             std::string encoded = encodeMessage(message);
-            Log::instance().info("{}>>> {}", nickname_, encoded);
+            Log::instance().info("{}>>> {}", nickname_, messageForLog(message));
 
             std::lock_guard<std::mutex> lock(bufferWriteLock_);
             auto write = std::make_shared<PendingWrite>();
@@ -888,7 +937,8 @@ namespace SudaGureum
         // TODO: assertions (error and close) or fail-safe process
 
         //print(decodeUtf8(nickname_ + "<<< " + encodeMessage(message)) + L"\r\n");
-        Log::instance().info("{}<<< {}", nickname_, encodeMessage(message));
+        Log::instance().info("{}<<< {}", nickname_, messageForLog(message));
+        const auto display = messageForDisplay(message);
 
         std::string label;
         if(attempt_->labelsEnabled_)
@@ -912,7 +962,7 @@ namespace SudaGureum
             }
             return;
         }
-        const bool attributed = handleSubmissionFeedback(message, label);
+        const bool attributed = handleSubmissionFeedback(display, label);
         if((message.command_.size() == 3 && message.command_[0] >= '4' && message.command_[0] <= '5') ||
             message.command_ == "716" || message.command_ == "FAIL")
         {
@@ -927,8 +977,8 @@ namespace SudaGureum
                     rejected = expandHex(label.substr(38));
             }
             onServerMessage(ServerMessageArgs{shared_from_this(), message.command_,
-                message.params_.empty() ? "" : message.params_.back(), message.params_, label, attributed, rejected, rejectedChannel,
-                feedbackTarget(message)});
+                display.params_.empty() ? "" : display.params_.back(), display.params_, display.tags_.empty() ? std::string{} : label, attributed, rejected, rejectedChannel,
+                feedbackTarget(display)});
         }
 
         if(message.command_ == "CAP" && message.params_.size() >= 3)

@@ -68,7 +68,7 @@ namespace SudaGureum
             State state_ = Joining;
             std::string reason_;
         };
-        ChannelRecord joinChannel(const std::string &channel);
+        ChannelRecord joinChannel(const std::string &channel, const std::string &key = {});
         MembershipInfo membershipInfo(const std::string &serverName, const std::string &channel);
 
     public:
@@ -120,6 +120,7 @@ namespace SudaGureum
         std::mutex collectionStateLock_;
         std::map<std::pair<std::string, std::string>, bool> sendAvailability_;
         std::map<std::pair<std::string, std::string>, MembershipInfo> memberships_;
+        std::map<std::pair<std::string, std::string>, std::string> membershipKeys_;
         struct SendState
         {
             std::string feedback_;

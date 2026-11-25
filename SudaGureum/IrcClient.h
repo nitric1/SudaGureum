@@ -162,7 +162,7 @@ namespace SudaGureum
     public:
         size_t connectionId() const;
         bool sameChannel(std::string_view lhs, std::string_view rhs) const;
-        bool validJoinTarget(const std::string &channel) const;
+        bool validJoinTarget(const std::string &channel, const std::string &key = {}) const;
         void dispatch(std::function<void(IrcClient &)> operation);
 
         // self
@@ -209,6 +209,8 @@ namespace SudaGureum
         void refuseJoin(const std::string &channel, bool transient, std::string reason);
         void read();
         void sendMessage(const IrcMessage &message);
+        std::string messageForLog(const IrcMessage &message) const;
+        IrcMessage messageForDisplay(const IrcMessage &message) const;
         void write();
         void finishResponseWindow(bool timeout);
         bool handleSubmissionFeedback(const IrcMessage &message, const std::string &label);

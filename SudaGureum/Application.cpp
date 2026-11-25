@@ -523,6 +523,7 @@ namespace SudaGureum
             form += "><input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">";
             if(channel) form += "<input type=\"hidden\" name=\"name\" value=\"" + htmlText(channel->channel_) + "\">";
             else form += "<p><label>Channel <input name=\"name\" autocomplete=\"off\" required></label></p>";
+            form += "<p><label>Channel key (optional) <input type=\"password\" name=\"key\" autocomplete=\"off\"></label></p>";
             return form + "<button type=\"submit\">" + (channel ? "Retry join" : "Join") + "</button></form>";
         }
 
@@ -933,7 +934,7 @@ namespace SudaGureum
                 {
                     webResponse(response, 401, "<p>Sign in to join a channel.</p>"); return true;
                 }
-                if(!request.queries_.empty() || !onlyParameters(request.form_, {"name", "csrf"}) ||
+                if(!request.queries_.empty() || !onlyParameters(request.form_, {"name", "key", "csrf"}) ||
                     request.form_.count("name") != 1 || request.form_.count("csrf") != 1)
                 {
                     webResponse(response, 400, "<p>Provide one channel name.</p><p><a href=\"/channels\">Channels</a></p>"); return true;
@@ -945,12 +946,14 @@ namespace SudaGureum
                 try
                 {
                     auto user = Users::instance().user(context.userId());
-                    const auto channel = user->joinChannel(request.form_.find("name")->second);
+                    const auto key = request.form_.find("key");
+                    const auto channel = user->joinChannel(request.form_.find("name")->second,
+                        key == request.form_.end() ? std::string{} : key->second);
                     redirect(response, historyUrl(channel.id_).c_str());
                 }
                 catch(const std::invalid_argument &)
                 {
-                    webResponse(response, 400, "<p>Enter one valid UTF-8 channel name within the IRC byte limit, without spaces, commas, or protocol delimiters.</p>"
+                    webResponse(response, 400, "<p>Enter one valid UTF-8 channel name and optional key within the IRC byte limit, without spaces, commas, or protocol delimiters.</p>"
                         "<p><a href=\"/channels\">Channels</a></p>");
                 }
                 catch(const std::exception &)
