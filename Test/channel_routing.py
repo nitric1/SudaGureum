@@ -172,7 +172,7 @@ def plain_feedback_case(executable, directory, certs):
         archive = Path(values["data_path"]) / "Archive.db"
         with web_server(executable, directory, irc, values):
             pass
-        first, other, *_ = seed_channels(archive, values)
+        first, other, left, *_ = seed_channels(archive, values)
         with web_server(executable, directory, irc, values) as conn:
             irc.wait("Collector", "JOIN :#other")
             cookie = login(values)
@@ -214,6 +214,8 @@ def plain_feedback_case(executable, directory, certs):
             eventually(lambda: len(irc.connections) > connections, "IRC did not reconnect")
             eventually(lambda: response_json(cookie, "/send-availability")["available"], "Rejoined channel unavailable")
             conn = irc.connections[-1]
+            archived = response_json(cookie, f"/updates?channel={left}&after=0&revision=0")["membership_status"]
+            check(archived == "Archived", "Reconnect relabeled an archived channel as joining")
             reset = submit(first, "fresh connection submission")
             barrier = irc.barrier(3)
             irc.send(conn, b":local 404 Collector #send :Fresh connection rejection\r\n")

@@ -246,6 +246,20 @@ namespace SudaGureum
     }
 
     // self
+    bool IrcClient::validJoinTarget(const std::string &channel) const
+    {
+        const std::string_view types = channelTypes_.empty() ? std::string_view("#&+!") : channelTypes_;
+        if(channel.size() < 2 || types.find(channel.front()) == std::string_view::npos ||
+            std::ranges::any_of(channel, [](unsigned char c) { return c <= 32 || c == 127 || c == ',' || c == ':'; })) return false;
+        try { decodeUtf8(channel); } catch(const std::exception &) { return false; }
+        return encodeMessage(IrcMessage("JOIN", {channel})).size() + 2 <= 512;
+    }
+
+    void IrcClient::dispatch(std::function<void(IrcClient &)> operation)
+    {
+        asio::post(ioc_, [self = shared_from_this(), operation = std::move(operation)] { operation(*self); });
+    }
+
     void IrcClient::nickname(const std::string &nickname)
     {
         // Registration candidates are provisional until the server confirms its nickname.
@@ -312,7 +326,8 @@ namespace SudaGureum
 
     void IrcClient::sendJoin(const std::shared_ptr<JoinRequest> &request)
     {
-        if(closed_ || quitReady_ || request->requested_ || request->permanentlyRefused_ || findChannel(request->channel_) != channels_.end()) return;
+        if(closed_ || quitReady_ || !attempt_ || !attempt_->registered_ || request->requested_ ||
+            request->permanentlyRefused_ || findChannel(request->channel_) != channels_.end()) return;
         request->requested_ = true;
         if(request->key_.empty()) sendMessage(IrcMessage("JOIN", {request->channel_}));
         else sendMessage(IrcMessage("JOIN", {request->channel_, request->key_}));
@@ -359,11 +374,12 @@ namespace SudaGureum
         }
     }
 
-    void IrcClient::refuseJoin(const std::string &channel, bool transient)
+    void IrcClient::refuseJoin(const std::string &channel, bool transient, std::string reason)
     {
         auto request = findJoinRequest(channel);
         if(!request || findChannel(channel) != channels_.end()) return;
         request->requested_ = false;
+        onJoinRefusal(JoinRefusalArgs{shared_from_this(), request->channel_, transient, std::move(reason)});
         if(transient) scheduleJoinRetry(request);
         else
         {
@@ -1259,11 +1275,21 @@ namespace SudaGureum
             {
                 tryNextNickname();
             }
-            else if(message.params_.size() >= 2) refuseJoin(message.params_[1], true);
+            else if(message.params_.size() >= 2) refuseJoin(message.params_[1], true, "Channel is temporarily unavailable.");
         }
         else if(message.command_ == "471") // ERR_CHANNELISFULL: membership may become available.
         {
-            if(message.params_.size() >= 2) refuseJoin(message.params_[1], true);
+            if(message.params_.size() >= 2) refuseJoin(message.params_[1], true, "Channel is full.");
+        }
+        else if(message.command_ == "FAIL" && message.params_.size() >= 4 && message.params_[0] == "JOIN")
+        {
+            const auto &code = message.params_[1];
+            const bool transient = code == "CHANNEL_FULL" || code == "TEMPORARILY_UNAVAILABLE" || code == "UNAVAILABLE_RESOURCE";
+            const auto reason = code == "INVITE_ONLY" ? "An invitation is required." :
+                code == "BAD_KEY" || code == "INVALID_KEY" ? "The channel key is missing or incorrect." :
+                code == "BANNED" ? "You are banned from this channel." :
+                transient ? "Channel is temporarily unavailable." : "The server refused this channel.";
+            refuseJoin(message.params_[2], transient, reason);
         }
         else if(message.command_ == "403" || message.command_ == "405" ||
             message.command_ == "473" || message.command_ == "474" || message.command_ == "475" ||
@@ -1271,7 +1297,16 @@ namespace SudaGureum
             message.command_ == "489")
         {
             // Missing permission, key or valid channel needs operator/configuration changes.
-            if(message.params_.size() >= 2) refuseJoin(message.params_[1], false);
+            if(message.params_.size() >= 2)
+            {
+                const auto reason = message.command_ == "473" ? "An invitation is required." :
+                    message.command_ == "474" ? "You are banned from this channel." :
+                    message.command_ == "475" ? "The channel key is missing or incorrect." :
+                    message.command_ == "405" ? "The server channel limit was reached." :
+                    message.command_ == "477" ? "The channel requires registration or authentication." :
+                    message.command_ == "489" ? "A secure connection is required." : "The server refused this channel.";
+                refuseJoin(message.params_[1], false, reason);
+            }
         }
     }
 

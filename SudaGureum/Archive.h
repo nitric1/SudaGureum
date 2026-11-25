@@ -104,6 +104,7 @@ namespace SudaGureum
 
     public:
         ChannelCatalog initializeChannels(const std::string &serverName, const std::string &configuredChannel);
+        ChannelRecord selectChannel(const std::string &serverName, const std::string &channel);
         std::vector<LogLine> read(const std::string &serverName, const std::string &channel,
             std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end);
         std::vector<LogLine> read(const std::string &serverName, const std::string &channel,

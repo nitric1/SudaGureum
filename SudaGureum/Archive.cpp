@@ -19,6 +19,11 @@ namespace SudaGureum
         return ArchiveDB::instance().initializeChannels(userId_, serverName, configuredChannel);
     }
 
+    ChannelRecord Archive::selectChannel(const std::string &serverName, const std::string &channel)
+    {
+        return ArchiveDB::instance().selectChannel(userId_, serverName, channel);
+    }
+
     // [begin, end)
     std::vector<LogLine> Archive::read(const std::string &serverName, const std::string &channel,
         std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end)

@@ -34,6 +34,7 @@ python -B Test/stage1_integration.py <executable>
 python -B Test/archive_startup.py <executable>
 python -B Test/channel_list.py <executable>
 python -B Test/channel_routing.py <executable>
+python -B Test/channel_join.py <executable>
 python -B Test/stage3_setup.py <executable>
 python -B Test/stage3_auth.py <executable>
 python -B Test/stage3_history.py <executable>
@@ -76,6 +77,7 @@ To exercise the signed-in page in a real browser, make the Node.js `playwright` 
 ```text
 python -B Test/stage3_browser.py <executable>
 python -B Test/channel_routing.py <executable> --browser-channel chrome
+python -B Test/channel_join.py <executable> --browser-channel chrome
 ```
 
 ## Plans

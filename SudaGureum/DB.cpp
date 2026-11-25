@@ -460,6 +460,30 @@ namespace SudaGureum
         return catalog;
     }
 
+    ChannelRecord ArchiveDB::selectChannel(const std::string &userId, const std::string &serverName, const std::string &channel)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        SQLite::Transaction transaction(db_);
+        SQLite::Statement select(db_, "SELECT idx, readPosition FROM Channel WHERE userId = ? AND serverName = ? AND channel = ?");
+        select.bind(1, userId); select.bind(2, serverName); select.bind(3, channel);
+        ChannelRecord record{0, channel, true, 0};
+        if(select.executeStep())
+        {
+            record.id_ = select.getColumn(0).getInt64();
+            record.readPosition_ = select.getColumn(1).getInt64();
+            SQLite::Statement update(db_, "UPDATE Channel SET desiredMembership = 1 WHERE idx = ? AND userId = ? AND serverName = ?");
+            update.bind(1, record.id_); update.bind(2, userId); update.bind(3, serverName); update.exec();
+        }
+        else
+        {
+            SQLite::Statement insert(db_, "INSERT INTO Channel(userId, serverName, channel, desiredMembership, readPosition) VALUES(?, ?, ?, 1, 0)");
+            insert.bind(1, userId); insert.bind(2, serverName); insert.bind(3, channel); insert.exec();
+            record.id_ = db_.getLastInsertRowid();
+        }
+        transaction.commit();
+        return record;
+    }
+
     std::vector<LogLine> ArchiveDB::fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
         std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end)
     {

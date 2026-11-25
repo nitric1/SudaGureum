@@ -61,11 +61,19 @@ namespace SudaGureum
         User(const UserEntry &userEntry, IrcClientPool &ircClientPool);
 
     public:
-        const ServerSet &servers() const;
+        ServerSet servers() const;
+        struct MembershipInfo
+        {
+            enum State { Joining, Joined, Refused, Archived };
+            State state_ = Joining;
+            std::string reason_;
+        };
+        ChannelRecord joinChannel(const std::string &channel);
+        MembershipInfo membershipInfo(const std::string &serverName, const std::string &channel);
 
     public:
         void connectToServers();
-        const Server *serverInfo(IrcClient *ircClient);
+        std::optional<Server> serverInfo(IrcClient *ircClient) const;
 
     public:
         const std::string &userId() const;
@@ -95,6 +103,7 @@ namespace SudaGureum
         void onIrcClientServerMessage(const IrcClient::ServerMessageArgs &args);
         void onIrcClientJoinChannel(const IrcClient::JoinChannelArgs &args);
         void onIrcClientPartChannel(const IrcClient::PartChannelArgs &args);
+        void onIrcClientJoinRefusal(const IrcClient::JoinRefusalArgs &args);
         void onIrcClientChannelMessage(const IrcClient::ChannelMessageArgs &args);
         void onIrcClientChannelNotice(const IrcClient::ChannelMessageArgs &args);
         void onIrcClientPersonalMessage(const IrcClient::PersonalMessageArgs &args);
@@ -103,12 +112,14 @@ namespace SudaGureum
         std::string userId_;
         IrcClientPool &ircClientPool_;
         ServerSet servers_;
+        mutable std::mutex serversLock_;
         Archive archive_;
         std::mutex submissionRecoveryLock_;
         bool submissionsRecovered_ = false;
         std::set<std::pair<std::string, std::string>> collectingChannels_;
         std::mutex collectionStateLock_;
         std::map<std::pair<std::string, std::string>, bool> sendAvailability_;
+        std::map<std::pair<std::string, std::string>, MembershipInfo> memberships_;
         struct SendState
         {
             std::string feedback_;

@@ -118,6 +118,14 @@ namespace SudaGureum
             std::string nickname_; // empty if self
         };
 
+        struct JoinRefusalArgs
+        {
+            std::weak_ptr<IrcClient> ircClient_;
+            std::string channel_;
+            bool transient_;
+            std::string reason_;
+        };
+
         struct ChannelMessageArgs
         {
             std::weak_ptr<IrcClient> ircClient_;
@@ -154,6 +162,8 @@ namespace SudaGureum
     public:
         size_t connectionId() const;
         bool sameChannel(std::string_view lhs, std::string_view rhs) const;
+        bool validJoinTarget(const std::string &channel) const;
+        void dispatch(std::function<void(IrcClient &)> operation);
 
         // self
         void nickname(const std::string &nickname);
@@ -180,6 +190,7 @@ namespace SudaGureum
         Event<const ServerMessageArgs &> onServerMessage;
         Event<const JoinChannelArgs &> onJoinChannel;
         Event<const PartChannelArgs &> onPartChannel;
+        Event<const JoinRefusalArgs &> onJoinRefusal;
         Event<const ChannelMessageArgs &> onChannelMessage;
         Event<const ChannelMessageArgs &> onChannelNotice;
         Event<const PersonalMessageArgs &> onPersonalMessage;
@@ -195,7 +206,7 @@ namespace SudaGureum
         void scheduleJoinRetry(const std::shared_ptr<JoinRequest> &request);
         void cancelJoinRequests();
         void leaveChannel(const std::string &channel);
-        void refuseJoin(const std::string &channel, bool transient);
+        void refuseJoin(const std::string &channel, bool transient, std::string reason);
         void read();
         void sendMessage(const IrcMessage &message);
         void write();
