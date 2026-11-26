@@ -63,6 +63,13 @@ def run(executable, directory, openssl):
         check_rejection(executable, directory, archive, irc, ("ChannelKey", "move"))
         archive.rename(directory / "before-key-storage.db")
 
+        for column in ("reason", "leftAt"):
+            with closing(sqlite3.connect(archive)) as db:
+                db.executescript(schema)
+                db.execute(f"ALTER TABLE CollectionGap DROP COLUMN {column}")
+            check_rejection(executable, directory, archive, irc, ("CollectionGap", "move"))
+            archive.rename(directory / f"before-{column}.db")
+
         with closing(sqlite3.connect(archive)) as db:
             db.executescript(schema)
             db.execute("ALTER TABLE Log DROP COLUMN message")

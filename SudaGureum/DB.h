@@ -16,7 +16,8 @@ namespace SudaGureum
             const std::string &configuredChannel);
         ChannelRecord selectChannel(const std::string &userId, const std::string &serverName, const std::string &channel,
             const std::string &key);
-        ChannelRecord deselectChannel(const std::string &userId, const std::string &serverName, int64_t channelId);
+        ChannelRecord deselectChannel(const std::string &userId, const std::string &serverName, int64_t channelId,
+            const std::deque<CollectionTransition> &pending);
         std::map<std::string, std::string> channelKeys(const std::string &userId, const std::string &serverName);
         std::vector<LogLine> fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
             std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end);
@@ -48,6 +49,8 @@ namespace SudaGureum
 
     private:
         std::vector<LogLine> fetchLogs(SQLite::Statement &query);
+        void updateCollectionInTransaction(const std::string &userId, const std::string &serverName,
+            const std::string &channel, const CollectionTransition &transition); // Caller holds lock_ and a transaction.
         std::optional<int64_t> insertLogInTransaction(const std::string &userId, const std::string &serverName,
             const std::string &channel, const LogLine &logLine); // Caller holds lock_ and a transaction.
         std::optional<int64_t> finishSubmissionInTransaction(const std::string &userId, const std::string &serverName,

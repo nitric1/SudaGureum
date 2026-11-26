@@ -277,6 +277,108 @@ def browser_case(executable, directory, certs, browser_channel):
     print("PASS: Chrome leave, keyed rejoin from the archive and same-channel conversation before and after return")
 
 
+def absence_case(executable, directory, certs):
+    irc = PartIrc()
+    try:
+        values = prepare(executable, directory, irc, certs, "#send")
+        archive = Path(values["data_path"]) / "Archive.db"
+        with application(executable, directory, values, clean_exit=False) as process:
+            irc.wait("Collector", "JOIN :#send")
+            conn = irc.connections[-1]
+            cookie = login(values)
+            token = csrf(cookie)
+            keep_key = uuid.uuid4().hex
+            kept = joined_id(post_key(cookie, token, "#kept", keep_key))
+            state(cookie, kept, "Joined")
+            planned = joined_id(join(cookie, token, "#planned"))
+            state(cookie, planned, "Joined")
+            path = "/history?channel=" + planned
+            irc.send(conn, b":Peer!p@localhost PRIVMSG #planned :before intentional absence\r\n")
+            ping(irc, conn, "Collector", "before-leave")
+            with closing(sqlite3.connect(archive)) as db, db:
+                anchor = db.execute("SELECT idx FROM Log WHERE channel='#planned'").fetchone()[0]
+                db.execute("CREATE TRIGGER blocked_gap BEFORE INSERT ON CollectionGap BEGIN SELECT RAISE(FAIL,'fixture write failure'); END")
+            check(part(cookie, token, planned)[0] == 503 and available(cookie, planned), "Unrecorded absence was accepted")
+            with closing(sqlite3.connect(archive)) as db, db:
+                db.execute("DROP TRIGGER blocked_gap")
+            joined_id(part(cookie, token, planned))
+            irc.send(conn, b":Peer!p@localhost PRIVMSG #planned :after collection cutoff\r\n")
+            ping(irc, conn, "Collector", "part-still-pending")
+            updates_path = f"/updates?after=0&revision=0&channel={planned}"
+            initial = response_json(cookie, updates_path)["gaps"]
+            check(len(initial) == 1 and "Planned absence began" in initial[0]["html"], "Missing deliberate absence in live updates")
+            check(str(anchor + 1) in initial[0]["html"] and "channel=" + planned in initial[0]["html"], "Missing scoped anchor")
+            check("after collection cutoff" not in request(path=path, cookie=cookie)[2], "Collection continued inside a planned absence")
+            check(not response_json(cookie, "/updates?after=0&revision=0")["gaps"], "Departure affected another channel")
+            process.kill()
+            process.wait(timeout=5)
+        with web_server(executable, directory, irc, values) as conn:
+            cookie = login(values)
+            token = csrf(cookie)
+            irc.wait("Collector", "JOIN #kept :" + keep_key)
+            state(cookie, kept, "Joined")
+            check("#planned" not in irc.targets("JOIN"), "Restart rejoined a deliberately left channel")
+            repeated = response_json(cookie, updates_path)["gaps"]
+            check(repeated == initial and initial[0]["html"] in request(path=path, cookie=cookie)[2],
+                  "Restart changed the open absence or its history rendering")
+            irc.held.add("#planned")
+            joined_id(join(cookie, token, "#planned"))
+            irc.wait("Collector", "JOIN :#planned")
+            check(response_json(cookie, updates_path)["gaps"] == initial, "Unconfirmed rejoin closed the absence")
+            irc.held.clear()
+            irc.confirm(conn, "#planned")
+            state(cookie, planned, "Joined")
+            closed = response_json(cookie, updates_path)["gaps"]
+            check(len(closed) == 1 and closed[0]["id"] == initial[0]["id"] and "resumed:" in closed[0]["html"].lower(),
+                  "Confirmed rejoin did not close the original absence")
+            # No new message separates the next outage and the earlier leave.
+            irc.held.add("#planned")
+            irc.send(conn, b":Op!p@localhost KICK #planned Collector :removed\r\n")
+            ping(irc, conn, "Collector", "forced-kick")
+            forced = response_json(cookie, updates_path)["gaps"]
+            check(len(forced) == 2 and "Collection stopped" in forced[1]["html"] and "absence" not in forced[1]["html"],
+                  "KICK was shown as voluntary")
+            joined_id(part(cookie, token, planned))
+            mixed = response_json(cookie, updates_path)["gaps"]
+            check(len(mixed) == 2 and mixed[1]["id"] == forced[1]["id"] and
+                  all(label in mixed[1]["html"] for label in ("Collection stopped", "Deliberate absence requested", "Not yet resumed")),
+                  "Leave during outage lost the departure or relabeled the preceding outage")
+            with closing(sqlite3.connect(archive)) as db:
+                rows = db.execute("SELECT reason, afterMessageId, stoppedAt, leftAt, resumedAt"
+                                  " FROM CollectionGap WHERE channel='#planned' ORDER BY idx").fetchall()
+                check(len(rows) == 2 and rows[0][:2] == (1, anchor) and rows[1][:2] == (0, anchor) and
+                      rows[0][2] == rows[0][3] and rows[0][4] is not None and
+                      rows[1][2] <= rows[1][3] and rows[1][4] is None, "Incorrect stored absence boundaries")
+            irc.held.clear()
+            joined_id(join(cookie, token, "#planned"))
+            state(cookie, planned, "Joined")
+            irc.send(conn, b":Peer!p@localhost PRIVMSG #planned :after rejoin\r\n")
+            ping(irc, conn, "Collector", "resumed-archive")
+            check_messages(cookie, path, ["before intentional absence", "after rejoin"])
+
+            # If an earlier outage could not be saved, a successful leave must persist both events.
+            with closing(sqlite3.connect(archive)) as db, db:
+                db.execute("CREATE TRIGGER blocked_outage BEFORE INSERT ON CollectionGap WHEN NEW.reason=0"
+                           " BEGIN SELECT RAISE(FAIL,'fixture outage failure'); END")
+            irc.held.add("#planned")
+            irc.send(conn, b":Op!p@localhost KICK #planned Collector :again\r\n")
+            ping(irc, conn, "Collector", "pending-outage")
+            check(part(cookie, token, planned)[0] == 503, "Leave discarded an unsaved outage")
+            with closing(sqlite3.connect(archive)) as db, db:
+                check(db.execute("SELECT desiredMembership FROM Channel WHERE idx=?", (planned,)).fetchone() == (1,),
+                      "Failed leave changed the desired membership")
+                db.execute("DROP TRIGGER blocked_outage")
+            joined_id(part(cookie, token, planned))
+            with closing(sqlite3.connect(archive)) as db:
+                pending = db.execute("SELECT reason, leftAt, resumedAt FROM CollectionGap"
+                                     " WHERE channel='#planned' AND resumedAt IS NULL").fetchall()
+                check(len(pending) == 1 and pending[0][0] == 0 and pending[0][1] is not None,
+                      "Retry lost the original outage or the later leave")
+    finally:
+        irc.close()
+    print("PASS: atomic planned absence, crash recovery, same anchors, no-message rejoin and distinct forced outage")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -295,6 +397,9 @@ if __name__ == "__main__":
         directory = root / "identity"
         directory.mkdir()
         identity_case(args.executable.resolve(), directory, root)
+        directory = root / "absence"
+        directory.mkdir()
+        absence_case(args.executable.resolve(), directory, root)
         if args.browser_channel:
             directory = root / "browser"
             directory.mkdir()

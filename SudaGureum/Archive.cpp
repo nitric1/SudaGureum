@@ -24,9 +24,10 @@ namespace SudaGureum
         return ArchiveDB::instance().selectChannel(userId_, serverName, channel, key);
     }
 
-    ChannelRecord Archive::deselectChannel(const std::string &serverName, int64_t channelId)
+    ChannelRecord Archive::deselectChannel(const std::string &serverName, int64_t channelId,
+        const std::deque<CollectionTransition> &pending)
     {
-        return ArchiveDB::instance().deselectChannel(userId_, serverName, channelId);
+        return ArchiveDB::instance().deselectChannel(userId_, serverName, channelId, pending);
     }
 
     std::map<std::string, std::string> Archive::channelKeys(const std::string &serverName)

@@ -195,16 +195,22 @@ namespace SudaGureum
                         completed->set_value(*existing);
                         return;
                     }
-                    // Commit the selection and key removal together before any protocol or memory change.
-                    record = self->archive_.deselectChannel(serverName, channelId);
+                    std::lock_guard<std::mutex> stateLock(self->collectionStateLock_);
+                    const auto pending = self->pendingCollection_.find({serverName, existing->channel_});
+                    const std::deque<CollectionTransition> noPending;
+                    // Pending boundaries, deliberate absence, selection and key removal share one transaction.
+                    // Keep the buffered boundaries and current membership unchanged if any part fails.
+                    record = self->archive_.deselectChannel(serverName, channelId,
+                        pending == self->pendingCollection_.end() ? noPending : pending->second);
+                    self->pendingCollection_.erase({serverName, record.channel_});
                     self->servers_.modify(server, [&record](Server &value)
                     {
                         *std::ranges::find(value.catalog_.channels_, record.id_, &ChannelRecord::id_) = record;
                     });
-                    std::lock_guard<std::mutex> stateLock(self->collectionStateLock_);
                     ++ self->membershipGenerations_[{serverName, record.channel_}];
                     self->membershipKeys_.erase({serverName, record.channel_});
                     self->sendAvailability_[{serverName, record.channel_}] = false;
+                    self->collectingChannels_.erase({serverName, record.channel_});
                     self->memberships_[{serverName, record.channel_}] = {MembershipInfo::Leaving, {}};
                     self->sendStates_[{serverName, record.channel_}].feedback_.clear();
                 }
@@ -699,7 +705,8 @@ namespace SudaGureum
         const auto record = membershipRecord(*info, *ircClient, args.channel_);
         if(!record) return;
         const auto channel = &record->channel_;
-        if(!collectingChannels_.contains({info->name_, *channel})) return;
+        const bool collecting = collectingChannels_.contains({info->name_, *channel});
+        if(!collecting && !args.ownIdentity_) return;
 
         LogLine logLine =
         {
@@ -724,6 +731,7 @@ namespace SudaGureum
                     return;
                 }
             }
+            if(!collecting) return;
             auto id = archive_.insert(info->name_, *channel, logLine);
             if(id) trackCollectionReceipt(info->name_, *channel, *id, logLine.time_);
             if(!id)

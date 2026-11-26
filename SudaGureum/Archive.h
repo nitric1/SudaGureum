@@ -56,6 +56,7 @@ namespace SudaGureum
         std::chrono::system_clock::time_point observedAt_;
         std::optional<int64_t> firstLaterMessageId_;
         std::chrono::system_clock::time_point lastActivity_;
+        bool deliberate_ = false;
     };
 
     struct CollectionGap
@@ -65,11 +66,14 @@ namespace SudaGureum
         std::chrono::system_clock::time_point stoppedAt_;
         std::optional<std::chrono::system_clock::time_point> resumedAt_;
         bool uncertainStart_;
+        enum Reason { Outage, PlannedAbsence };
+        Reason reason_ = Outage;
+        std::optional<std::chrono::system_clock::time_point> leftAt_;
     };
 
     struct CollectionInfo
     {
-        enum State { Waiting, Collecting, Interrupted, Unknown };
+        enum State { Waiting, Collecting, Interrupted, Unknown, Absent };
         State state_ = Waiting;
         std::vector<CollectionGap> gaps_;
         bool more_ = false;
@@ -105,7 +109,8 @@ namespace SudaGureum
     public:
         ChannelCatalog initializeChannels(const std::string &serverName, const std::string &configuredChannel);
         ChannelRecord selectChannel(const std::string &serverName, const std::string &channel, const std::string &key);
-        ChannelRecord deselectChannel(const std::string &serverName, int64_t channelId);
+        ChannelRecord deselectChannel(const std::string &serverName, int64_t channelId,
+            const std::deque<CollectionTransition> &pending);
         std::map<std::string, std::string> channelKeys(const std::string &serverName);
         std::vector<LogLine> read(const std::string &serverName, const std::string &channel,
             std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end);

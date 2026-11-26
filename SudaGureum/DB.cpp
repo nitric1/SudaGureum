@@ -78,7 +78,7 @@ namespace SudaGureum
             db.exec("CREATE TABLE CollectionGap ("
                 "idx INTEGER PRIMARY KEY AUTOINCREMENT, userId TEXT NOT NULL, serverName TEXT NOT NULL,"
                 "channel TEXT NOT NULL, afterMessageId INTEGER NOT NULL, stoppedAt INTEGER NOT NULL,"
-                "resumedAt INTEGER, uncertainStart INTEGER NOT NULL)");
+                "resumedAt INTEGER, uncertainStart INTEGER NOT NULL, reason INTEGER NOT NULL DEFAULT 0, leftAt INTEGER)");
             db.exec("CREATE INDEX ChannelGapId ON CollectionGap (userId, serverName, channel, idx)");
             db.exec("CREATE UNIQUE INDEX OpenCollectionGap ON CollectionGap"
                 " (userId, serverName, channel) WHERE resumedAt IS NULL");
@@ -497,7 +497,8 @@ namespace SudaGureum
         return record;
     }
 
-    ChannelRecord ArchiveDB::deselectChannel(const std::string &userId, const std::string &serverName, int64_t channelId)
+    ChannelRecord ArchiveDB::deselectChannel(const std::string &userId, const std::string &serverName, int64_t channelId,
+        const std::deque<CollectionTransition> &pending)
     {
         std::lock_guard<std::mutex> lock(lock_);
         SQLite::Transaction transaction(db_);
@@ -505,6 +506,10 @@ namespace SudaGureum
         select.bind(1, channelId); select.bind(2, userId); select.bind(3, serverName);
         if(!select.executeStep()) throw std::invalid_argument("Channel not found");
         ChannelRecord record{channelId, select.getColumn(0).getString(), false, select.getColumn(1).getInt64()};
+        for(const auto &transition : pending)
+            updateCollectionInTransaction(userId, serverName, record.channel_, transition);
+        const auto now = std::chrono::system_clock::now();
+        updateCollectionInTransaction(userId, serverName, record.channel_, {false, now, std::nullopt, now, true});
         SQLite::Statement update(db_, "UPDATE Channel SET desiredMembership = 0 WHERE idx = ? AND userId = ? AND serverName = ?");
         update.bind(1, channelId); update.bind(2, userId); update.bind(3, serverName); update.exec();
         SQLite::Statement erase(db_, "DELETE FROM ChannelKey WHERE channelId = ?");
@@ -880,6 +885,13 @@ namespace SudaGureum
     {
         std::lock_guard<std::mutex> lock(lock_);
         SQLite::Transaction transaction(db_);
+        updateCollectionInTransaction(userId, serverName, channel, transition);
+        transaction.commit();
+    }
+
+    void ArchiveDB::updateCollectionInTransaction(const std::string &userId, const std::string &serverName,
+        const std::string &channel, const CollectionTransition &transition)
+    {
         const auto now = std::chrono::system_clock::to_time_t(transition.observedAt_);
         const auto active = transition.active_;
         auto bindKey = [&](SQLite::Statement &query)
@@ -899,20 +911,32 @@ namespace SudaGureum
         current.executeStep();
         const auto state = static_cast<CollectionInfo::State>(current.getColumn(0).getInt());
         const auto lastActivity = current.getColumn(1).getInt64();
-        if(state == CollectionInfo::Collecting && (!active || !*active))
+        if(transition.deliberate_ || (state == CollectionInfo::Collecting && (!active || !*active)))
         {
             SQLite::Statement gap(db_, "INSERT OR IGNORE INTO CollectionGap"
-                " (userId, serverName, channel, afterMessageId, stoppedAt, uncertainStart)"
-                " SELECT @user, @server, @channel, COALESCE(MAX(idx), 0), @stopped, @uncertain FROM Log"
+                " (userId, serverName, channel, afterMessageId, stoppedAt, uncertainStart, reason, leftAt)"
+                " SELECT @user, @server, @channel, COALESCE(MAX(idx), 0), @stopped, @uncertain, @reason, @left FROM Log"
                 " WHERE userId = @user AND serverName = @server AND channel = @channel AND logType = @messageType"
                 " AND (@before IS NULL OR idx < @before)");
             if(transition.firstLaterMessageId_) gap.bind("@before", *transition.firstLaterMessageId_);
             else gap.bind("@before");
             bindKey(gap);
-            gap.bind("@stopped", active ? static_cast<int64_t>(now) : lastActivity);
-            gap.bind("@uncertain", static_cast<int>(!active));
+            gap.bind("@stopped", transition.deliberate_ || active ? static_cast<int64_t>(now) : lastActivity);
+            gap.bind("@uncertain", static_cast<int>(!transition.deliberate_ && !active));
+            gap.bind("@reason", transition.deliberate_ ? CollectionGap::PlannedAbsence : CollectionGap::Outage);
+            if(transition.deliberate_) gap.bind("@left", now);
+            else gap.bind("@left");
             gap.bind("@messageType", LogLine::PRIVMSG);
             gap.exec();
+        }
+        if(transition.deliberate_)
+        {
+            // An outage that preceded the choice retains its original cause, time and message anchor.
+            SQLite::Statement leave(db_, "UPDATE CollectionGap SET leftAt = COALESCE(leftAt, @now)"
+                " WHERE userId = @user AND serverName = @server AND channel = @channel AND resumedAt IS NULL");
+            bindKey(leave);
+            leave.bind("@now", now);
+            leave.exec();
         }
         if(active && *active)
         {
@@ -923,6 +947,7 @@ namespace SudaGureum
             resume.exec();
         }
         const auto next = active && *active ? CollectionInfo::Collecting :
+            transition.deliberate_ || state == CollectionInfo::Absent ? CollectionInfo::Absent :
             state == CollectionInfo::Waiting ? CollectionInfo::Waiting : CollectionInfo::Interrupted;
         SQLite::Statement update(db_, "UPDATE CollectionState SET state = @state, lastActivityTime = @now"
             " WHERE userId = @user AND serverName = @server AND channel = @channel");
@@ -930,7 +955,6 @@ namespace SudaGureum
         update.bind("@state", next);
         update.bind("@now", std::chrono::system_clock::to_time_t(transition.lastActivity_));
         update.exec();
-        transaction.commit();
     }
 
     CollectionInfo ArchiveDB::collectionInfo(const std::string &userId, const std::string &serverName,
@@ -943,7 +967,7 @@ namespace SudaGureum
         state.bind(2, serverName);
         state.bind(3, channel);
         if(state.executeStep()) result.state_ = static_cast<CollectionInfo::State>(state.getColumn(0).getInt());
-        SQLite::Statement gaps(db_, "SELECT idx, afterMessageId, stoppedAt, resumedAt, uncertainStart FROM CollectionGap"
+        SQLite::Statement gaps(db_, "SELECT idx, afterMessageId, stoppedAt, resumedAt, uncertainStart, reason, leftAt FROM CollectionGap"
             " WHERE userId = ? AND serverName = ? AND channel = ?" +
             std::string(afterGapId ? " AND idx >= ? ORDER BY idx LIMIT 101" : " ORDER BY idx"));
         gaps.bind(1, userId);
@@ -956,7 +980,8 @@ namespace SudaGureum
             result.gaps_.push_back({gaps.getColumn(0).getInt64(), gaps.getColumn(1).getInt64(),
                 std::chrono::system_clock::from_time_t(gaps.getColumn(2).getInt64()),
                 gaps.isColumnNull(3) ? std::nullopt : std::optional(std::chrono::system_clock::from_time_t(gaps.getColumn(3).getInt64())),
-                gaps.getColumn(4).getInt() != 0});
+                gaps.getColumn(4).getInt() != 0, static_cast<CollectionGap::Reason>(gaps.getColumn(5).getInt()),
+                gaps.isColumnNull(6) ? std::nullopt : std::optional(std::chrono::system_clock::from_time_t(gaps.getColumn(6).getInt64()))});
         }
         return result;
     }

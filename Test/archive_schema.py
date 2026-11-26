@@ -22,4 +22,6 @@ def current_archive_schema():
         CREATE TABLE ChannelKey (
             channelId INTEGER PRIMARY KEY, key TEXT NOT NULL
         );
+        ALTER TABLE CollectionGap ADD COLUMN reason INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE CollectionGap ADD COLUMN leftAt INTEGER;
     """

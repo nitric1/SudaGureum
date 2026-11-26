@@ -479,6 +479,7 @@ namespace SudaGureum
             case CollectionInfo::Waiting: return "Waiting to join the channel for the first time.";
             case CollectionInfo::Collecting: return "Collecting messages.";
             case CollectionInfo::Interrupted: return "Collection stopped. Waiting to rejoin the channel.";
+            case CollectionInfo::Absent: return "Collection is paused by choice.";
             default: return "Collection status is unavailable. Check the server logs.";
             }
         }
@@ -490,16 +491,21 @@ namespace SudaGureum
                 return std::format("{:%F %T} UTC", std::chrono::floor<std::chrono::seconds>(time));
             };
             std::string body = "<li data-gap-id=\"" + std::to_string(gap.id_) + "\">";
-            if(gap.uncertainStart_)
+            if(gap.reason_ == CollectionGap::PlannedAbsence)
+                body += "Planned absence began: " + utc(gap.stoppedAt_) + ". ";
+            else if(gap.uncertainStart_)
                 body += "Last confirmed activity: " + utc(gap.stoppedAt_) + ". The interruption time is unknown. ";
             else body += "Collection stopped: " + utc(gap.stoppedAt_) + ". ";
+            if(gap.reason_ == CollectionGap::Outage && gap.leftAt_)
+                body += "Deliberate absence requested: " + utc(*gap.leftAt_) + ". ";
             body += gap.resumedAt_ ? "Resumed: " + utc(*gap.resumedAt_) + ". " : "Not yet resumed. ";
             if(gap.afterMessageId_ == 0) body += "Before the first archived message.";
             else
             {
                 const auto target = historyUrl(channel, gap.afterMessageId_ == std::numeric_limits<int64_t>::max() ?
                     std::nullopt : std::optional(gap.afterMessageId_ + 1));
-                body += "<a href=\"" + htmlText(target) + "\">Messages before this interruption</a>";
+                body += "<a href=\"" + htmlText(target) + "\">Messages before this " +
+                    (gap.reason_ == CollectionGap::PlannedAbsence ? "absence" : "interruption") + "</a>";
             }
             return body + "</li>";
         }
@@ -509,7 +515,7 @@ namespace SudaGureum
             std::string body = "<section aria-label=\"Collection status\"><p id=\"collection-status\">" +
                 collectionStatusText(collection.state_) + "</p></section>";
             body += "<section id=\"collection-interruptions\" aria-label=\"Collection interruptions\"" +
-                std::string(collection.gaps_.empty() ? " hidden" : "") + "><h3>Collection interruptions (UTC)</h3>"
+                std::string(collection.gaps_.empty() ? " hidden" : "") + "><h3>Collection interruptions and absences (UTC)</h3>"
                 "<p>Messages sent while collection was stopped may be missing.</p><ol id=\"collection-gaps\">";
             for(const auto &gap : collection.gaps_) body += collectionGapHtml(gap, channel);
             return body + "</ol></section>";
