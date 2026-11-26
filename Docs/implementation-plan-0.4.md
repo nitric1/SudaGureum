@@ -6,7 +6,7 @@ Each numbered item delivers one independently verifiable commit. Include the sch
 
 ## Stage 1. Extend startup schema checks to the account database
 
-Version 0.3 already checks an existing `Archive.db` before IRC or HTTPS starts. The [archive startup tests](../Test/archive_startup.py) cover rejection without changing the file and fresh startup after the operator moves it aside. Normal startup can still create an archive and join IRC with an incompatible `User.db`, because the account database is first opened during authentication.
+Version 0.3 checked an existing `Archive.db` before IRC or HTTPS started, but first opened `User.db` during authentication. This allowed the server to create an archive and join IRC with an incompatible account database. The [startup tests](../Test/archive_startup.py) cover both database checks.
 
 1. **Reject an incompatible account before opening or creating the archive.** In [DB.cpp](../SudaGureum/DB.cpp), add a read-only check for the current account schema, including its indexes and existing `UserServer` table. Call it from [Application.cpp](../SudaGureum/Application.cpp) before archive initialization, and from account setup before the `UserDB` constructor can create missing schema objects. Keep the existing archive check and fresh-file creation paths. If either existing file is incompatible, report its path and exit before changing either database or starting a network service. No database migration is required.
 

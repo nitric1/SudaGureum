@@ -81,6 +81,7 @@ namespace SudaGureum
         UserDB();
 
     public:
+        static void checkExistingSchema();
         std::vector<UserEntry> fetchUserEntries();
         std::string fetchPasswordHash(const std::string &userId);
         bool hasAccount();

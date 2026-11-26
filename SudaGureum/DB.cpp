@@ -4,6 +4,7 @@
 
 #include "Configure.h"
 #include "Log.h"
+#include "Utility.h"
 
 namespace SQLite // SQLiteCpp custom function implementation
 {
@@ -46,6 +47,16 @@ namespace SudaGureum
 
     namespace
     {
+        void createUserSchema(SQLite::Database &db)
+        {
+            db.exec("CREATE TABLE User ("
+                "idx INTEGER PRIMARY KEY AUTOINCREMENT, userId TEXT NOT NULL, passwordHash TEXT NOT NULL)");
+            db.exec("CREATE INDEX UserIndex ON User (userId)");
+            db.exec("CREATE TABLE UserServer ("
+                "idx INTEGER PRIMARY KEY AUTOINCREMENT, userIdx INTEGER NOT NULL,"
+                "serverName TEXT NOT NULL, host TEXT NOT NULL, port INTEGER NOT NULL)");
+        }
+
         void createArchiveSchema(SQLite::Database &db)
         {
             db.exec("CREATE TABLE ChannelServer (userId TEXT NOT NULL, serverName TEXT NOT NULL,"
@@ -114,7 +125,7 @@ namespace SudaGureum
             return value;
         }
 
-        class ArchiveSchemaError : public std::runtime_error
+        class SchemaError : public std::runtime_error
         {
         public:
             using std::runtime_error::runtime_error;
@@ -122,7 +133,7 @@ namespace SudaGureum
 
         std::vector<std::string> schemaTokens(std::string_view sql, bool preserveIdentifierQuotes = false)
         {
-            // Tokenize stored expressions without preparing or executing archive-supplied SQL.
+            // Tokenize stored expressions without preparing or executing database-supplied SQL.
             std::vector<std::string> tokens;
             auto word = [](unsigned char c) { return c >= 128 || (c >= 'a' && c <= 'z') ||
                 (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$'; };
@@ -139,7 +150,7 @@ namespace SudaGureum
                 if(sql.substr(i, 2) == "/*")
                 {
                     i = sql.find("*/", i + 2);
-                    if(i == std::string_view::npos) throw ArchiveSchemaError("unterminated schema comment");
+                    if(i == std::string_view::npos) throw SchemaError("unterminated schema comment");
                     i += 2;
                     continue;
                 }
@@ -160,7 +171,7 @@ namespace SudaGureum
                         }
                         value += sql[i++];
                     }
-                    if(!closed) throw ArchiveSchemaError("unterminated schema quotation");
+                    if(!closed) throw SchemaError("unterminated schema quotation");
                     tokens.push_back(c == '\'' ? "'" + value + "'" :
                         preserveIdentifierQuotes ? "\"" + foldedName(std::move(value)) + "\"" : foldedName(std::move(value)));
                     continue;
@@ -193,7 +204,7 @@ namespace SudaGureum
             return "numeric";
         }
 
-        struct ArchiveColumn
+        struct SchemaColumn
         {
             std::string type;
             bool notNull;
@@ -204,9 +215,9 @@ namespace SudaGureum
             std::string collation;
         };
 
-        std::map<std::string, ArchiveColumn> archiveColumns(SQLite::Database &db, const std::string &table)
+        std::map<std::string, SchemaColumn> schemaColumns(SQLite::Database &db, const std::string &table)
         {
-            std::map<std::string, ArchiveColumn> columns;
+            std::map<std::string, SchemaColumn> columns;
             SQLite::Statement query(db, "SELECT name, type, \"notnull\", dflt_value, pk, hidden FROM pragma_table_xinfo(?)");
             query.bind(1, table);
             while(query.executeStep())
@@ -218,7 +229,7 @@ namespace SudaGureum
                     nullptr, &collation, nullptr, nullptr, &autoIncrement);
                 if(status != SQLITE_OK) throw SQLite::Exception(db.getHandle(), status);
                 const auto collationName = foldedName(collation ? collation : "BINARY");
-                columns.emplace(foldedName(name), ArchiveColumn{
+                columns.emplace(foldedName(name), SchemaColumn{
                     foldedName(query.getColumn(1).getString()), query.getColumn(2).getInt() != 0,
                     columnDefault(query.isColumnNull(3) ? "NULL" : query.getColumn(3).getString()),
                     query.getColumn(4).getInt(), query.getColumn(5).getInt(), autoIncrement != 0, collationName});
@@ -226,7 +237,7 @@ namespace SudaGureum
             return columns;
         }
 
-        struct ArchiveUniqueIndex
+        struct SchemaUniqueIndex
         {
             std::string name;
             bool partial;
@@ -235,14 +246,14 @@ namespace SudaGureum
             std::vector<std::string> key;
         };
 
-        std::vector<ArchiveUniqueIndex> archiveUniqueIndexes(SQLite::Database &db, const std::string &table)
+        std::vector<SchemaUniqueIndex> schemaUniqueIndexes(SQLite::Database &db, const std::string &table)
         {
-            std::vector<ArchiveUniqueIndex> indexes;
+            std::vector<SchemaUniqueIndex> indexes;
             SQLite::Statement query(db, "SELECT name, partial FROM pragma_index_list(?) WHERE \"unique\" = 1");
             query.bind(1, table);
             while(query.executeStep())
             {
-                ArchiveUniqueIndex index{query.getColumn(0).getString(), query.getColumn(1).getInt() != 0, {}, {}};
+                SchemaUniqueIndex index{query.getColumn(0).getString(), query.getColumn(1).getInt() != 0, {}, {}};
                 SQLite::Statement keys(db, "SELECT name, coll, desc FROM pragma_index_xinfo(?) WHERE key = 1 ORDER BY seqno");
                 keys.bind(1, index.name);
                 while(keys.executeStep())
@@ -252,10 +263,10 @@ namespace SudaGureum
                 {
                     SQLite::Statement definition(db, "SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = ?");
                     definition.bind(1, index.name);
-                    if(!definition.executeStep()) throw ArchiveSchemaError("missing index definition " + index.name);
+                    if(!definition.executeStep()) throw SchemaError("missing index definition " + index.name);
                     const auto tokens = schemaTokens(definition.getColumn(0).getString());
                     const auto where = std::ranges::find(tokens, "where");
-                    if(where == tokens.end()) throw ArchiveSchemaError("missing index predicate " + index.name);
+                    if(where == tokens.end()) throw SchemaError("missing index predicate " + index.name);
                     index.predicate.assign(where + 1, tokens.end());
                     std::erase_if(index.predicate, [](const auto &token) { return token == "(" || token == ")" || token == ";"; });
                 }
@@ -264,52 +275,52 @@ namespace SudaGureum
             return indexes;
         }
 
-        void checkArchiveTable(SQLite::Database &db, SQLite::Database &expected, const std::string &table)
+        void checkSchemaTable(SQLite::Database &db, SQLite::Database &expected, const std::string &table)
         {
             SQLite::Statement definition(db, "SELECT type, sql FROM sqlite_schema WHERE name = ? COLLATE NOCASE");
             definition.bind(1, table);
             if(!definition.executeStep() || definition.getColumn(0).getString() != "table")
-                throw ArchiveSchemaError("missing required table " + table);
+                throw SchemaError("missing required table " + table);
             const auto tableTokens = schemaTokens(definition.getColumn(1).getString(), true);
             for(const auto constraint : {"check", "references", "foreign"})
                 if(std::ranges::find(tableTokens, constraint) != tableTokens.end())
-                    throw ArchiveSchemaError("unsupported " + std::string(constraint) + " constraint on " + table);
+                    throw SchemaError("unsupported " + std::string(constraint) + " constraint on " + table);
             for(size_t i = 0; i + 2 < tableTokens.size(); ++i)
                 if(tableTokens[i] == "on" && tableTokens[i + 1] == "conflict" && tableTokens[i + 2] != "abort")
-                    throw ArchiveSchemaError("unsupported ON CONFLICT policy on " + table);
+                    throw SchemaError("unsupported ON CONFLICT policy on " + table);
             SQLite::Statement layout(db, "SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = ? COLLATE NOCASE");
             layout.bind(1, table);
             if(!layout.executeStep() || layout.getColumn(0).getInt() != 0)
-                throw ArchiveSchemaError("required rowid layout is missing on " + table);
+                throw SchemaError("required rowid layout is missing on " + table);
 
-            const auto columns = archiveColumns(db, table);
-            const auto required = archiveColumns(expected, table);
+            const auto columns = schemaColumns(db, table);
+            const auto required = schemaColumns(expected, table);
             for(const auto &[name, column] : required)
             {
                 const auto found = columns.find(name);
-                if(found == columns.end()) throw ArchiveSchemaError("missing required column " + table + "." + name);
+                if(found == columns.end()) throw SchemaError("missing required column " + table + "." + name);
                 const auto &actual = found->second;
                 const bool rowId = column.primaryKey == 1 && column.type == "integer";
                 if(columnAffinity(actual.type) != columnAffinity(column.type) || (!rowId && actual.notNull != column.notNull) ||
                     actual.defaultValue != column.defaultValue || actual.primaryKey != column.primaryKey || actual.hidden != 0 ||
                     actual.autoIncrement != column.autoIncrement || actual.collation != column.collation ||
                     (rowId && actual.type != "integer"))
-                    throw ArchiveSchemaError("incompatible type, nullability, default, primary key, AUTOINCREMENT or collation for " + table + "." + name);
+                    throw SchemaError("incompatible type, nullability, default, primary key, AUTOINCREMENT or collation for " + table + "." + name);
             }
             for(const auto &[name, column] : columns)
                 if(!required.contains(name) && (column.primaryKey || column.hidden || (column.notNull && column.defaultValue == "null")))
-                    throw ArchiveSchemaError("additional required column " + table + "." + name);
+                    throw SchemaError("additional required column " + table + "." + name);
 
-            const auto indexes = archiveUniqueIndexes(db, table);
-            const auto requiredIndexes = archiveUniqueIndexes(expected, table);
+            const auto indexes = schemaUniqueIndexes(db, table);
+            const auto requiredIndexes = schemaUniqueIndexes(expected, table);
             auto matches = [](const auto &left, const auto &right) { return left.partial == right.partial &&
                 left.key == right.key && left.predicate == right.predicate; };
             for(const auto &index : requiredIndexes)
                 if(std::ranges::none_of(indexes, [&index, &matches](const auto &actual) { return matches(actual, index); }))
-                    throw ArchiveSchemaError("missing or incompatible unique constraint " + index.name + " on " + table);
+                    throw SchemaError("missing or incompatible unique constraint " + index.name + " on " + table);
             for(const auto &index : indexes)
                 if(std::ranges::none_of(requiredIndexes, [&index, &matches](const auto &requiredIndex) { return matches(index, requiredIndex); }))
-                    throw ArchiveSchemaError("additional unique constraint " + index.name + " on " + table);
+                    throw SchemaError("additional unique constraint " + index.name + " on " + table);
         }
 
         std::map<std::string, std::vector<std::string>> archiveTriggers(SQLite::Database &db)
@@ -341,10 +352,10 @@ namespace SudaGureum
             {
                 const auto match = std::ranges::find_if(triggers, [&tokens](const auto &trigger) { return trigger.second == tokens; });
                 if(match == triggers.end())
-                    throw ArchiveSchemaError("missing or incompatible trigger " + name);
+                    throw SchemaError("missing or incompatible trigger " + name);
                 triggers.erase(match);
             }
-            if(!triggers.empty()) throw ArchiveSchemaError("additional unsupported trigger " + triggers.begin()->first);
+            if(!triggers.empty()) throw SchemaError("additional unsupported trigger " + triggers.begin()->first);
         }
 
         void checkArchiveSchema(SQLite::Database &db)
@@ -352,25 +363,46 @@ namespace SudaGureum
             SQLite::Database expected(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
             createArchiveSchema(expected);
             for(const auto table : {"ChannelServer", "Channel", "ChannelKey", "Log", "CollectionState", "CollectionGap", "OutgoingSubmission", "OutgoingEcho", "SubmissionChange"})
-                checkArchiveTable(db, expected, table);
+                checkSchemaTable(db, expected, table);
             checkArchiveTriggers(db, expected);
         }
 
-        bool createArchiveFile(const std::filesystem::path &path)
+        void checkUserSchema(SQLite::Database &db)
         {
-            // Claim only an absent file. Another startup must never turn an existing empty archive into a fresh one.
+            SQLite::Database expected(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+            createUserSchema(expected);
+            for(const auto table : {"User", "UserServer"})
+                checkSchemaTable(db, expected, table);
+
+            SQLite::Statement index(db, "SELECT name FROM pragma_index_list('User')"
+                " WHERE name = 'UserIndex' COLLATE NOCASE AND \"unique\" = 0 AND partial = 0");
+            if(!index.executeStep()) throw SchemaError("missing or incompatible required index UserIndex on User");
+            SQLite::Statement key(db, "SELECT name, coll, desc FROM pragma_index_xinfo(?) WHERE key = 1 ORDER BY seqno");
+            key.bind(1, index.getColumn(0).getString());
+            if(!key.executeStep() || foldedName(key.getColumn(0).getString()) != "userid" ||
+                foldedName(key.getColumn(1).getString()) != "binary" || key.getColumn(2).getInt() != 0 || key.executeStep())
+                throw SchemaError("incompatible required index UserIndex on User");
+
+            SQLite::Statement trigger(db, "SELECT name FROM sqlite_schema WHERE type = 'trigger'"
+                " AND tbl_name COLLATE NOCASE IN ('User', 'UserServer') LIMIT 1");
+            if(trigger.executeStep()) throw SchemaError("additional unsupported trigger " + trigger.getColumn(0).getString());
+        }
+
+        bool createDatabaseFile(const std::filesystem::path &path)
+        {
+            // Claim only an absent file. Another startup must never initialize an existing empty database.
 #ifdef _WIN32
             const auto file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                 nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
             if(file != INVALID_HANDLE_VALUE) { CloseHandle(file); return true; }
             const auto error = GetLastError();
             if(error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS) return false;
-            throw std::system_error(static_cast<int>(error), std::system_category(), "cannot create archive");
+            throw std::system_error(static_cast<int>(error), std::system_category(), "cannot create database");
 #else
             const auto file = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
             if(file >= 0) { close(file); return true; }
             if(errno == EEXIST) return false;
-            throw std::system_error(errno, std::generic_category(), "cannot create archive");
+            throw std::system_error(errno, std::generic_category(), "cannot create database");
 #endif
         }
 
@@ -392,7 +424,7 @@ namespace SudaGureum
             try
             {
                 const auto archive = databaseFile("Archive");
-                if(createArchiveFile(archive))
+                if(createDatabaseFile(archive))
                 {
                     SQLite::Database db(archive, SQLITE_OPEN_READWRITE, 5000);
                     SQLite::Transaction transaction(db);
@@ -414,7 +446,7 @@ namespace SudaGureum
                 db.exec("COMMIT");
                 return db;
             }
-            catch(const ArchiveSchemaError &error)
+            catch(const SchemaError &error)
             {
                 throw startupError(error, true);
             }
@@ -426,6 +458,96 @@ namespace SudaGureum
             {
                 throw startupError(error, false);
             }
+        }
+
+        std::runtime_error userDatabaseError(const std::filesystem::path &path, const std::exception &error, bool incompatible)
+        {
+            const auto utf8Path = path.u8string();
+            const std::string displayPath(utf8Path.begin(), utf8Path.end());
+            auto message = std::format("Cannot open account database '{}': {}.", displayPath, error.what());
+            if(incompatible)
+                message += " Move User.db and any accompanying -wal/-shm/-journal files aside to keep them,"
+                    " then run --setup-account to create a fresh account. The existing Archive.db can be kept.";
+            else
+                message += " Check the data path, file access and whether another process is using the account database, then retry.";
+            return std::runtime_error(message);
+        }
+
+        template<typename Operation>
+        auto withUserDatabaseError(const std::filesystem::path &path, Operation operation)
+        {
+            try
+            {
+                return operation();
+            }
+            catch(const SchemaError &error)
+            {
+                throw userDatabaseError(path, error, true);
+            }
+            catch(const SQLite::Exception &error)
+            {
+                throw userDatabaseError(path, error, error.getErrorCode() == SQLITE_NOTADB || error.getErrorCode() == SQLITE_CORRUPT);
+            }
+            catch(const std::exception &error)
+            {
+                throw userDatabaseError(path, error, false);
+            }
+        }
+
+        void createUserDatabaseFile(const std::filesystem::path &path)
+        {
+            std::filesystem::path temporary;
+            do
+            {
+                std::array<uint8_t, 16> bytes;
+                if(!fillSecureRandomBytes(bytes)) throw std::runtime_error("cannot generate account database temporary filename");
+                std::string token;
+                for(const auto byte : bytes) token += std::format("{:02x}", byte);
+                temporary = path;
+                temporary += "." + token + ".tmp";
+            } while(!createDatabaseFile(temporary));
+            Finally cleanup([&temporary]()
+            {
+                for(const auto suffix : {"", "-journal", "-wal", "-shm"})
+                {
+                    auto artifact = temporary;
+                    artifact += suffix;
+                    std::error_code error;
+                    std::filesystem::remove(artifact, error);
+                }
+            });
+            {
+                SQLite::Database db(temporary, SQLITE_OPEN_READWRITE, 5000);
+                SQLite::Transaction transaction(db);
+                createUserSchema(db);
+                transaction.commit();
+            }
+
+            // Publish only the complete schema. A competing setup may already have published its own file.
+#ifdef _WIN32
+            if(MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) return;
+            const auto error = GetLastError();
+            if(error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS) return;
+            throw std::system_error(static_cast<int>(error), std::system_category(), "cannot publish account database");
+#else
+            if(link(temporary.c_str(), path.c_str()) == 0 || errno == EEXIST) return;
+            throw std::system_error(errno, std::generic_category(), "cannot publish account database");
+#endif
+        }
+
+        SQLite::Database openUserDatabase(const std::string &dbName)
+        {
+            const auto path = databasePath(dbName);
+            return withUserDatabaseError(path, [&path, &dbName]()
+            {
+                const auto account = databaseFile(dbName);
+                if(!std::filesystem::exists(account)) createUserDatabaseFile(account);
+                SQLite::Database db(account, SQLITE_OPEN_READWRITE, 5000);
+                SQLite::Transaction transaction(db);
+                checkUserSchema(db); // Validate the handle used by callers, even after an earlier startup check.
+                transaction.commit();
+                return db;
+            });
         }
     }
 
@@ -1033,34 +1155,22 @@ namespace SudaGureum
 
     const std::string UserDB::DBName = "User";
 
-    UserDB::UserDB()
-        : db_(databaseFile(DBName), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)
+    void UserDB::checkExistingSchema()
     {
-        db_.setBusyTimeout(5000);
-        SQLite::Transaction tran(db_);
+        const auto path = databasePath(DBName);
+        withUserDatabaseError(path, [&path]()
+        {
+            if(!std::filesystem::exists(path)) return;
+            SQLite::Database db(path, SQLITE_OPEN_READONLY, 5000);
+            SQLite::Transaction transaction(db);
+            checkUserSchema(db);
+            transaction.commit();
+        });
+    }
 
-        db_.exec(
-            "CREATE TABLE IF NOT EXISTS User ("
-            "    idx INTEGER PRIMARY KEY AUTOINCREMENT,"
-            "    userId TEXT NOT NULL,"
-            "    passwordHash TEXT NOT NULL"
-            ")"
-            );
-        db_.exec(
-            "CREATE INDEX IF NOT EXISTS UserIndex ON User (userId)"
-            );
-
-        db_.exec(
-            "CREATE TABLE IF NOT EXISTS UserServer ("
-            "    idx INTEGER PRIMARY KEY AUTOINCREMENT,"
-            "    userIdx INTEGER NOT NULL,"
-            "    serverName TEXT NOT NULL,"
-            "    host TEXT NOT NULL,"
-            "    port INTEGER NOT NULL"
-            ")"
-            );
-
-        tran.commit();
+    UserDB::UserDB()
+        : db_(openUserDatabase(DBName))
+    {
     }
 
     std::vector<UserEntry> UserDB::fetchUserEntries()

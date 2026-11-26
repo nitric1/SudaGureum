@@ -975,6 +975,7 @@ namespace SudaGureum
 
         int setupAccount(const std::string &userId)
         {
+            UserDB::checkExistingSchema();
             auto &db = UserDB::instance();
             if(db.hasAccount())
             {
@@ -1156,6 +1157,7 @@ namespace SudaGureum
 
         try // after logger setup
         {
+            UserDB::checkExistingSchema();
             ArchiveDB::instance();
             IrcClientPool pool;
             HttpServer server(44444, true);

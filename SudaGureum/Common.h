@@ -18,6 +18,7 @@
 // Standard C/C++ library & boost library #includes
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bitset>
 #include <cerrno>

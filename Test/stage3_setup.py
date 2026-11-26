@@ -62,15 +62,16 @@ def setup_cases(executable, directory):
     print("PASS: empty/mismatch/EOF retries, secret input, persistent hash, repeat and different-user setup")
 
 
-def concurrent_case(executable, directory):
+def concurrent_case(executable, directory, *, existing_schema):
     write_config(directory / "test.conf", config_text(directory, 1, False, "Collector", "#test"))
-    setup(executable, directory, "\n\n")  # Initialize an empty schema.
+    if existing_schema:
+        setup(executable, directory, "\n\n")  # Initialize an empty schema.
     with ThreadPoolExecutor(max_workers=4) as executor:
         results = list(executor.map(lambda _: setup(executable, directory, PASSWORD + "\n" + PASSWORD + "\n"), range(4)))
     check(all(result.returncode == 0 for result in results), repr(results))
     stored = accounts(directory)
     check(len(stored) == 1 and verifies(PASSWORD, stored[0][1]), "Concurrent setup created duplicate accounts")
-    print("PASS: concurrent local setup preserves one account")
+    print(f"PASS: concurrent setup preserves one account (existing schema: {existing_schema})")
 
 
 def main():
@@ -80,10 +81,13 @@ def main():
     executable = args.executable.resolve()
     with tempfile.TemporaryDirectory(prefix="sudagureum-account-") as temporary:
         root = Path(temporary)
-        for name, case in (("retry", setup_cases), ("concurrent", concurrent_case)):
+        retry = root / "retry"
+        retry.mkdir()
+        setup_cases(executable, retry)
+        for name, existing_schema in (("new", False), ("initialized", True)):
             directory = root / name
             directory.mkdir()
-            case(executable, directory)
+            concurrent_case(executable, directory, existing_schema=existing_schema)
 
 
 if __name__ == "__main__":

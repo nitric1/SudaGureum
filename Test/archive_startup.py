@@ -1,4 +1,4 @@
-"""Exercise archive compatibility through server startup, sign-in, and IRC."""
+"""Exercise account and archive compatibility through server startup, setup, and sign-in."""
 
 import argparse
 from contextlib import closing
@@ -15,24 +15,57 @@ from stage3_auth import login, web_server
 from stage3_history import history, prepare
 
 
-def check_rejection(executable, directory, archive, irc, expected):
-    original = archive.read_bytes()
+def check_rejection(executable, directory, rejected, irc, expected, *, setup=False):
+    def database_contents():
+        files = (rejected.with_name("User.db"), rejected.with_name("Archive.db"))
+        return {path: path.read_bytes() if path.exists() else None for path in files}
+
+    original = database_contents()
     connections = len(irc.connections)
-    # An early HTTPS bind would fail on the reserved port before the archive diagnostic.
+    # An early HTTPS bind would fail on the reserved port before the schema diagnostic.
     family = socket.AF_INET6 if socket.has_ipv6 else socket.AF_INET
     with socket.socket(family) as reserved:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             reserved.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         reserved.bind(("::1" if family == socket.AF_INET6 else "127.0.0.1", 44444))
         reserved.listen()
-        result = subprocess.run([executable, "--config", directory / "test.conf"], cwd=directory,
-                                capture_output=True, timeout=10)
+        command = [executable, "--config", directory / "test.conf"]
+        if setup:
+            command.append("--setup-account")
+        result = subprocess.run(command, cwd=directory, input=b"", capture_output=True, timeout=10)
     diagnostic = (result.stderr + result.stdout).decode(errors="replace")
-    check(result.returncode != 0 and str(archive) in diagnostic, diagnostic)
+    check(result.returncode != 0 and str(rejected) in diagnostic, diagnostic)
     for text in expected:
         check(text.casefold() in diagnostic.casefold(), diagnostic)
-    check(archive.read_bytes() == original, "Rejected archive was modified")
+    check(database_contents() == original, "Startup created or modified a database on rejection")
     check(len(irc.connections) == connections, "An IRC connection was opened on startup failure")
+
+
+def check_account_rejection(executable, directory, archive, irc):
+    account = archive.with_name("User.db")
+    compatible_account = account.read_bytes()
+    with closing(sqlite3.connect(account)) as db:
+        db.execute("ALTER TABLE User RENAME COLUMN passwordHash TO obsoleteHash")
+    check_rejection(executable, directory, account, irc, ("passwordHash",))
+    check_rejection(executable, directory, account, irc, ("passwordHash",), setup=True)
+    saved_archive = directory / "saved-archive.db"
+    archive.rename(saved_archive)
+    check_rejection(executable, directory, account, irc, ("passwordHash",))
+
+    for sql, expected in (("DROP TABLE UserServer", "UserServer"),
+                          ("DROP INDEX UserIndex", "UserIndex"),
+                          ("DROP INDEX UserIndex; CREATE INDEX UserIndex ON User(passwordHash)", "UserIndex")):
+        account.write_bytes(compatible_account)
+        with closing(sqlite3.connect(account)) as db:
+            db.executescript(sql)
+        check_rejection(executable, directory, account, irc, (expected,))
+        check_rejection(executable, directory, account, irc, (expected,), setup=True)
+    for invalid in (b"", b"This is not a SQLite database."):
+        account.write_bytes(invalid)
+        check_rejection(executable, directory, account, irc, ())
+        check_rejection(executable, directory, account, irc, (), setup=True)
+    account.write_bytes(compatible_account)
+    saved_archive.rename(archive)
 
 
 def run(executable, directory, openssl):
@@ -44,6 +77,7 @@ def run(executable, directory, openssl):
         check(not archive.exists(), "Account setup unexpectedly created the archive")
         with web_server(executable, directory, irc, values):
             history(login(values), [])
+        check_account_rejection(executable, directory, archive, irc)
         archive.rename(directory / "fresh.db")
 
         old_schema = archive_0_2_schema()
@@ -54,6 +88,11 @@ def run(executable, directory, openssl):
                        (values["user_id"], values["irc_server_name"], values["irc_channel"]))
             db.commit()
         check_rejection(executable, directory, archive, irc, ("Channel", "move"))
+        account = archive.with_name("User.db")
+        saved_account = directory / "saved-account.db"
+        account.rename(saved_account)
+        check_rejection(executable, directory, archive, irc, ("Channel", "move"))
+        saved_account.rename(account)
         archive.rename(directory / "original-0.2.db")
 
         schema = current_archive_schema()
@@ -111,7 +150,7 @@ def run(executable, directory, openssl):
             history(login(values), [])
     finally:
         irc.close()
-    print("PASS: fresh startup, intact rejected 0.2 archive, incompatible current schemas, and fresh-start sign-in")
+    print("PASS: incompatible accounts and archives rejected intact, account setup checks, and fresh-start sign-in")
 
 
 if __name__ == "__main__":

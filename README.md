@@ -25,7 +25,7 @@ The configured `data_path` contains `User.db` for the account and `Archive.db` f
 
 For unattended rejoin, `Archive.db` stores channel keys as readable text in the `ChannelKey` table. Restrict access to the data directory and its backups.
 
-Startup checks the archive schema before opening IRC or HTTPS. If startup reports an incompatible archive, move it aside while the server is stopped and restart to create a fresh archive. Keep `User.db` to continue using the same account.
+Startup checks existing account and archive schemas before opening IRC or HTTPS. A schema error identifies the incompatible file and leaves both databases untouched. If the archive is incompatible, move it and any SQLite sidecar files aside while the server is stopped and restart to create a fresh archive. A compatible `User.db` keeps the existing account.
 
 ## Testing
 
