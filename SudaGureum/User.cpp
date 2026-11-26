@@ -57,19 +57,31 @@ namespace SudaGureum
     {
         const auto snapshot = servers();
         if(snapshot.empty()) throw std::runtime_error("IRC server is unavailable");
-        const auto &server = *snapshot.begin();
-        auto client = server.ircClient_.lock();
+        return requestChannelJoin(snapshot.begin()->name_, std::nullopt, channel, key);
+    }
+
+    ChannelRecord User::rejoinChannel(const std::string &serverName, int64_t channelId, const std::string &key)
+    {
+        return requestChannelJoin(serverName, channelId, {}, key);
+    }
+
+    ChannelRecord User::requestChannelJoin(const std::string &serverName, std::optional<int64_t> channelId,
+        const std::string &channel, const std::string &key)
+    {
+        const auto snapshot = servers();
+        const auto server = snapshot.find(serverName);
+        if(server == snapshot.end()) throw std::invalid_argument("Channel not found");
+        auto client = server->ircClient_.lock();
         if(!client) throw std::runtime_error("IRC connection is unavailable");
         auto completed = std::make_shared<std::promise<ChannelRecord>>();
         auto phase = std::make_shared<std::atomic<int>>(0); // Queued, running, or canceled before execution.
         auto result = completed->get_future();
-        client->dispatch([self = shared_from_this(), serverName = server.name_, channel, key, completed, phase](IrcClient &irc)
+        client->dispatch([self = shared_from_this(), serverName, channelId, channel, key, completed, phase](IrcClient &irc)
         {
             int queued = 0;
             if(!phase->compare_exchange_strong(queued, 1)) return;
             try
             {
-                if(!irc.validJoinTarget(channel, key)) throw std::invalid_argument("Invalid channel target or key");
                 ChannelRecord record;
                 Server updated;
                 bool added = false;
@@ -78,8 +90,31 @@ namespace SudaGureum
                     std::lock_guard<std::mutex> lock(self->serversLock_);
                     auto server = self->servers_.find(serverName);
                     if(server == self->servers_.end()) throw std::runtime_error("IRC server is unavailable");
-                    const auto existing = std::ranges::find_if(server->catalog_.channels_, [&irc, &channel](const auto &entry)
-                        { return irc.sameChannel(entry.channel_, channel); });
+                    const auto &records = server->catalog_.channels_;
+                    auto existing = records.end();
+                    if(channelId)
+                    {
+                        existing = std::ranges::find(records, *channelId, &ChannelRecord::id_);
+                        if(existing == records.end()) throw std::invalid_argument("Channel not found");
+                        for(const auto &other : records)
+                            if(other.id_ != existing->id_ && irc.sameChannel(other.channel_, existing->channel_) &&
+                                (other.desiredMembership_ || self->membershipInfo(serverName, other.channel_).state_ == MembershipInfo::Leaving))
+                                throw std::domain_error("An equivalent channel membership is already selected");
+                    }
+                    else
+                    {
+                        existing = std::ranges::find_if(records, [&irc, &channel](const auto &entry)
+                            { return entry.desiredMembership_ && irc.sameChannel(entry.channel_, channel); });
+                        if(existing == records.end()) existing = std::ranges::find(records, channel, &ChannelRecord::channel_);
+                        if(existing == records.end()) existing = std::ranges::find_if(records, [&irc, &channel](const auto &entry)
+                            { return irc.sameChannel(entry.channel_, channel); });
+                        for(const auto &other : records)
+                            if(irc.sameChannel(other.channel_, channel) &&
+                                self->membershipInfo(serverName, other.channel_).state_ == MembershipInfo::Leaving)
+                                throw std::domain_error("The previous departure is still awaiting confirmation");
+                    }
+                    const auto &target = existing == records.end() ? channel : existing->channel_;
+                    if(!irc.validJoinTarget(target, key)) throw std::invalid_argument("Invalid channel target or key");
                     // Resolve equivalent names before persistence, on the same path as IRC replies and retries.
                     added = existing == server->catalog_.channels_.end();
                     if(!added && self->membershipInfo(serverName, existing->channel_).state_ == MembershipInfo::Leaving)
@@ -195,6 +230,17 @@ namespace SudaGureum
     {
         std::lock_guard<std::mutex> lock(collectionStateLock_);
         return memberships_[{serverName, channel}];
+    }
+
+    std::optional<ChannelRecord> User::membershipRecord(const Server &server, const IrcClient &client, const std::string &target)
+    {
+        for(const auto &record : server.catalog_.channels_)
+            if(record.desiredMembership_ && client.sameChannel(record.channel_, target)) return record;
+        std::lock_guard<std::mutex> lock(collectionStateLock_);
+        for(const auto &record : server.catalog_.channels_)
+            if(client.sameChannel(record.channel_, target) &&
+                memberships_[{server.name_, record.channel_}].state_ == MembershipInfo::Leaving) return record;
+        return std::nullopt;
     }
 
     void User::connectToServers()
@@ -522,10 +568,12 @@ namespace SudaGureum
                 Log::instance().error("Late IRC rejection could not be saved for user '{}': {}", userId_, error.what());
             }
         }
-        std::lock_guard<std::mutex> lock(collectionStateLock_);
-        for(const auto &channel : info->catalog_.channels_)
-            if(!args.target_.empty() && client->sameChannel(args.target_, channel.channel_))
-                sendStates_[{info->name_, channel.channel_}].feedback_ = "IRC channel feedback (not attributed to a send): " + args.text_;
+        const auto record = membershipRecord(*info, *client, args.target_);
+        if(record)
+        {
+            std::lock_guard<std::mutex> lock(collectionStateLock_);
+            sendStates_[{info->name_, record->channel_}].feedback_ = "IRC channel feedback (not attributed to a send): " + args.text_;
+        }
     }
 
     void User::onIrcClientJoinChannel(const IrcClient::JoinChannelArgs &args)
@@ -534,21 +582,19 @@ namespace SudaGureum
         auto client = args.ircClient_.lock();
         auto info = client ? serverInfo(client.get()) : std::nullopt;
         if(!info) return;
-        for(const auto &record : info->catalog_.channels_)
-            if(client->sameChannel(record.channel_, args.channel_))
-            {
-                const auto &channel = record.channel_;
-                if(!record.desiredMembership_)
-                {
-                    client->part(channel, "Leaving");
-                    return;
-                }
-                collectingChannels_.emplace(info->name_, channel);
-                updateCollection(*info, channel, true);
-                std::lock_guard<std::mutex> lock(collectionStateLock_);
-                memberships_[{info->name_, channel}] = {MembershipInfo::Joined, {}};
-                sendStates_[{info->name_, channel}].feedback_.clear();
-            }
+        const auto record = membershipRecord(*info, *client, args.channel_);
+        if(!record || !record->desiredMembership_)
+        {
+            if(record || std::ranges::any_of(info->catalog_.channels_, [&args, &client](const auto &entry)
+                { return client->sameChannel(entry.channel_, args.channel_); })) client->part(args.channel_, "Leaving");
+            return;
+        }
+        const auto &channel = record->channel_;
+        collectingChannels_.emplace(info->name_, channel);
+        updateCollection(*info, channel, true);
+        std::lock_guard<std::mutex> lock(collectionStateLock_);
+        memberships_[{info->name_, channel}] = {MembershipInfo::Joined, {}};
+        sendStates_[{info->name_, channel}].feedback_.clear();
     }
 
     void User::onIrcClientPartChannel(const IrcClient::PartChannelArgs &args)
@@ -557,17 +603,15 @@ namespace SudaGureum
         auto client = args.ircClient_.lock();
         auto info = client ? serverInfo(client.get()) : std::nullopt;
         if(!info) return;
-        for(const auto &record : info->catalog_.channels_)
-            if(client->sameChannel(record.channel_, args.channel_))
-            {
-                const auto &channel = record.channel_;
-                collectingChannels_.erase({info->name_, channel});
-                updateCollection(*info, channel, false);
-                std::lock_guard<std::mutex> lock(collectionStateLock_);
-                ++ membershipGenerations_[{info->name_, channel}];
-                memberships_[{info->name_, channel}] =
-                    {record.desiredMembership_ ? MembershipInfo::Joining : MembershipInfo::Archived, {}};
-            }
+        const auto record = membershipRecord(*info, *client, args.channel_);
+        if(!record) return;
+        const auto &channel = record->channel_;
+        collectingChannels_.erase({info->name_, channel});
+        updateCollection(*info, channel, false);
+        std::lock_guard<std::mutex> lock(collectionStateLock_);
+        ++ membershipGenerations_[{info->name_, channel}];
+        memberships_[{info->name_, channel}] =
+            {record->desiredMembership_ ? MembershipInfo::Joining : MembershipInfo::Archived, {}};
     }
 
     void User::onIrcClientJoinRefusal(const IrcClient::JoinRefusalArgs &args)
@@ -575,15 +619,12 @@ namespace SudaGureum
         auto client = args.ircClient_.lock();
         const auto info = client ? serverInfo(client.get()) : std::nullopt;
         if(!info) return;
-        for(const auto &channel : info->catalog_.channels_)
-            if(client->sameChannel(channel.channel_, args.channel_))
-            {
-                std::lock_guard<std::mutex> lock(collectionStateLock_);
-                memberships_[{info->name_, channel.channel_}] =
-                    channel.desiredMembership_ ?
-                        MembershipInfo{args.transient_ ? MembershipInfo::Joining : MembershipInfo::Refused, args.reason_} :
-                        MembershipInfo{MembershipInfo::Archived, {}};
-            }
+        const auto record = membershipRecord(*info, *client, args.channel_);
+        if(!record) return;
+        std::lock_guard<std::mutex> lock(collectionStateLock_);
+        memberships_[{info->name_, record->channel_}] = record->desiredMembership_ ?
+            MembershipInfo{args.transient_ ? MembershipInfo::Joining : MembershipInfo::Refused, args.reason_} :
+            MembershipInfo{MembershipInfo::Archived, {}};
     }
 
     void User::onIrcClientDisconnect(std::weak_ptr<IrcClient> ircClient)
@@ -655,14 +696,9 @@ namespace SudaGureum
             return;
         }
 
-        auto channel = std::ranges::find_if(info->channels_, [&args, &ircClient](const auto &configured)
-        {
-            return ircClient->sameChannel(configured, args.channel_);
-        });
-        if(channel == info->channels_.end())
-        {
-            return;
-        }
+        const auto record = membershipRecord(*info, *ircClient, args.channel_);
+        if(!record) return;
+        const auto channel = &record->channel_;
         if(!collectingChannels_.contains({info->name_, *channel})) return;
 
         LogLine logLine =

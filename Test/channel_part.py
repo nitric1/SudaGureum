@@ -3,13 +3,15 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import tempfile
 import uuid
 
 from channel_join import available, join, joined_id, membership
-from channel_routing import response_json, submit_to
+from channel_routing import check_messages, response_json, submit_to
 from keyed_join import post_key
 from stage1_integration import certificate, check
 from stage1_send import csrf
@@ -17,6 +19,7 @@ from stage2_integration import eventually, ping
 from stage2_outcomes import FeedbackIrc
 from stage3_auth import login, request, sign_out, web_server
 from stage3_history import prepare
+from stage3_setup import PASSWORD
 from stage5_collection import application
 
 
@@ -191,10 +194,94 @@ def cancel_case(executable, directory, certs):
     print("PASS: cancel pending JOIN, reverse late confirmation, cancel retries, refused selection and offline leave")
 
 
+def identity_case(executable, directory, certs):
+    irc = PartIrc()
+    try:
+        values = prepare(executable, directory, irc, certs, "#send")
+        with web_server(executable, directory, irc, values) as conn:
+            cookie = login(values)
+            token = csrf(cookie)
+            irc.send(conn, b":local 005 Collector CASEMAPPING=unknown :options\r\n")
+            ping(irc, conn, "Collector", "exact-names")
+            ids = {}
+            for name in ("#Twin", "#twin"):
+                channel = joined_id(join(cookie, token, name))
+                ids[name] = channel
+                state(cookie, channel, "Joined")
+                irc.send(conn, f":Peer!p@localhost PRIVMSG {name} :before {name}\r\n".encode())
+                joined_id(part(cookie, token, channel))
+                irc.confirm_part(conn, name)
+                state(cookie, channel, "Archived")
+            irc.send(conn, b":local 005 Collector CASEMAPPING=ascii :options\r\n")
+            ping(irc, conn, "Collector", "equivalent-names")
+
+            def rejoin_id(channel):
+                return request("POST", "/rejoin", {"channel": channel, "csrf": token}, cookie)
+
+            check(rejoin_id("999999")[0] == 404, "Unknown rejoin target was accepted")
+            selected = ids["#twin"]
+            stale = login(values)
+            stale_token = csrf(stale)
+            sign_out(stale)
+            check(request("POST", "/rejoin", {"channel": selected, "csrf": stale_token}, stale)[0] == 401,
+                  "Revoked session could rejoin")
+            check(request("POST", "/rejoin", {"channel": selected, "csrf": "0" * 64}, cookie)[0] == 403,
+                  "Rejoin accepted the wrong CSRF token")
+            before = len(irc.targets("JOIN"))
+            check(joined_id(rejoin_id(selected)) == selected, "Rejoin resolved a different archived identity")
+            state(cookie, selected, "Joined")
+            check(joined_id(rejoin_id(selected)) == selected, "Repeated rejoin changed the record")
+            check(rejoin_id(ids["#Twin"])[0] == 409, "Equivalent archived record replaced the active membership")
+            irc.send(conn, b":Peer!p@localhost PRIVMSG #TWIN :after selected rejoin\r\n")
+            ping(irc, conn, "Collector", "routed-to-selection")
+            check_messages(cookie, "/history?channel=" + selected, ["before #twin", "after selected rejoin"])
+            check_messages(cookie, "/history?channel=" + ids["#Twin"], ["before #Twin"])
+            state(cookie, ids["#Twin"], "Archived")
+            check(len(irc.targets("JOIN")) == before + 1, "Repeated rejoin caused multiple JOINs")
+    finally:
+        irc.close()
+    print("PASS: stable archived record selection and message routing after case mapping changes")
+
+
+def browser_case(executable, directory, certs, browser_channel):
+    irc = PartIrc()
+    irc.auto_pong = True
+    try:
+        values = prepare(executable, directory, irc, certs, "#send")
+        with web_server(executable, directory, irc, values) as conn:
+            cookie = login(values)
+            old_key, new_key = uuid.uuid4().hex, uuid.uuid4().hex
+            channel = joined_id(post_key(cookie, csrf(cookie), "#private", old_key))
+            state(cookie, channel, "Joined")
+            irc.held.add("#private")
+            env = dict(os.environ, SUDA_TEST_USER=values["user_id"], SUDA_TEST_PASSWORD=PASSWORD, SUDA_NEW_KEY=new_key)
+            with subprocess.Popen(["node", Path(__file__).with_suffix(".cjs"), browser_channel],
+                                  env=env, stdout=subprocess.PIPE, text=True) as browser:
+                try:
+                    for command in browser.stdout:
+                        if command.strip() == "confirm PART":
+                            check(irc.targets("PART") == ["#private"], "Unexpected browser leave destination")
+                            irc.confirm_part(conn, "#private")
+                        elif command.strip() == "confirm JOIN":
+                            irc.wait("Collector", "JOIN #private :" + new_key)
+                            check(irc.targets("JOIN").count("#private") == 2, "Browser rejoin duplicated IRC JOIN")
+                            irc.send(conn, b":Collector!p@localhost JOIN :#private\r\n")
+                    check(browser.wait(timeout=10) == 0, "Browser scenario failed")
+                finally:
+                    if browser.poll() is None:
+                        browser.kill()
+            check(irc.wire_messages() == [("Collector", "PRIVMSG #private :" + text)
+                                          for text in ("before departure", "after return")], "Unexpected browser writes")
+    finally:
+        irc.close()
+    print("PASS: Chrome leave, keyed rejoin from the archive and same-channel conversation before and after return")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     parser.add_argument("--openssl", default="openssl")
+    parser.add_argument("--browser-channel", help="Exercise leaving and rejoining in the named Chromium channel")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="suda-web-part-") as temp:
         root = Path(temp)
@@ -205,3 +292,10 @@ if __name__ == "__main__":
         directory = root / "cancel"
         directory.mkdir()
         cancel_case(args.executable.resolve(), directory, root)
+        directory = root / "identity"
+        directory.mkdir()
+        identity_case(args.executable.resolve(), directory, root)
+        if args.browser_channel:
+            directory = root / "browser"
+            directory.mkdir()
+            browser_case(args.executable.resolve(), directory, root, args.browser_channel)

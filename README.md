@@ -83,6 +83,7 @@ python -B Test/stage3_browser.py <executable>
 python -B Test/channel_routing.py <executable> --browser-channel chrome
 python -B Test/channel_join.py <executable> --browser-channel chrome
 python -B Test/keyed_join.py <executable> --browser-channel chrome
+python -B Test/channel_part.py <executable> --browser-channel chrome
 ```
 
 ## Plans

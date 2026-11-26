@@ -69,6 +69,7 @@ namespace SudaGureum
             std::string reason_;
         };
         ChannelRecord joinChannel(const std::string &channel, const std::string &key = {});
+        ChannelRecord rejoinChannel(const std::string &serverName, int64_t channelId, const std::string &key = {});
         ChannelRecord partChannel(const std::string &serverName, int64_t channelId);
         MembershipInfo membershipInfo(const std::string &serverName, const std::string &channel);
 
@@ -91,6 +92,9 @@ namespace SudaGureum
         std::pair<uint64_t, std::vector<std::string>> sendChanges(const std::string &serverName, const std::string &channel, uint64_t after);
 
     private:
+        ChannelRecord requestChannelJoin(const std::string &serverName, std::optional<int64_t> channelId,
+            const std::string &channel, const std::string &key);
+        std::optional<ChannelRecord> membershipRecord(const Server &server, const IrcClient &client, const std::string &target);
         void onIrcClientCreate(IrcClient &ircClient);
         void recoverSubmissions();
         void flushUnknownSubmissions(); // Caller holds collectionStateLock_.

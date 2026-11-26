@@ -386,6 +386,8 @@ namespace SudaGureum
         leave.hidden = !result.can_leave;
         leave.querySelector('button').textContent = result.leave_label;
       }
+      const rejoin = document.getElementById('rejoin-channel');
+      if (rejoin) rejoin.hidden = !result.can_rejoin;
       for (const gap of result.gaps) {
         if (gapHtml.get(gap.id) === gap.html) continue;
         const template = document.createElement('template'); template.innerHTML = gap.html;
@@ -550,6 +552,16 @@ namespace SudaGureum
                 "<button type=\"submit\">" + (membership.state_ == User::MembershipInfo::Joined ? "Leave channel" : "Cancel join") + "</button></form>";
         }
 
+        std::string rejoinFormHtml(const UserContext &context, const ChannelRecord &channel, const User::MembershipInfo &membership)
+        {
+            return "<form id=\"rejoin-channel\" method=\"post\" action=\"/rejoin\"" +
+                std::string(membership.state_ == User::MembershipInfo::Archived ? "" : " hidden") +
+                "><input type=\"hidden\" name=\"channel\" value=\"" + std::to_string(channel.id_) + "\">"
+                "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
+                "<p><label>Channel key (optional) <input type=\"password\" name=\"key\" autocomplete=\"off\"></label></p>"
+                "<button type=\"submit\">Rejoin</button></form>";
+        }
+
         std::string channelListHtml(User &user, const UserContext &context)
         {
             std::string body = "<section aria-label=\"Channels\"><h2>Channels</h2><ul id=\"channel-list\">";
@@ -626,6 +638,7 @@ namespace SudaGureum
             body += "<p id=\"membership-status\" role=\"status\">" +
                 htmlText(membershipStatusText(membership)) + "</p>";
             body += partFormHtml(context, record, membership);
+            body += rejoinFormHtml(context, record, membership);
             const auto collection = user->collectionInfo(server.name_, channel);
             body += "<div id=\"collection\" data-cursor=\"" + std::to_string(collection.gaps_.empty() ? 0 : collection.gaps_.back().id_) +
                 "\">" + collectionHtml(collection, selector) + "</div>";
@@ -993,6 +1006,49 @@ namespace SudaGureum
                 }
                 return true;
             });
+        server.registerResourceProcessor("/rejoin",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                UserContext context;
+                if(!context.authorize(requestSession(request)))
+                {
+                    webResponse(response, 401, "<p>Sign in to rejoin a channel.</p>"); return true;
+                }
+                if(!request.queries_.empty() || !onlyParameters(request.form_, {"channel", "key", "csrf"}) ||
+                    request.form_.count("channel") != 1 || request.form_.count("csrf") != 1)
+                {
+                    webResponse(response, 400, "<p>Provide one channel reference and an optional key.</p>"); return true;
+                }
+                if(request.form_.find("csrf")->second != context.csrfToken())
+                {
+                    webResponse(response, 403, "<p>The rejoin form has expired. Refresh and try again.</p>"); return true;
+                }
+                auto user = Users::instance().user(context.userId());
+                const auto conversation = resolveConversation(*user, request.form_, response);
+                if(!conversation) return true;
+                try
+                {
+                    const auto key = request.form_.find("key");
+                    const auto channel = user->rejoinChannel(conversation->server_.name_, conversation->channel_.id_,
+                        key == request.form_.end() ? std::string{} : key->second);
+                    redirect(response, historyUrl(channel.id_).c_str());
+                }
+                catch(const std::domain_error &)
+                {
+                    webResponse(response, 409, "<p>This channel or an equivalent membership is still selected or awaiting departure confirmation.</p>"
+                        "<p><a href=\"/channels\">Channels</a></p>");
+                }
+                catch(const std::invalid_argument &)
+                {
+                    webResponse(response, 400, "<p>The saved channel or supplied key cannot be used with this server.</p>");
+                }
+                catch(const std::exception &)
+                {
+                    webResponse(response, 503, "<p>The channel could not be selected. Refresh and try again.</p>");
+                }
+                return true;
+            });
         server.registerResourceProcessor("/part",
             [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
@@ -1108,6 +1164,7 @@ namespace SudaGureum
                     json.Key("join_retry"); json.Bool(membership.state_ == User::MembershipInfo::Refused);
                     json.Key("can_leave"); json.Bool(canLeave(membership));
                     json.Key("leave_label"); json.String(membership.state_ == User::MembershipInfo::Joined ? "Leave channel" : "Cancel join");
+                    json.Key("can_rejoin"); json.Bool(membership.state_ == User::MembershipInfo::Archived);
                     const auto collection = user->collectionInfo(server.name_, channel, collectionAfter);
                     json.Key("collection_status"); json.String(collectionStatusText(collection.state_));
                     json.Key("gaps"); json.StartArray();
