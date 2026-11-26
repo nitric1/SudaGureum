@@ -77,3 +77,5 @@ python -B Test/stage3_browser.py <executable>
 See the [0.1 product plan](Docs/product-plan-0.1.md) and [implementation plan](Docs/implementation-plan-0.1.md).
 
 The [0.2 product plan](Docs/product-plan-0.2.md) and [implementation plan](Docs/implementation-plan-0.2.md) cover sending channel messages from the browser and following replies live.
+
+The [0.3 product plan](Docs/product-plan-0.3.md) and [implementation plan](Docs/implementation-plan-0.3.md) cover managing multiple IRC channels from the browser.
