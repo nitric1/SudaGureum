@@ -7,12 +7,17 @@ from pathlib import Path
 import sqlite3
 import ssl
 import tempfile
+import uuid
 
+from channel_join import join, joined_id
 from channel_list import channel_rows
 from channel_part import PartIrc, part, state
+from channel_routing import check_messages, response_json, submit_to
+from channel_unread import acknowledge
 from stage1_integration import certificate, check
 from stage1_send import csrf
 from stage2_integration import eventually, ping
+from stage2_outcomes import FeedbackIrc
 from stage3_auth import login, request, sign_out, web_server
 from stage3_history import prepare
 from stage5_collection import application
@@ -83,6 +88,81 @@ def configured_profile(executable, directory):
     print("PASS: authenticated server list, saved TLS profile, one-time channel seed and two restarts")
 
 
+def rename(cookie, token, key, display_name):
+    return request("POST", "/server/rename", {"server": key, "display_name": display_name, "csrf": token}, cookie)
+
+
+def rename_profile(executable, directory, certificates):
+    irc = FeedbackIrc(labels=True)
+    try:
+        values = prepare(executable, directory, irc, certificates, "#send")
+        archive = Path(values["data_path"]) / "Archive.db"
+        owner, key = values["user_id"], values["irc_server_name"]
+        with web_server(executable, directory, irc, values):
+            first = channel_rows(archive, values)[0][0]
+        # Put an offline profile first in sort order, with the same channel spelling on both profiles.
+        with closing(sqlite3.connect(archive)) as db, db:
+            db.execute("INSERT INTO ChannelServer(userId,serverName,displayName,initialChannel,host,port,"
+                       "encoding,nickname,tls,registrationTimeoutSec,desiredConnection,originalProfile)"
+                       " VALUES(?,'aaa','Offline','#send','localhost',6667,'UTF-8','Other',0,30,0,0)", (owner,))
+            other = db.execute("INSERT INTO Channel(userId,serverName,channel,desiredMembership,readPosition)"
+                               " VALUES(?,'aaa','#send',0,0)", (owner,)).lastrowid
+            for network in (key, "aaa"):
+                db.execute("INSERT INTO Log(userId,serverName,channel,logTime,nickname,logType,message)"
+                           " VALUES(?,?,'#send',1,'Peer',5,?)", (owner, network, network + " history"))
+            read_id = db.execute("SELECT idx FROM Log WHERE message=?", (key + " history",)).fetchone()[0]
+        bookmark = f"/history?channel={first}"
+        name = "Project <IRC> & friends"
+        with web_server(executable, directory, irc, values) as conn:
+            cookie = login(values)
+            token = csrf(cookie)
+            check_messages(cookie, "/history", [key + " history"])
+            check_messages(cookie, f"/history?channel={other}", ["aaa history"])
+            check(acknowledge(cookie, token, first, read_id)[0] == 200, "Bookmark read acknowledgement failed")
+            revoked = login(values)
+            old_token = csrf(revoked)
+            sign_out(revoked)
+            check(rename(revoked, old_token, key, name)[0] == 401, "Revoked session renamed a profile")
+            check(rename(cookie, "invalid", key, name)[0] == 403, "Rename accepted an invalid CSRF token")
+            check(rename(cookie, token, "unknown", name)[0] == 404, "Unknown profile fell back to a saved one")
+            check(rename(cookie, token, key, "   ")[0] == 400, "Blank name was accepted")
+            with closing(sqlite3.connect(archive)) as db:
+                db.execute("CREATE TRIGGER block_rename BEFORE UPDATE OF displayName ON ChannelServer"
+                           " BEGIN SELECT RAISE(ABORT,'temporary failure'); END")
+            check(rename(cookie, token, key, name)[0] == 503, "Failed profile write was reported as saved")
+            check(escape(name) not in request(path="/servers", cookie=cookie)[2], "Failed rename became visible")
+            with closing(sqlite3.connect(archive)) as db:
+                db.execute("DROP TRIGGER block_rename")
+            identifier = uuid.uuid4().hex
+            check(submit_to(cookie, token, first, identifier, "before rename") in (200, 202), "Send failed")
+            barrier = irc.barrier(0)
+            outcome = f"/submission?channel={first}&id={identifier}"
+            check(response_json(cookie, outcome)["feedback_pending"], "Expected pending send feedback")
+            connections = len(irc.connections)
+            status, headers, _ = rename(cookie, token, key, name)
+            check(status == 303 and headers.get("Location") == "/servers", (status, headers))
+            check_server_list(cookie, name)
+            check(response_json(cookie, outcome)["feedback_pending"], "Rename lost the pending send")
+            irc.pong(conn, barrier)
+            eventually(lambda: not response_json(cookie, outcome)["feedback_pending"], "Send feedback did not settle")
+            check(response_json(cookie, outcome)["state"] == "sent", "Rename changed the send outcome")
+            check(irc.wire_messages() == [("Collector", "PRIVMSG #send :before rename")], irc.wire_messages())
+            check(len(irc.connections) == connections, "Rename reconnected IRC")
+        with web_server(executable, directory, irc, values):
+            cookie = login(values)
+            check_server_list(cookie, name)
+            for path in (bookmark, "/history"):
+                page = check_messages(cookie, path, [key + " history", "before rename"])
+                check(escape(name) in page, "Renamed server missing after restart")
+            check_messages(cookie, f"/history?channel={other}", ["aaa history"])
+            check(channel_rows(archive, values) == [(first, "#send", 1, read_id)], "Rename reset read progress")
+            joined_id(join(cookie, csrf(cookie), "#new"))
+            irc.wait("Collector", "JOIN :#new")
+    finally:
+        irc.close()
+    print("PASS: rename isolation, saved bookmark and read position, delayed send outcome and original-profile routing")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -92,3 +172,6 @@ if __name__ == "__main__":
         directory = Path(temporary)
         certificate(directory, args.openssl)
         configured_profile(args.executable.resolve(), directory)
+        rename_directory = directory / "rename"
+        rename_directory.mkdir()
+        rename_profile(args.executable.resolve(), rename_directory, directory)

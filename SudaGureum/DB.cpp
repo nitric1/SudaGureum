@@ -609,6 +609,14 @@ namespace SudaGureum
         return profiles;
     }
 
+    void ArchiveDB::renameServer(const std::string &userId, const std::string &serverName, const std::string &displayName)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        SQLite::Statement update(db_, "UPDATE ChannelServer SET displayName = ? WHERE userId = ? AND serverName = ?");
+        update.bind(1, displayName); update.bind(2, userId); update.bind(3, serverName);
+        if(update.exec() != 1) throw std::out_of_range("Server profile not found");
+    }
+
     ChannelCatalog ArchiveDB::loadChannels(const std::string &userId, const std::string &serverName)
     {
         std::lock_guard<std::mutex> lock(lock_);

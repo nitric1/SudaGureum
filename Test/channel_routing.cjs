@@ -13,6 +13,21 @@ async function run() {
         const channel = name => page.locator('#channel-list a').filter({hasText: name});
         await channel('#send').click();
         await page.locator('#draft').fill('draft in first channel');
+        const bookmark = page.url();
+        const servers = await context.newPage();
+        await servers.goto(new URL('/servers', page.url()).href);
+        const newName = 'Development & support';
+        await servers.getByLabel('Display name').fill(newName);
+        await servers.getByRole('button', {name: 'Save name'}).click();
+        await expect(servers.getByRole('heading', {name: newName, exact: true})).toBeVisible();
+        await page.bringToFront();
+        await expect(page.getByRole('heading', {name: newName + ' / #send', exact: true})).toBeVisible();
+        await expect(page.getByRole('heading', {name: 'Send to #send on ' + newName, exact: true})).toBeVisible();
+        await expect(channel('#send')).toHaveText(newName + ' / #send');
+        await expect(page.locator('#draft')).toHaveValue('draft in first channel');
+        await servers.close();
+        await page.goto(bookmark);
+        await expect(page.locator('#draft')).toHaveValue('draft in first channel');
         await channel('#other').click();
         await expect(page.locator('#draft')).toHaveValue('');
         const otherPage = new URL(page.url());
@@ -44,7 +59,7 @@ async function run() {
         await expect(page.locator('#send')).toBeDisabled({timeout: 15000});
         await page.goto('https://localhost:44444/channels');
         await expect(page.getByLabel('Password')).toBeVisible();
-        console.log('PASS: Chrome channel navigation, pagination, gap links, drafts, sends and cross-tab sign-out');
+        console.log('PASS: Chrome live server rename, bookmarks, drafts, channel navigation, sends and cross-tab sign-out');
     } finally {
         await browser.close();
     }

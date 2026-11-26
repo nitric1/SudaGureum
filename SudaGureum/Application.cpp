@@ -175,9 +175,9 @@ namespace SudaGureum
                 selected = id;
             }
             const auto servers = user.servers();
-            if(!servers.empty())
+            for(const auto &server : servers)
             {
-                const auto &server = *servers.begin();
+                if(!selected && !server.originalProfile_) continue;
                 for(const auto &channel : server.catalog_.channels_)
                     if(selected ? channel.id_ == *selected : channel.channel_ == server.catalog_.initialChannel_)
                         return Conversation{server, channel};
@@ -226,26 +226,42 @@ namespace SudaGureum
         const std::string ChannelsScript = R"JS('use strict';
 (() => {
   const list = document.getElementById('channel-list');
-  if (!list) return;
+  const serverList = document.getElementById('server-list');
+  if (!list && !serverList) return;
   const compareIds = (a, b) => a.length - b.length || a.localeCompare(b);
-  let revision = list.dataset.unreadRevision;
+  let revision = list?.dataset.unreadRevision || '0';
   let knownThrough = '0', stopped = false, timer = null, active = null, polling = false, urgent = false, failures = 0;
   const rows = new Map();
-  for (const row of list.children) {
+  for (const row of list?.children || []) {
     rows.set(row.dataset.channelId, row);
     if (compareIds(row.dataset.channelId, knownThrough) > 0) knownThrough = row.dataset.channelId;
   }
-  list.dataset.knownThrough = knownThrough;
+  if (list) list.dataset.knownThrough = knownThrough;
+  const applyServerNames = (names, beforeChange) => {
+    if (!names) return;
+    const labels = new Map(names.map(server => [server.key, server.name]));
+    for (const label of document.querySelectorAll('[data-server-label]')) {
+      const name = labels.get(label.dataset.serverLabel);
+      if (name !== undefined && label.textContent !== name) { beforeChange(); label.textContent = name; }
+    }
+    for (const input of serverList?.querySelectorAll('input[name="display_name"]') || []) {
+      const name = labels.get(input.form.elements.server.value);
+      if (name === undefined || input.defaultValue === name) continue;
+      if (input.value === input.defaultValue) input.value = name;
+      input.defaultValue = name;
+    }
+  };
   const apply = result => {
-    if (stopped || compareIds(result.unread_revision, revision) < 0) return;
+    if (stopped) return;
     const history = document.getElementById('history-messages');
     let changed = false, oldTop = null;
     const beforeChange = () => {
       if (!changed) oldTop = history?.getBoundingClientRect().top;
       changed = true;
     };
-    revision = result.unread_revision; list.dataset.unreadRevision = revision;
-    for (const state of result.channels || [result]) {
+    const current = list && compareIds(result.unread_revision, revision) >= 0;
+    if (current) { revision = result.unread_revision; list.dataset.unreadRevision = revision; }
+    for (const state of current ? result.channels || [result] : []) {
       let row = rows.get(state.channel);
       if (!row && state.row_html) {
         const template = document.createElement('template'); template.innerHTML = state.row_html;
@@ -258,7 +274,9 @@ namespace SudaGureum
         beforeChange(); count.dataset.count = state.unread; count.textContent = 'Unread: ' + state.unread;
       }
     }
-    list.dataset.knownThrough = knownThrough;
+    if (list) list.dataset.knownThrough = knownThrough;
+    // Labels arrive through this page's single serial poll, independently of read acknowledgements.
+    applyServerNames(result.server_names, beforeChange);
     // New navigation rows must not move the passage being read or pull a live view away from its end.
     if (changed && history && oldTop < window.innerHeight) {
       const shift = history.getBoundingClientRect().top - oldTop;
@@ -764,6 +782,11 @@ namespace SudaGureum
                 "<button type=\"submit\">Rejoin</button></form>";
         }
 
+        std::string serverLabelHtml(const User::Server &server)
+        {
+            return "<span data-server-label=\"" + htmlText(server.name_) + "\">" + htmlText(server.displayName_) + "</span>";
+        }
+
         std::string channelListRowHtml(User &user, const UserContext &context, const User::Server &server,
             const ChannelRecord &channel, int64_t unread)
         {
@@ -771,7 +794,7 @@ namespace SudaGureum
             const auto count = std::to_string(unread);
             const auto membership = user.membershipInfo(server.name_, channel.channel_);
             return "<li data-channel-id=\"" + id + "\"><a href=\"" + historyUrl(channel.id_) + "\">" +
-                htmlText(server.name_) + " / " + htmlText(channel.channel_) + "</a>"
+                serverLabelHtml(server) + " / " + htmlText(channel.channel_) + "</a>"
                 " <span data-unread-channel=\"" + id + "\" data-count=\"" + count + "\">Unread: " + count + "</span>"
                 " <span data-membership-channel=\"" + id + "\">" + htmlText(membershipStatusText(membership)) + "</span>" +
                 joinFormHtml(context, &channel, membership.state_ == User::MembershipInfo::Refused) + "</li>";
@@ -801,6 +824,19 @@ namespace SudaGureum
             json.EndArray();
         }
 
+        void writeServerNames(rapidjson::Writer<rapidjson::StringBuffer> &json, const User &user)
+        {
+            json.Key("server_names"); json.StartArray();
+            for(const auto &server : user.servers())
+            {
+                json.StartObject();
+                json.Key("key"); json.String(server.name_);
+                json.Key("name"); json.String(server.displayName_);
+                json.EndObject();
+            }
+            json.EndArray();
+        }
+
         std::string channelListHtml(User &user, const UserContext &context)
         {
             std::string rows;
@@ -820,25 +856,30 @@ namespace SudaGureum
                 "</section><script src=\"/channels.js\" defer></script>";
         }
 
-        std::string serverListHtml(const User &user)
+        std::string serverListHtml(const User &user, const UserContext &context)
         {
             std::string rows;
             for(const auto &server : user.servers())
             {
-                rows += "<li data-server-key=\"" + htmlText(server.name_) + "\"><h3>" + htmlText(server.displayName_) +
+                rows += "<li data-server-key=\"" + htmlText(server.name_) + "\"><h3>" + serverLabelHtml(server) +
                     "</h3><p>" + htmlText(server.host_) + ":" + std::to_string(server.port_) +
                     (server.ssl_ ? " (TLS)" : " (plain TCP)") + "</p><p>Preferred nickname: " +
                     htmlText(server.nicknames_.front()) + "</p><p>" +
                     (server.desiredConnection_ ? "Connect on startup" : "Stopped") +
-                    (server.originalProfile_ ? " · Original server" : "") + "</p></li>";
+                    (server.originalProfile_ ? " · Original server" : "") + "</p>"
+                    "<form method=\"post\" action=\"/server/rename\">"
+                    "<input type=\"hidden\" name=\"server\" value=\"" + htmlText(server.name_) + "\">"
+                    "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
+                    "<p><label>Display name <input name=\"display_name\" value=\"" + htmlText(server.displayName_) + "\" required></label></p>"
+                    "<button type=\"submit\">Save name</button></form></li>";
             }
             return "<h2>Servers</h2><ul id=\"server-list\">" + rows +
-                "</ul><p><a href=\"/channels\">Channels</a></p>";
+                "</ul><p><a href=\"/channels\">Channels</a></p><script src=\"/channels.js\" defer></script>";
         }
 
         void channelHistory(const UserContext &context, const HttpRequest &request, HttpResponse &response)
         {
-            // History keys come only from the signed-in account and server configuration.
+            // History keys come only from the signed-in account's saved server and channel catalogs.
             auto user = Users::instance().user(context.userId());
             if(!user)
             {
@@ -887,7 +928,7 @@ namespace SudaGureum
             if(hasEarlier) messages.erase(messages.begin());
             const auto cursor = beforeId ? (latest.empty() ? 0 : latest.back().id_) : (messages.empty() ? 0 : messages.back().id_);
             std::string body = "<p>Signed in as " + htmlText(context.userId()) + "</p><h2>" +
-                htmlText(server.name_) + " / " + htmlText(channel) + "</h2>"
+                serverLabelHtml(server) + " / " + htmlText(channel) + "</h2>"
                 "<p><a href=\"" + htmlText(latestUrl) + "\">Refresh to latest</a></p>"
                 "<form id=\"sign-out\" method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>";
             body += channelListHtml(*user, context);
@@ -900,7 +941,7 @@ namespace SudaGureum
             const auto collection = user->collectionInfo(server.name_, channel);
             body += "<div id=\"collection\" data-cursor=\"" + std::to_string(collection.gaps_.empty() ? 0 : collection.gaps_.back().id_) +
                 "\">" + collectionHtml(collection, selector) + "</div>";
-            body += "<section aria-label=\"Send a message\"><h3>Send to " + htmlText(channel) + "</h3>"
+            body += "<section aria-label=\"Send a message\"><h3>Send to " + htmlText(channel) + " on " + serverLabelHtml(server) + "</h3>"
                 "<form id=\"composer\" method=\"post\" action=\"/send\" data-scope=\"" +
                 htmlText(context.userId() + ":" + server.name_ + ":" + channel) + "\" data-latest=\"" + htmlText(latestUrl) + "\">"
                 "<input type=\"hidden\" name=\"channel\" value=\"" + std::to_string(record.id_) + "\">"
@@ -1231,7 +1272,41 @@ namespace SudaGureum
                 }
                 const auto user = Users::instance().user(context.userId());
                 webResponse(response, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>" +
-                    serverListHtml(*user) + "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>");
+                    serverListHtml(*user, context) + "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>");
+                response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self';"
+                    " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+                return true;
+            });
+        server.registerResourceProcessor("/server/rename",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                UserContext context;
+                if(!context.authorize(requestSession(request)))
+                {
+                    webResponse(response, 401, "<p>Sign in to rename a server.</p>"); return true;
+                }
+                if(!request.queries_.empty() || !onlyParameters(request.form_, {"server", "display_name", "csrf"}) ||
+                    request.form_.count("server") != 1 || request.form_.count("display_name") != 1 || request.form_.count("csrf") != 1)
+                {
+                    webResponse(response, 400, "<p>Provide one server and display name.</p><p><a href=\"/servers\">Servers</a></p>"); return true;
+                }
+                if(request.form_.find("csrf")->second != context.csrfToken())
+                {
+                    webResponse(response, 403, "<p>The server form has expired. Refresh and try again.</p>"); return true;
+                }
+                try
+                {
+                    const auto user = Users::instance().user(context.userId());
+                    user->renameServer(request.form_.find("server")->second, request.form_.find("display_name")->second);
+                    redirect(response, "/servers");
+                }
+                catch(const std::out_of_range &)
+                { webResponse(response, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                catch(const std::invalid_argument &)
+                { webResponse(response, 400, "<p>Enter a nonempty UTF-8 display name without control characters.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                catch(const std::exception &)
+                { webResponse(response, 503, "<p>The server name could not be saved. Try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 return true;
             });
         server.registerResourceProcessor("/channels",
@@ -1287,16 +1362,18 @@ namespace SudaGureum
                 {
                     auto user = Users::instance().user(context.userId());
                     const auto servers = user->servers();
-                    if(servers.empty())
+                    const auto original = std::ranges::find(servers, true, &User::Server::originalProfile_);
+                    if(original == servers.end())
                     {
-                        submissionResponse(response, 404, std::nullopt, "No configured server."); return true;
+                        submissionResponse(response, 404, std::nullopt, "The original server is unavailable."); return true;
                     }
-                    const auto &server = *servers.begin();
+                    const auto &server = *original;
                     const auto snapshot = user->archive().unreadCounts(server.name_);
                     rapidjson::StringBuffer buffer;
                     rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
                     json.StartObject();
                     writeUnreadSnapshot(json, *user, context, server, snapshot, knownThrough);
+                    writeServerNames(json, *user);
                     json.Key("error"); json.String(""); json.EndObject();
                     webResponse(response, 200, "");
                     response.headers_["Content-Type"] = "application/json; charset=UTF-8";
@@ -1540,6 +1617,7 @@ namespace SudaGureum
                     json.StartObject();
                     json.Key("channel"); json.String(std::to_string(conversation->channel_.id_));
                     writeUnreadSnapshot(json, *user, context, server, user->archive().unreadCounts(server.name_), knownThrough);
+                    writeServerNames(json, *user);
                     json.Key("topic"); writeTopic(json, user->topicInfo(server.name_, channel));
                     json.Key("messages"); json.StartArray();
                     for(const auto &message : messages)

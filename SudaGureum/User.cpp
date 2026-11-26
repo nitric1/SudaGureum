@@ -46,11 +46,29 @@ namespace SudaGureum
         return servers_;
     }
 
+    void User::renameServer(const std::string &serverName, std::string displayName)
+    {
+        std::lock_guard<std::mutex> lock(serversLock_);
+        const auto server = servers_.find(serverName);
+        if(server == servers_.end() || server->name_ != serverName)
+            throw std::out_of_range("Server profile not found");
+        if(displayName == server->displayName_) return;
+        boost::trim(displayName);
+        if(displayName.empty() || std::ranges::any_of(displayName, [](unsigned char c) { return c < ' ' || c == 127; }))
+            throw std::invalid_argument("Enter a nonempty server display name without control characters");
+        try { decodeUtf8(displayName); }
+        catch(const std::exception &) { throw std::invalid_argument("The server display name must be valid UTF-8"); }
+        ArchiveDB::instance().renameServer(userId_, server->name_, displayName);
+        const auto modified = servers_.modify(server, [&displayName](Server &profile) { profile.displayName_.swap(displayName); });
+        assert(modified);
+    }
+
     ChannelRecord User::joinChannel(const std::string &channel, const std::string &key)
     {
         const auto snapshot = servers();
-        if(snapshot.empty()) throw std::runtime_error("IRC server is unavailable");
-        return requestChannelJoin(snapshot.begin()->name_, std::nullopt, channel, key);
+        const auto original = std::ranges::find(snapshot, true, &Server::originalProfile_);
+        if(original == snapshot.end()) throw std::runtime_error("The original IRC server is unavailable");
+        return requestChannelJoin(original->name_, std::nullopt, channel, key);
     }
 
     ChannelRecord User::rejoinChannel(const std::string &serverName, int64_t channelId, const std::string &key)
