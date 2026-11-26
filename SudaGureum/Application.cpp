@@ -139,6 +139,18 @@ namespace SudaGureum
                 { return allowed.contains(parameter.first) && parameters.count(parameter.first) == 1; });
         }
 
+        bool knownChannelBoundary(const HttpRequest::Queries &parameters, int64_t &knownThrough)
+        {
+            knownThrough = 0;
+            const auto parameter = parameters.find("known_through");
+            if(parameter == parameters.end()) return true;
+            const auto &value = parameter->second;
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), knownThrough);
+            return parameters.count("known_through") == 1 && !value.empty() &&
+                std::ranges::all_of(value, [](char c) { return c >= '0' && c <= '9'; }) &&
+                parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size();
+        }
+
         struct Conversation
         {
             User::Server server_;
@@ -210,6 +222,85 @@ namespace SudaGureum
             json.Key("revision"); json.String(std::to_string(topic.revision_));
             json.EndObject();
         }
+
+        const std::string ChannelsScript = R"JS('use strict';
+(() => {
+  const list = document.getElementById('channel-list');
+  if (!list) return;
+  const compareIds = (a, b) => a.length - b.length || a.localeCompare(b);
+  let revision = list.dataset.unreadRevision;
+  let knownThrough = '0', stopped = false, timer = null, active = null, polling = false, urgent = false, failures = 0;
+  const rows = new Map();
+  for (const row of list.children) {
+    rows.set(row.dataset.channelId, row);
+    if (compareIds(row.dataset.channelId, knownThrough) > 0) knownThrough = row.dataset.channelId;
+  }
+  list.dataset.knownThrough = knownThrough;
+  const apply = result => {
+    if (stopped || compareIds(result.unread_revision, revision) < 0) return;
+    const history = document.getElementById('history-messages');
+    let changed = false, oldTop = null;
+    const beforeChange = () => {
+      if (!changed) oldTop = history?.getBoundingClientRect().top;
+      changed = true;
+    };
+    revision = result.unread_revision; list.dataset.unreadRevision = revision;
+    for (const state of result.channels || [result]) {
+      let row = rows.get(state.channel);
+      if (!row && state.row_html) {
+        const template = document.createElement('template'); template.innerHTML = state.row_html;
+        row = template.content.firstElementChild;
+        beforeChange(); list.append(row); rows.set(state.channel, row);
+        if (compareIds(state.channel, knownThrough) > 0) knownThrough = state.channel;
+      }
+      const count = row?.querySelector('[data-unread-channel]');
+      if (count && count.dataset.count !== state.unread) {
+        beforeChange(); count.dataset.count = state.unread; count.textContent = 'Unread: ' + state.unread;
+      }
+    }
+    list.dataset.knownThrough = knownThrough;
+    // New navigation rows must not move the passage being read or pull a live view away from its end.
+    if (changed && history && oldTop < window.innerHeight) {
+      const shift = history.getBoundingClientRect().top - oldTop;
+      if (shift) window.scrollBy(0, shift);
+    }
+  };
+  document.addEventListener('sudagureum:unread', event => apply(event.detail));
+  const stop = () => { stopped = true; clearTimeout(timer); if (active) active.abort(); };
+  window.addEventListener('pagehide', stop);
+  window.addEventListener('pageshow', event => { if (event.persisted) window.location.reload(); });
+  document.querySelectorAll('form[action="/logout"]').forEach(form => form.addEventListener('submit', stop));
+  // Conversation pages already receive the same snapshots through their single history poll.
+  if (document.getElementById('history-messages')) return;
+  const poll = async () => {
+    if (stopped || polling) return;
+    polling = true; urgent = false; active = new AbortController();
+    const deadline = setTimeout(() => active.abort(), 15000);
+    let delay = 1500;
+    try {
+      const response = await fetch('/unread?' + new URLSearchParams({known_through: knownThrough}),
+        {cache: 'no-store', signal: active.signal});
+      if (response.status === 401) { stop(); return; }
+      if (!response.ok) throw new Error('Channel counts are temporarily unavailable.');
+      const result = await response.json();
+      if (!stopped) apply(result);
+      failures = 0;
+    } catch (_) {
+      delay = Math.min(1500 * 2 ** Math.min(++failures, 5), 30000);
+    } finally {
+      clearTimeout(deadline); active = null; polling = false;
+      if (!stopped) timer = setTimeout(poll, urgent ? 0 : delay);
+    }
+  };
+  const requestPoll = () => {
+    if (stopped) return;
+    clearTimeout(timer);
+    if (polling) urgent = true; else timer = setTimeout(poll, 0);
+  };
+  window.addEventListener('online', requestPoll);
+  document.addEventListener('visibilitychange', requestPoll);
+  poll();
+})();)JS";
 
         const std::string HistoryScript = R"JS('use strict';
 (() => {
@@ -344,9 +435,7 @@ namespace SudaGureum
       if (result.channel !== channel || compareIds(result.read_position, displayed) < 0)
         throw new Error('Reading progress was not confirmed.');
       if (compareIds(result.read_position, confirmedRead) > 0) confirmedRead = result.read_position;
-      for (const count of document.querySelectorAll('[data-unread-channel="' + channel + '"]')) {
-        count.dataset.count = result.unread; count.textContent = 'Unread: ' + result.unread;
-      }
+      document.dispatchEvent(new CustomEvent('sudagureum:unread', {detail: result}));
       readFailures = 0;
     } catch (error) {
       if (error.status && error.status < 500) readRejected = true;
@@ -441,13 +530,15 @@ namespace SudaGureum
     const deadline = setTimeout(() => activePoll.abort(), 15000);
     const requestedPending = !posting && pending ? pending.id : '';
     try {
-      const query = new URLSearchParams({channel, after: cursor, revision: sendRevision, collection_after: collectionCursor});
+      const query = new URLSearchParams({channel, after: cursor, revision: sendRevision, collection_after: collectionCursor,
+        known_through: document.getElementById('channel-list').dataset.knownThrough});
       if (requestedPending) query.set('pending', requestedPending);
       const result = await readResult(await fetch('/updates?' + query, {cache: 'no-store', signal: activePoll.signal}));
       if (stopped) return;
       if (result.channel !== channel || compareIds(result.cursor, cursor) < 0 || compareIds(result.revision, sendRevision) < 0 ||
           compareIds(result.collection_cursor, collectionCursor) < 0 ||
           compareIds(result.topic.revision, topicRevision) < 0) { delay = 0; return; }
+      document.dispatchEvent(new CustomEvent('sudagureum:unread', {detail: result}));
       const followAtApply = following && atLiveEnd();
       const position = followAtApply ? null : capturePosition();
       if (result.topic.revision !== topicRevision) {
@@ -673,28 +764,60 @@ namespace SudaGureum
                 "<button type=\"submit\">Rejoin</button></form>";
         }
 
+        std::string channelListRowHtml(User &user, const UserContext &context, const User::Server &server,
+            const ChannelRecord &channel, int64_t unread)
+        {
+            const auto id = std::to_string(channel.id_);
+            const auto count = std::to_string(unread);
+            const auto membership = user.membershipInfo(server.name_, channel.channel_);
+            return "<li data-channel-id=\"" + id + "\"><a href=\"" + historyUrl(channel.id_) + "\">" +
+                htmlText(server.name_) + " / " + htmlText(channel.channel_) + "</a>"
+                " <span data-unread-channel=\"" + id + "\" data-count=\"" + count + "\">Unread: " + count + "</span>"
+                " <span data-membership-channel=\"" + id + "\">" + htmlText(membershipStatusText(membership)) + "</span>" +
+                joinFormHtml(context, &channel, membership.state_ == User::MembershipInfo::Refused) + "</li>";
+        }
+
+        void writeUnreadSnapshot(rapidjson::Writer<rapidjson::StringBuffer> &json, User &user,
+            const UserContext &context, const User::Server &server, const UnreadSnapshot &snapshot, int64_t knownThrough)
+        {
+            json.Key("unread_revision"); json.String(std::to_string(snapshot.revision_));
+            json.Key("channels"); json.StartArray();
+            for(const auto &unread : snapshot.channels_)
+            {
+                json.StartObject();
+                json.Key("channel"); json.String(std::to_string(unread.channelId_));
+                json.Key("read_position"); json.String(std::to_string(unread.readPosition_));
+                json.Key("unread"); json.String(std::to_string(unread.count_));
+                if(unread.channelId_ > knownThrough)
+                {
+                    const auto channel = std::ranges::find(server.catalog_.channels_, unread.channelId_, &ChannelRecord::id_);
+                    if(channel != server.catalog_.channels_.end())
+                    {
+                        json.Key("row_html"); json.String(channelListRowHtml(user, context, server, *channel, unread.count_));
+                    }
+                }
+                json.EndObject();
+            }
+            json.EndArray();
+        }
+
         std::string channelListHtml(User &user, const UserContext &context)
         {
-            std::string body = "<section aria-label=\"Channels\"><h2>Channels</h2><ul id=\"channel-list\">";
+            std::string rows;
+            uint64_t revision = 0;
             for(const auto &server : user.servers())
             {
-                const auto counts = user.archive().unreadCounts(server.name_);
+                const auto snapshot = user.archive().unreadCounts(server.name_);
+                revision = std::max(revision, snapshot.revision_);
                 for(const auto &channel : server.catalog_.channels_)
                 {
-                    body += "<li data-channel-id=\"" + std::to_string(channel.id_) + "\">";
-                    const auto label = htmlText(server.name_) + " / " + htmlText(channel.channel_);
-                    body += "<a href=\"" + historyUrl(channel.id_) + "\">" + label + "</a>";
-                    const auto unread = std::ranges::find(counts, channel.id_, &ChannelUnread::channelId_);
-                    const auto count = std::to_string(unread == counts.end() ? 0 : unread->count_);
-                    body += " <span data-unread-channel=\"" + std::to_string(channel.id_) + "\" data-count=\"" + count +
-                        "\">Unread: " + count + "</span>";
-                    const auto membership = user.membershipInfo(server.name_, channel.channel_);
-                    body += " <span data-membership-channel=\"" + std::to_string(channel.id_) + "\">" +
-                        htmlText(membershipStatusText(membership)) + "</span>" +
-                        joinFormHtml(context, &channel, membership.state_ == User::MembershipInfo::Refused) + "</li>";
+                    const auto unread = std::ranges::find(snapshot.channels_, channel.id_, &ChannelUnread::channelId_);
+                    rows += channelListRowHtml(user, context, server, channel, unread == snapshot.channels_.end() ? 0 : unread->count_);
                 }
             }
-            return body + "</ul>" + joinFormHtml(context) + "</section>";
+            return "<section aria-label=\"Channels\"><h2>Channels</h2><ul id=\"channel-list\" data-unread-revision=\"" +
+                std::to_string(revision) + "\">" + rows + "</ul>" + joinFormHtml(context) +
+                "</section><script src=\"/channels.js\" defer></script>";
         }
 
         void channelHistory(const UserContext &context, const HttpRequest &request, HttpResponse &response)
@@ -1080,6 +1203,60 @@ namespace SudaGureum
                 auto user = Users::instance().user(context.userId());
                 webResponse(response, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>" +
                     channelListHtml(*user, context) + "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>");
+                response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self';"
+                    " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+                return true;
+            });
+        server.registerResourceProcessor("/channels.js",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                UserContext context;
+                if(!context.authorize(requestSession(request)))
+                    submissionResponse(response, 401, std::nullopt, "Sign in to continue.");
+                else
+                {
+                    webResponse(response, 200, "");
+                    response.headers_["Content-Type"] = "text/javascript; charset=UTF-8";
+                    response.body_.assign(ChannelsScript.begin(), ChannelsScript.end());
+                }
+                return true;
+            });
+        server.registerResourceProcessor("/unread",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                UserContext context;
+                if(!context.authorize(requestSession(request)))
+                {
+                    submissionResponse(response, 401, std::nullopt, "Sign in to continue."); return true;
+                }
+                int64_t knownThrough = 0;
+                if(!onlyParameters(request.queries_, {"known_through"}) || !knownChannelBoundary(request.queries_, knownThrough))
+                {
+                    submissionResponse(response, 400, std::nullopt, "Invalid channel list boundary."); return true;
+                }
+                try
+                {
+                    auto user = Users::instance().user(context.userId());
+                    const auto servers = user->servers();
+                    if(servers.empty())
+                    {
+                        submissionResponse(response, 404, std::nullopt, "No configured server."); return true;
+                    }
+                    const auto &server = *servers.begin();
+                    const auto snapshot = user->archive().unreadCounts(server.name_);
+                    rapidjson::StringBuffer buffer;
+                    rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+                    json.StartObject();
+                    writeUnreadSnapshot(json, *user, context, server, snapshot, knownThrough);
+                    json.Key("error"); json.String(""); json.EndObject();
+                    webResponse(response, 200, "");
+                    response.headers_["Content-Type"] = "application/json; charset=UTF-8";
+                    response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
+                }
+                catch(const std::exception &)
+                { submissionResponse(response, 503, std::nullopt, "Channel counts are temporarily unavailable."); }
                 return true;
             });
         server.registerResourceProcessor("/join",
@@ -1247,9 +1424,11 @@ namespace SudaGureum
                     rapidjson::StringBuffer buffer;
                     rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
                     json.StartObject();
-                    json.Key("channel"); json.String(std::to_string(saved->channelId_));
-                    json.Key("read_position"); json.String(std::to_string(saved->readPosition_));
-                    json.Key("unread"); json.String(std::to_string(saved->count_));
+                    const auto &channel = saved->channels_.front();
+                    json.Key("channel"); json.String(std::to_string(channel.channelId_));
+                    json.Key("read_position"); json.String(std::to_string(channel.readPosition_));
+                    json.Key("unread"); json.String(std::to_string(channel.count_));
+                    json.Key("unread_revision"); json.String(std::to_string(saved->revision_));
                     json.Key("error"); json.String(""); json.EndObject();
                     webResponse(response, 200, "");
                     response.headers_["Content-Type"] = "application/json; charset=UTF-8";
@@ -1268,13 +1447,14 @@ namespace SudaGureum
                 {
                     submissionResponse(response, 401, std::nullopt, "Sign in to continue."); return true;
                 }
-                int64_t after = 0, revision = 0, collectionAfter = 0;
+                int64_t after = 0, revision = 0, collectionAfter = 0, knownThrough = 0;
                 std::string pending;
                 bool valid = request.queries_.contains("after") && request.queries_.contains("revision") &&
-                    onlyParameters(request.queries_, {"channel", "after", "revision", "collection_after", "pending"});
+                    onlyParameters(request.queries_, {"channel", "after", "revision", "collection_after", "pending", "known_through"}) &&
+                    knownChannelBoundary(request.queries_, knownThrough);
                 for(const auto &[key, value] : request.queries_)
                 {
-                    if(key == "channel") continue;
+                    if(key == "channel" || key == "known_through") continue;
                     if(key == "pending") { pending = value; valid = valid && validSubmissionId(value); }
                     else if(key == "after" || key == "revision" || key == "collection_after")
                     {
@@ -1312,6 +1492,7 @@ namespace SudaGureum
                     rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
                     json.StartObject();
                     json.Key("channel"); json.String(std::to_string(conversation->channel_.id_));
+                    writeUnreadSnapshot(json, *user, context, server, user->archive().unreadCounts(server.name_), knownThrough);
                     json.Key("topic"); writeTopic(json, user->topicInfo(server.name_, channel));
                     json.Key("messages"); json.StartArray();
                     for(const auto &message : messages)

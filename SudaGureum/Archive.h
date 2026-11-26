@@ -25,6 +25,12 @@ namespace SudaGureum
         int64_t count_;
     };
 
+    struct UnreadSnapshot
+    {
+        uint64_t revision_;
+        std::vector<ChannelUnread> channels_;
+    };
+
     struct Submission
     {
         enum State { Pending, Sent, Failed, Unknown, AwaitingFeedback };
@@ -120,8 +126,8 @@ namespace SudaGureum
         ChannelRecord deselectChannel(const std::string &serverName, int64_t channelId,
             const std::deque<CollectionTransition> &pending);
         std::map<std::string, std::string> channelKeys(const std::string &serverName);
-        std::vector<ChannelUnread> unreadCounts(const std::string &serverName);
-        std::optional<ChannelUnread> acknowledgeRead(const std::string &serverName, int64_t channelId, int64_t displayedId);
+        UnreadSnapshot unreadCounts(const std::string &serverName);
+        std::optional<UnreadSnapshot> acknowledgeRead(const std::string &serverName, int64_t channelId, int64_t displayedId);
         std::vector<LogLine> read(const std::string &serverName, const std::string &channel,
             std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end);
         std::vector<LogLine> read(const std::string &serverName, const std::string &channel,

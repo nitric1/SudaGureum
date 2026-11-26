@@ -49,11 +49,23 @@ def protocol_case(executable, directory, certs):
             other = joined_id(join(cookie, token, "#help"))
             state(cookie, other, "Joined")
             check(counts(cookie) == {first: "0", other: "0"}, "Fresh counts were not zero")
+            check(request(path="/unread?channel=999", cookie=cookie)[0] == 400, "Unread endpoint accepted an unexpected scope")
             with closing(sqlite3.connect(archive)) as db, db:
                 foreign = 2**53 + 19
                 insert = "INSERT INTO Log(idx,userId,serverName,channel,logTime,nickname,logType,message) VALUES(?,?,?,?,1,'Peer',?,?)"
                 db.execute(insert, (foreign, "other user", values["irc_server_name"], "#help", 5, "foreign"))
                 db.execute(insert, (foreign+1, values["user_id"], values["irc_server_name"], "#help", 0, "marker"))
+                db.execute("INSERT INTO Channel(userId,serverName,channel,desiredMembership,readPosition)"
+                           " VALUES('other user',?,'#private-channel',0,0)", (values["irc_server_name"],))
+            status, _, body = request(path="/unread", cookie=cookie)
+            channels = json.loads(body)["channels"]
+            check(status == 200 and {item["channel"]: item["unread"] for item in channels} == {first: "0", other: "0"}
+                  and all(item["read_position"] == "0" for item in channels), "Unread counts escaped the session scope")
+            status, _, body = request(path="/unread?known_through=" + first, cookie=cookie)
+            entries = {item["channel"]: item for item in json.loads(body)["channels"]}
+            check(status == 200 and not entries[first].get("row_html") and
+                  "#help" in entries[other]["row_html"], "New channel navigation row was missing or sent repeatedly")
+            check(request(path="/unread?known_through=-1", cookie=cookie)[0] == 400, "Invalid catalog boundary accepted")
             with closing(Peer(irc, "#help")) as peer:
                 peer.send("first unread")
                 eventually(lambda: counts(cookie)[other] == "1", "First incoming message was not unread")
@@ -94,7 +106,7 @@ def protocol_case(executable, directory, certs):
                     check(status == 200 and json.loads(body)["read_position"] == saved and json.loads(body)["unread"] == unread,
                           ("Nonmonotonic read or wrong remaining count", body))
                 sign_out(cookie)
-                for path in ("/channels", "/history?channel="+other, "/updates?after=0&revision=0&channel="+other,
+                for path in ("/channels", "/unread", "/history?channel="+other, "/updates?after=0&revision=0&channel="+other,
                              "/submission?id="+submission+"&channel="+first):
                     status, _, body = request(path=path, cookie=cookie)
                     check(status in (401, 303) and "data-unread-channel=" not in body and "topic only" not in body,
@@ -129,6 +141,7 @@ def browser_case(executable, directory, certs, browser_channel):
                                ((base+3*i, values["user_id"], values["irc_server_name"], f"history {i}") for i in range(115)))
                 baseline = str(base+3*114)
                 db.execute("UPDATE Channel SET readPosition=? WHERE idx=?", (baseline, other))
+                db.execute("UPDATE sqlite_sequence SET seq=? WHERE name='Channel'", (2**53,))
             env = dict(os.environ, SUDA_TEST_USER=values["user_id"], SUDA_TEST_PASSWORD=PASSWORD,
                        SUDA_CHANNEL=other, SUDA_BASELINE=baseline)
             command = ["node", Path(__file__).with_suffix(".cjs"), browser_channel]
@@ -148,6 +161,11 @@ def browser_case(executable, directory, certs, browser_channel):
                             irc.send(conn, b":Peer!p@local TOPIC #help :updated topic\r\n")
                             ping(irc, conn, "Collector", "topic-processed")
                             result = None
+                        elif operation == "join elsewhere":
+                            result = joined_id(join(cookie, csrf(cookie), "#new-channel"))
+                            state(cookie, result, "Joined")
+                            irc.send(conn, b":Peer!p@local PRIVMSG #new-channel :first in new channel\r\n")
+                            ping(irc, conn, "Collector", "joined-elsewhere")
                         elif operation == "progress":
                             with closing(sqlite3.connect(archive)) as db:
                                 result = str(db.execute("SELECT readPosition FROM Channel WHERE idx=?", (other,)).fetchone()[0])

@@ -44,10 +44,56 @@ async function withBrowser(run) {
     }
 }
 
+async function holdResponse(page, pathname) {
+    await page.evaluate(path => {
+        const original = window.fetch;
+        window.capturedResponse = false;
+        const hold = new Promise(resolve => { window.releaseResponse = resolve; });
+        window.fetch = async (...args) => {
+            if (new URL(args[0], location.href).pathname !== path) return original(...args);
+            window.fetch = original;
+            const response = await original(...args);
+            window.capturedResponse = true;
+            await hold;
+            return response;
+        };
+    }, pathname);
+    return {
+        ready: () => expect.poll(() => page.evaluate(() => window.capturedResponse)).toBe(true),
+        release: () => page.evaluate(() => window.releaseResponse())
+    };
+}
+
+// Polling can correct an old value again. Observe each DOM change to catch a temporary regression.
+async function observeCount(page) {
+    await unread(page).evaluate(node => {
+        window.countObserver?.disconnect();
+        window.countChanges = [];
+        window.countObserver = new MutationObserver(() => window.countChanges.push(node.dataset.count));
+        window.countObserver.observe(node, {attributes: true, attributeFilter: ['data-count']});
+    });
+}
+
 async function run() {
     await withBrowser(async (context, page) => {
+        let extraPolls = 0;
+        page.on('request', req => { if (new URL(req.url()).pathname === '/unread') ++extraPolls; });
+        await page.locator('#draft').fill('draft stays here');
+        const list = await context.newPage();
+        await list.goto(origin + '/channels');
+        const newId = await fixture('join elsewhere');
+        assert.equal(newId, '9007199254740993');
+        for (const tab of [page, list]) {
+            const row = tab.locator('#channel-list li[data-channel-id="' + newId + '"]');
+            await expect(row.locator('a')).toContainText('#new-channel');
+            await expect(row.locator('[data-unread-channel]')).toHaveAttribute('data-count', '1');
+        }
+        await page.bringToFront();
+        await expect(page.locator('#draft')).toHaveValue('draft stays here');
         await fixture('messages', 'first', 'second', 'third');
         await fixture('topic');
+        await expect(unread(page)).toHaveAttribute('data-count', '3');
+        assert.equal(extraPolls, 0, 'History polled counts separately from its normal updates');
         await page.goto(origin + '/channels');
         await expect(unread(page)).toHaveAttribute('data-count', '3');
     });
@@ -61,6 +107,7 @@ async function run() {
         const passage = await help.locator('tbody tr').first().textContent();
         const fifth = await fixture('messages', 'fifth, on an older page');
         await expect(help.locator('#new-messages')).toBeVisible();
+        await expect(unread(help)).toHaveAttribute('data-count', '5');
         assert.equal(await help.locator('tbody tr').first().textContent(), passage);
         assert.equal(await fixture('progress'), baseline);
 
@@ -71,7 +118,6 @@ async function run() {
         await help.waitForResponse(r => r.url().includes('/updates?'));
         assert.equal(await help.evaluate(() => document.visibilityState), 'hidden');
         assert.equal(await fixture('progress'), baseline);
-        await list.reload();
         await expect(unread(list)).toHaveAttribute('data-count', '5');
 
         // Hold the first real read POST. A peer arrives after the rendered boundary.
@@ -98,15 +144,44 @@ async function run() {
             const seventh = await fixture('messages', 'while reading above the live edge');
             await expect(help.locator('#new-messages')).toBeVisible();
             assert.equal(await fixture('progress'), sixth);
-            await help.route('**/read', route => route.fulfill({status: 503, contentType: 'application/json',
-                body: JSON.stringify({error: 'temporary fixture failure'})}), {times: 1});
+            const oldPoll = await holdResponse(help, '/updates');
+            try {
+                await oldPoll.ready();
+                await help.route('**/read', route => route.fulfill({status: 503, contentType: 'application/json',
+                    body: JSON.stringify({error: 'temporary fixture failure'})}), {times: 1});
+                await help.locator('#new-messages').click();
+                await expect.poll(() => fixture('progress')).toBe(seventh);
+                await expect(unread(help)).toHaveAttribute('data-count', '0');
+                await observeCount(help);
+            } finally {
+                await oldPoll.release();
+            }
+            await help.waitForRequest('**/updates?**');
+            assert.ok(!(await help.evaluate(() => window.countChanges)).includes('1'), 'Old poll restored a read count');
+
+            const oldAck = await holdResponse(help, '/read');
+            let ninth;
+            try {
+                await fixture('messages', 'eighth, displayed before scroll');
+                await oldAck.ready();
+                await help.evaluate(() => window.scrollTo(0, 0));
+                await expect.poll(() => help.evaluate(() => window.scrollY)).toBe(0);
+                ninth = await fixture('messages', 'ninth, after the saved acknowledgement');
+                await expect(unread(help)).toHaveAttribute('data-count', '1');
+                await expect(help.locator('#new-messages')).toBeVisible();
+                await observeCount(help);
+            } finally {
+                await oldAck.release();
+            }
+            await help.waitForRequest('**/updates?**');
+            assert.ok(!(await help.evaluate(() => window.countChanges)).includes('0'), 'Delayed ACK erased a new unread count');
+            await expect(unread(list)).toHaveAttribute('data-count', '1');
             await help.locator('#new-messages').click();
-            await expect.poll(() => fixture('progress')).toBe(seventh);
+            await expect.poll(() => fixture('progress')).toBe(ninth);
             await expect(unread(help)).toHaveAttribute('data-count', '0');
         } finally {
             release();
         }
-        await list.reload();
         await expect(unread(list)).toHaveAttribute('data-count', '0');
     });
 }

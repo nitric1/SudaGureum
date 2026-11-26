@@ -550,13 +550,13 @@ namespace SudaGureum
         return counts;
     }
 
-    std::vector<ChannelUnread> ArchiveDB::unreadCounts(const std::string &userId, const std::string &serverName)
+    UnreadSnapshot ArchiveDB::unreadCounts(const std::string &userId, const std::string &serverName)
     {
         std::lock_guard<std::mutex> lock(lock_);
-        return readUnreadCounts(userId, serverName);
+        return {++unreadRevision_, readUnreadCounts(userId, serverName)};
     }
 
-    std::optional<ChannelUnread> ArchiveDB::acknowledgeRead(const std::string &userId, const std::string &serverName,
+    std::optional<UnreadSnapshot> ArchiveDB::acknowledgeRead(const std::string &userId, const std::string &serverName,
         int64_t channelId, int64_t displayedId)
     {
         std::lock_guard<std::mutex> lock(lock_);
@@ -569,9 +569,9 @@ namespace SudaGureum
         update.bind(1, displayedId); update.bind(2, channelId); update.bind(3, userId); update.bind(4, serverName);
         update.bind(5, displayedId); update.bind(6, LogLine::PRIVMSG);
         if(displayedId <= 0 || update.exec() != 1) return std::nullopt;
-        const auto result = readUnreadCounts(userId, serverName, channelId).front();
+        auto result = readUnreadCounts(userId, serverName, channelId);
         transaction.commit();
-        return result;
+        return UnreadSnapshot{++unreadRevision_, std::move(result)};
     }
 
     std::vector<LogLine> ArchiveDB::fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,

@@ -19,8 +19,8 @@ namespace SudaGureum
         ChannelRecord deselectChannel(const std::string &userId, const std::string &serverName, int64_t channelId,
             const std::deque<CollectionTransition> &pending);
         std::map<std::string, std::string> channelKeys(const std::string &userId, const std::string &serverName);
-        std::vector<ChannelUnread> unreadCounts(const std::string &userId, const std::string &serverName);
-        std::optional<ChannelUnread> acknowledgeRead(const std::string &userId, const std::string &serverName,
+        UnreadSnapshot unreadCounts(const std::string &userId, const std::string &serverName);
+        std::optional<UnreadSnapshot> acknowledgeRead(const std::string &userId, const std::string &serverName,
             int64_t channelId, int64_t displayedId);
         std::vector<LogLine> fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
             std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end);
@@ -67,6 +67,7 @@ namespace SudaGureum
     private:
         std::mutex lock_;
         SQLite::Database db_;
+        uint64_t unreadRevision_ = 0; // Ordered with snapshots and acknowledgements while holding lock_.
 
         friend class Singleton<ArchiveDB>;
     };
