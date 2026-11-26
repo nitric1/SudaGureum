@@ -15,6 +15,12 @@ namespace SudaGureum
     class IrcClient : public std::enable_shared_from_this<IrcClient>
     {
     public:
+        struct ConnectionOptions
+        {
+            std::optional<std::string> caFile_;
+            std::chrono::seconds registrationTimeout_{30};
+        };
+
         struct Participant
         {
             enum Modes : size_t
@@ -212,7 +218,7 @@ namespace SudaGureum
 
     private:
         void connect(const std::string &host, uint16_t port, std::string encoding,
-            std::vector<std::string> nicknames, bool ssl);
+            std::vector<std::string> nicknames, bool ssl, const ConnectionOptions &options);
         void startAttempt();
         void tryNextNickname();
         ChannelMap::iterator findChannel(std::string_view channel);
@@ -300,7 +306,8 @@ namespace SudaGureum
 
     public:
         std::weak_ptr<IrcClient> connect(const std::string &host, uint16_t port, std::string encoding,
-            std::vector<std::string> nicknames, bool ssl, std::function<void (IrcClient &)> constructCb);
+            std::vector<std::string> nicknames, bool ssl, const IrcClient::ConnectionOptions &options,
+            std::function<void (IrcClient &)> constructCb);
         void closeAll();
 
     private:

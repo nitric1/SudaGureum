@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 import tempfile
 
-from archive_schema import archive_0_2_schema, current_archive_schema
+from archive_schema import archive_0_2_schema, archive_0_3_schema, current_archive_schema
 from stage1_integration import certificate, check
 from stage2_integration import MappingIrc
 from stage3_auth import login, web_server
@@ -94,6 +94,11 @@ def run(executable, directory, openssl):
         check_rejection(executable, directory, archive, irc, ("Channel", "move"))
         saved_account.rename(account)
         archive.rename(directory / "original-0.2.db")
+
+        with closing(sqlite3.connect(archive)) as db:
+            db.executescript(archive_0_3_schema())
+        check_rejection(executable, directory, archive, irc, ("ChannelServer", "move"))
+        archive.rename(directory / "original-0.3.db")
 
         schema = current_archive_schema()
         with closing(sqlite3.connect(archive)) as db:

@@ -12,8 +12,8 @@ namespace SudaGureum
         ArchiveDB();
 
     public:
-        ChannelCatalog initializeChannels(const std::string &userId, const std::string &serverName,
-            const std::string &configuredChannel);
+        UserServerInfoSet initializeServers(const std::string &userId, const UserServerInfo &seed);
+        ChannelCatalog loadChannels(const std::string &userId, const std::string &serverName);
         ChannelRecord selectChannel(const std::string &userId, const std::string &serverName, const std::string &channel,
             const std::string &key);
         ChannelRecord deselectChannel(const std::string &userId, const std::string &serverName, int64_t channelId,

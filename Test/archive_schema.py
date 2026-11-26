@@ -7,12 +7,30 @@ def archive_0_2_schema():
     return Path(__file__).with_name("archive_0_2.sql").read_text(encoding="utf-8")
 
 
-def current_archive_schema():
+def archive_0_3_schema():
     return archive_0_2_schema() + """
         CREATE TABLE ChannelServer (
             userId TEXT NOT NULL, serverName TEXT NOT NULL, initialChannel TEXT NOT NULL,
             PRIMARY KEY (userId, serverName)
         );
+    """ + channel_schema()
+
+
+def current_archive_schema():
+    return archive_0_2_schema() + """
+        CREATE TABLE ChannelServer (
+            userId TEXT NOT NULL, serverName TEXT NOT NULL, initialChannel TEXT NOT NULL,
+            displayName TEXT NOT NULL, host TEXT NOT NULL, port INTEGER NOT NULL,
+            encoding TEXT NOT NULL, nickname TEXT NOT NULL, tls INTEGER NOT NULL, caFile TEXT,
+            registrationTimeoutSec INTEGER NOT NULL, desiredConnection INTEGER NOT NULL, originalProfile INTEGER NOT NULL,
+            PRIMARY KEY (userId, serverName)
+        );
+        CREATE UNIQUE INDEX OriginalServerProfile ON ChannelServer(userId) WHERE originalProfile = 1;
+    """ + channel_schema()
+
+
+def channel_schema():
+    return """
         CREATE TABLE Channel (
             idx INTEGER PRIMARY KEY AUTOINCREMENT,
             userId TEXT NOT NULL, serverName TEXT NOT NULL, channel TEXT NOT NULL,

@@ -121,7 +121,7 @@ namespace SudaGureum
         Archive(std::string userId);
 
     public:
-        ChannelCatalog initializeChannels(const std::string &serverName, const std::string &configuredChannel);
+        ChannelCatalog loadChannels(const std::string &serverName);
         ChannelRecord selectChannel(const std::string &serverName, const std::string &channel, const std::string &key);
         ChannelRecord deselectChannel(const std::string &serverName, int64_t channelId,
             const std::deque<CollectionTransition> &pending);

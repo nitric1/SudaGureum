@@ -60,7 +60,11 @@ namespace SudaGureum
         void createArchiveSchema(SQLite::Database &db)
         {
             db.exec("CREATE TABLE ChannelServer (userId TEXT NOT NULL, serverName TEXT NOT NULL,"
-                "initialChannel TEXT NOT NULL, PRIMARY KEY (userId, serverName))");
+                "initialChannel TEXT NOT NULL, displayName TEXT NOT NULL, host TEXT NOT NULL, port INTEGER NOT NULL,"
+                "encoding TEXT NOT NULL, nickname TEXT NOT NULL, tls INTEGER NOT NULL, caFile TEXT,"
+                "registrationTimeoutSec INTEGER NOT NULL, desiredConnection INTEGER NOT NULL, originalProfile INTEGER NOT NULL,"
+                "PRIMARY KEY (userId, serverName))");
+            db.exec("CREATE UNIQUE INDEX OriginalServerProfile ON ChannelServer (userId) WHERE originalProfile = 1");
             db.exec("CREATE TABLE Channel (idx INTEGER PRIMARY KEY AUTOINCREMENT,"
                 "userId TEXT NOT NULL, serverName TEXT NOT NULL, channel TEXT NOT NULL,"
                 "desiredMembership INTEGER NOT NULL, readPosition INTEGER NOT NULL,"
@@ -556,24 +560,64 @@ namespace SudaGureum
     {
     }
 
-    ChannelCatalog ArchiveDB::initializeChannels(const std::string &userId, const std::string &serverName,
-        const std::string &configuredChannel)
+    UserServerInfoSet ArchiveDB::initializeServers(const std::string &userId, const UserServerInfo &seed)
     {
         std::lock_guard<std::mutex> lock(lock_);
         SQLite::Transaction transaction(db_);
-        SQLite::Statement initialized(db_, "SELECT initialChannel FROM ChannelServer WHERE userId = ? AND serverName = ?");
-        initialized.bind(1, userId); initialized.bind(2, serverName);
-        ChannelCatalog catalog;
-        if(initialized.executeStep()) catalog.initialChannel_ = initialized.getColumn(0).getString();
-        else
+        SQLite::Statement existing(db_, "SELECT 1 FROM ChannelServer WHERE userId = ? LIMIT 1");
+        existing.bind(1, userId);
+        if(!existing.executeStep())
         {
+            if(seed.channels_.empty() || seed.nicknames_.empty())
+                throw std::invalid_argument("The initial IRC profile requires a channel and nickname");
+            SQLite::Statement server(db_, "INSERT INTO ChannelServer(userId, serverName, initialChannel, displayName,"
+                "host, port, encoding, nickname, tls, caFile, registrationTimeoutSec, desiredConnection, originalProfile)"
+                " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)");
+            server.bind(1, userId); server.bind(2, seed.name_); server.bind(3, seed.channels_.front());
+            server.bind(4, seed.displayName_); server.bind(5, seed.host_); server.bind(6, static_cast<int>(seed.port_));
+            server.bind(7, seed.encoding_); server.bind(8, seed.nicknames_.front()); server.bind(9, seed.ssl_ ? 1 : 0);
+            if(seed.connectionOptions_.caFile_) server.bind(10, *seed.connectionOptions_.caFile_);
+            else server.bind(10);
+            server.bind(11, static_cast<int64_t>(seed.connectionOptions_.registrationTimeout_.count())); server.exec();
             SQLite::Statement channel(db_, "INSERT INTO Channel(userId, serverName, channel, desiredMembership, readPosition)"
                 " VALUES(?, ?, ?, 1, 0)");
-            channel.bind(1, userId); channel.bind(2, serverName); channel.bind(3, configuredChannel); channel.exec();
-            SQLite::Statement server(db_, "INSERT INTO ChannelServer(userId, serverName, initialChannel) VALUES(?, ?, ?)");
-            server.bind(1, userId); server.bind(2, serverName); server.bind(3, configuredChannel); server.exec();
-            catalog.initialChannel_ = configuredChannel;
+            channel.bind(1, userId); channel.bind(2, seed.name_); channel.bind(3, seed.channels_.front()); channel.exec();
         }
+
+        UserServerInfoSet profiles;
+        SQLite::Statement saved(db_, "SELECT serverName, displayName, host, port, encoding, nickname, tls, caFile,"
+            "registrationTimeoutSec, desiredConnection, originalProfile FROM ChannelServer WHERE userId = ? ORDER BY serverName");
+        saved.bind(1, userId);
+        while(saved.executeStep())
+        {
+            UserServerInfo profile;
+            profile.name_ = saved.getColumn(0).getString(); profile.displayName_ = saved.getColumn(1).getString();
+            profile.host_ = saved.getColumn(2).getString();
+            const auto port = saved.getColumn(3).getInt64();
+            const auto timeout = saved.getColumn(8).getInt64();
+            if(port <= 0 || port > 65535 || timeout <= 0 || timeout > std::numeric_limits<unsigned int>::max())
+                throw std::runtime_error("Saved IRC profile has invalid connection settings");
+            profile.port_ = static_cast<uint16_t>(port); profile.encoding_ = saved.getColumn(4).getString();
+            profile.nicknames_ = {saved.getColumn(5).getString()}; profile.ssl_ = saved.getColumn(6).getInt() != 0;
+            if(!saved.isColumnNull(7)) profile.connectionOptions_.caFile_ = saved.getColumn(7).getString();
+            profile.connectionOptions_.registrationTimeout_ = std::chrono::seconds(timeout);
+            profile.desiredConnection_ = saved.getColumn(9).getInt() != 0; profile.originalProfile_ = saved.getColumn(10).getInt() != 0;
+            if(!profiles.insert(std::move(profile)).second)
+                throw std::runtime_error("Saved IRC profiles have duplicate server keys");
+        }
+        transaction.commit();
+        return profiles;
+    }
+
+    ChannelCatalog ArchiveDB::loadChannels(const std::string &userId, const std::string &serverName)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        SQLite::Transaction transaction(db_);
+        ChannelCatalog catalog;
+        SQLite::Statement server(db_, "SELECT initialChannel FROM ChannelServer WHERE userId = ? AND serverName = ?");
+        server.bind(1, userId); server.bind(2, serverName);
+        if(!server.executeStep()) throw std::invalid_argument("Server profile not found");
+        catalog.initialChannel_ = server.getColumn(0).getString();
         SQLite::Statement channels(db_, "SELECT idx, channel, desiredMembership, readPosition FROM Channel"
             " WHERE userId = ? AND serverName = ? ORDER BY idx");
         channels.bind(1, userId); channels.bind(2, serverName);

@@ -15,30 +15,23 @@ namespace SudaGureum
         , ircClientPool_(ircClientPool)
         , archive_(userId_)
     {
-        for(auto &info: servers)
+        if(servers.empty()) return; // Archive-only callers do not seed or connect a server.
+        for(const auto &info : ArchiveDB::instance().initializeServers(userId_, *servers.begin()))
         {
-            auto inserted = servers_.emplace();
-            if(inserted.second == false)
+            Server server;
+            *static_cast<UserServerInfo *>(&server) = info;
+            server.catalog_ = archive_.loadChannels(info.name_);
+            for(const auto &[channel, key] : archive_.channelKeys(info.name_))
+                membershipKeys_[{info.name_, channel}] = key;
+            server.channels_.clear();
+            for(const auto &channel : server.catalog_.channels_)
             {
-                // TODO: error
+                server.channels_.push_back(channel.channel_);
+                memberships_[{info.name_, channel.channel_}] =
+                    {channel.desiredMembership_ ? MembershipInfo::Joining : MembershipInfo::Archived, {}};
             }
-
-            auto modifier = [this, &info](Server &server)
-            {
-                *static_cast<UserServerInfo *>(&server) = info;
-                server.catalog_ = archive_.initializeChannels(info.name_, info.channels_.front());
-                for(const auto &[channel, key] : archive_.channelKeys(info.name_))
-                    membershipKeys_[{info.name_, channel}] = key;
-                server.channels_.clear();
-                for(const auto &channel : server.catalog_.channels_)
-                {
-                    server.channels_.push_back(channel.channel_);
-                    memberships_[{info.name_, channel.channel_}] =
-                        {channel.desiredMembership_ ? MembershipInfo::Joining : MembershipInfo::Archived, {}};
-                }
-            };
-            bool res = servers_.modify(inserted.first, modifier);
-            assert(res);
+            if(!servers_.insert(std::move(server)).second)
+                throw std::runtime_error("Saved IRC profiles have duplicate server keys");
         }
     }
 
@@ -282,8 +275,9 @@ namespace SudaGureum
         {
             for(const auto &channel : info.channels_)
                 updateCollection(info, channel, std::nullopt);
+            if(!info.desiredConnection_) return;
             info.ircClient_ = ircClientPool_.connect(info.host_, info.port_, info.encoding_,
-                info.nicknames_, info.ssl_,
+                info.nicknames_, info.ssl_, info.connectionOptions_,
                 std::bind(&User::onIrcClientCreate, this, std::placeholders::_1));
         };
 

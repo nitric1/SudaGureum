@@ -8,12 +8,16 @@ namespace SudaGureum
 {
     struct UserServerInfo
     {
-        std::string name_;
+        std::string name_; // Immutable archive key, independent of the display name and endpoint.
+        std::string displayName_;
         std::string host_;
-        uint16_t port_;
+        uint16_t port_ = 0;
         std::string encoding_;
         std::vector<std::string> nicknames_;
-        bool ssl_;
+        bool ssl_ = false;
+        IrcClient::ConnectionOptions connectionOptions_;
+        bool desiredConnection_ = true;
+        bool originalProfile_ = false;
         std::vector<std::string> channels_;
     };
 

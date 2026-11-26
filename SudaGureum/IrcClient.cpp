@@ -505,7 +505,7 @@ namespace SudaGureum
     }
 
     void IrcClient::connect(const std::string &host, uint16_t port, std::string encoding,
-        std::vector<std::string> nicknames, bool ssl)
+        std::vector<std::string> nicknames, bool ssl, const ConnectionOptions &options)
     {
         if(nicknames.empty() || nicknames[0].empty())
         {
@@ -517,16 +517,8 @@ namespace SudaGureum
         host_ = host;
         port_ = port;
         if(ssl)
-            tlsContext_ = TcpSslSocket::clientContext(Configure::instance().get("irc_ca_file"));
-        if(auto timeout = Configure::instance().get("irc_connect_timeout_sec"))
-        {
-            unsigned int seconds = 0;
-            const auto end = timeout->data() + timeout->size();
-            auto [next, error] = std::from_chars(timeout->data(), end, seconds);
-            if(error != std::errc{} || next != end || !seconds)
-                throw std::runtime_error("Invalid irc_connect_timeout_sec: expected a positive number of seconds");
-            registrationTimeout_ = std::chrono::seconds(seconds);
-        }
+            tlsContext_ = TcpSslSocket::clientContext(options.caFile_);
+        registrationTimeout_ = options.registrationTimeout_;
         startAttempt();
     }
 
@@ -1467,7 +1459,8 @@ namespace SudaGureum
     }
 
     std::weak_ptr<IrcClient> IrcClientPool::connect(const std::string &host, uint16_t port, std::string encoding,
-        std::vector<std::string> nicknames, bool ssl, std::function<void (IrcClient &)> constructCb)
+        std::vector<std::string> nicknames, bool ssl, const IrcClient::ConnectionOptions &options,
+        std::function<void (IrcClient &)> constructCb)
     {
         std::shared_ptr<IrcClient> client(new IrcClient(*this, nextConnectionId_ ++));
         if(constructCb)
@@ -1475,7 +1468,7 @@ namespace SudaGureum
             constructCb(*client);
         }
 
-        client->connect(host, port, std::move(encoding), std::move(nicknames), ssl);
+        client->connect(host, port, std::move(encoding), std::move(nicknames), ssl, options);
         {
             std::lock_guard<std::mutex> lock(clientsLock_);
             clients_.emplace(client->connectionId_, client);

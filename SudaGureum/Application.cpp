@@ -815,9 +815,25 @@ namespace SudaGureum
                     rows += channelListRowHtml(user, context, server, channel, unread == snapshot.channels_.end() ? 0 : unread->count_);
                 }
             }
-            return "<section aria-label=\"Channels\"><h2>Channels</h2><ul id=\"channel-list\" data-unread-revision=\"" +
+            return "<p><a href=\"/servers\">Servers</a></p><section aria-label=\"Channels\"><h2>Channels</h2><ul id=\"channel-list\" data-unread-revision=\"" +
                 std::to_string(revision) + "\">" + rows + "</ul>" + joinFormHtml(context) +
                 "</section><script src=\"/channels.js\" defer></script>";
+        }
+
+        std::string serverListHtml(const User &user)
+        {
+            std::string rows;
+            for(const auto &server : user.servers())
+            {
+                rows += "<li data-server-key=\"" + htmlText(server.name_) + "\"><h3>" + htmlText(server.displayName_) +
+                    "</h3><p>" + htmlText(server.host_) + ":" + std::to_string(server.port_) +
+                    (server.ssl_ ? " (TLS)" : " (plain TCP)") + "</p><p>Preferred nickname: " +
+                    htmlText(server.nicknames_.front()) + "</p><p>" +
+                    (server.desiredConnection_ ? "Connect on startup" : "Stopped") +
+                    (server.originalProfile_ ? " · Original server" : "") + "</p></li>";
+            }
+            return "<h2>Servers</h2><ul id=\"server-list\">" + rows +
+                "</ul><p><a href=\"/channels\">Channels</a></p>";
         }
 
         void channelHistory(const UserContext &context, const HttpRequest &request, HttpResponse &response)
@@ -1024,6 +1040,7 @@ namespace SudaGureum
             decodeUtf8(entry.userId_);
             UserServerInfo info;
             info.name_ = required("irc_server_name");
+            info.displayName_ = info.name_;
             info.host_ = token("irc_host");
 
             auto portText = required("irc_port");
@@ -1038,6 +1055,16 @@ namespace SudaGureum
                 throw std::runtime_error("Invalid irc_tls: expected true or false");
             info.ssl_ = (tls == "true");
             info.encoding_ = "UTF-8";
+            info.connectionOptions_.caFile_ = configure.get("irc_ca_file");
+            if(auto timeout = configure.get("irc_connect_timeout_sec"))
+            {
+                unsigned int seconds = 0;
+                const auto end = timeout->data() + timeout->size();
+                const auto [next, error] = std::from_chars(timeout->data(), end, seconds);
+                if(error != std::errc{} || next != end || !seconds)
+                    throw std::runtime_error("Invalid irc_connect_timeout_sec: expected a positive number of seconds");
+                info.connectionOptions_.registrationTimeout_ = std::chrono::seconds(seconds);
+            }
 
             auto nickname = token("irc_nickname");
             if(nickname.find_first_of(",:") != std::string::npos)
@@ -1189,6 +1216,24 @@ namespace SudaGureum
 
     void Application::registerHttpResourceProcessors(HttpServer &server)
     {
+        server.registerResourceProcessor("/servers",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                UserContext context;
+                if(!context.authorize(requestSession(request)))
+                {
+                    redirect(response, "/login"); return true;
+                }
+                if(!request.queries_.empty())
+                {
+                    webResponse(response, 400, "<p>This server list link is invalid.</p>"); return true;
+                }
+                const auto user = Users::instance().user(context.userId());
+                webResponse(response, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>" +
+                    serverListHtml(*user) + "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>");
+                return true;
+            });
         server.registerResourceProcessor("/channels",
             [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {

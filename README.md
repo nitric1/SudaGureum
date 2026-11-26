@@ -21,7 +21,7 @@ Open `https://localhost:44444/`, or use your server's hostname remotely. Use a c
 
 ## Data
 
-The configured `data_path` contains `User.db` for the account and `Archive.db` for the channel list, messages, browser submissions and collection intervals. On first startup for a user and server, `irc_channel` seeds the channel list. Later starts use the saved channel choices. Keep `user_id` and `irc_server_name` stable to access the same conversations. IRC text uses UTF-8.
+The configured `data_path` contains `User.db` for the web account and `Archive.db` for IRC server profiles, channels and their history. On first startup for the configured user, the IRC settings supply the first server and channel. Later starts use the saved connection settings and channel choices. Keep `user_id` stable to access the same conversations. IRC text uses UTF-8.
 
 For unattended rejoin, `Archive.db` stores channel keys as readable text in the `ChannelKey` table. Restrict access to the data directory and its backups.
 
@@ -34,6 +34,7 @@ Integration tests require Python 3, OpenSSL on PATH, and an unused HTTPS port 44
 ```text
 python -B Test/stage1_integration.py <executable>
 python -B Test/archive_startup.py <executable>
+python -B Test/server_profiles.py <executable>
 python -B Test/channel_list.py <executable>
 python -B Test/channel_routing.py <executable>
 python -B Test/channel_join.py <executable>

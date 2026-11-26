@@ -1,7 +1,7 @@
-# One user, one IRC server, and one channel (UTF-8).
-# Keep user_id and irc_server_name unchanged across restarts: they identify
-# archived history independently of the host and nickname.
+# Keep user_id stable to use the same local web account and conversations.
 user_id=owner
+# These IRC settings seed the first saved server and channel (UTF-8).
+# Later starts use the profile and channel choices in Archive.db.
 irc_server_name=local
 irc_host=127.0.0.1
 irc_port=6667

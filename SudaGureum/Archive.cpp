@@ -14,9 +14,9 @@ namespace SudaGureum
     {
     }
 
-    ChannelCatalog Archive::initializeChannels(const std::string &serverName, const std::string &configuredChannel)
+    ChannelCatalog Archive::loadChannels(const std::string &serverName)
     {
-        return ArchiveDB::instance().initializeChannels(userId_, serverName, configuredChannel);
+        return ArchiveDB::instance().loadChannels(userId_, serverName);
     }
 
     ChannelRecord Archive::selectChannel(const std::string &serverName, const std::string &channel, const std::string &key)
