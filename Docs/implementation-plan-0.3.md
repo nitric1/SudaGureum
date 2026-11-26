@@ -56,9 +56,13 @@ Each numbered item is an independently usable feature commit. Identify the user 
 
 ## Stage 5. Follow the selected channel's topic
 
-1. **Show and refresh the topic throughout membership changes.** Build on the existing handling of IRC numerics 331 and 332 in [IrcClient.cpp](../SudaGureum/IrcClient.cpp). Publish the initial topic or confirmed empty state and handle subsequent TOPIC changes and removals. Keep topic state with its channel and connection attempt. Show a waiting state until IRC supplies a value. Label any retained value as last known after departure or disconnect. Include topic changes in authenticated updates even when the latest message ID is unchanged. Render topic text as plain text.
+1. **Show the initial topic for the selected channel.** Use IRC replies 331 and 332 to distinguish a confirmed empty topic from a pending reply. If the initial names list finishes without a topic reply, query the topic once. Keep the last confirmed value per channel in memory and label it as last known after departure or connection loss, including while waiting for a reply after rejoining. Show the topic as plain text on the authenticated history page and in its live updates.
 
-   **Verify** criterion 5 with distinct topics in two channels. Change and clear a topic while the browser is open, including text with HTML characters. Change it again during a disconnect and delay the new topic reply after rejoin. Verify the freshness label, the new value, and isolation when switching channels while a poll is outstanding.
+   **Verify** waiting, empty, and populated topics across two channels. Delay the new reply after rejoining and switch channels while a browser poll is outstanding. Check that each view shows the correct channel and freshness.
+
+2. **Follow topic changes while the conversation is open.** Apply IRC TOPIC changes and removals to the selected channel even when no chat message arrives. A topic change on another channel must only update that channel's conversation.
+
+   **Verify** criterion 5 by changing and clearing the topic from another IRC client. Include HTML characters and a change while the collector is disconnected. On rejoin, verify that the server's new value replaces the last known value.
 
 ## Stage 6. Count unread messages across channels and tabs
 
