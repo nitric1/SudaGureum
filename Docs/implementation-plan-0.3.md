@@ -38,11 +38,19 @@ Each numbered item is an independently usable feature commit. Identify the user 
 
 ## Stage 4. Leave, retain history, and rejoin deliberately
 
-1. **Leave from the channel view and reopen its archive.** Persist the leave choice before issuing PART. Disable further sends immediately and recheck membership before writing queued messages. Preserve the 0.2 outcome rules for writes already in flight. Cancel JOIN retries, show Leaving until own PART or loss of the connection settles membership, and keep history readable. Handle Leave while disconnected or waiting for JOIN. A late JOIN for a canceled request must be reconciled with the saved leave choice. A restart must never resurrect that membership. Expose Rejoin on the same archived record and keep Join available after the last departure.
+1. **Leave a joined channel from its conversation.** Persist the leave choice and clear the stored channel key in one transaction before issuing PART. Disable further sends immediately and recheck membership before writing queued messages. Preserve the 0.2 outcome rules for writes already in flight. Show Leaving until own PART or loss of the connection settles membership. Keep history readable and Join available after the last departure.
 
-   **Verify** product criteria 1 and 3 through a normal leave, duplicate clicks, a delayed JOIN, concurrent send and leave, and disconnect before PART confirmation. Restart with the last channel left and reopen its archive. Rejoin from that view. Observe that only an explicit rejoin sends another JOIN and a queued message cannot escape into a later membership.
+   **Verify** duplicate clicks, a failed departure write, concurrent send and leave, and disconnect before PART confirmation. Restart with the last channel left and reopen its archive. Check that queued messages are not sent.
 
-2. **Distinguish a deliberate absence from a collection outage.** Extend the existing collection intervals and their history rendering to show voluntary departure and subsequent resumption. Keep original message anchors and legacy outage links. Record a single boundary when a PART confirmation, disconnect, and startup recovery describe the same departure. A KICK or unsolicited own PART on a desired channel keeps the existing gap and retry behavior. Changes to one channel must leave the other channel's interval untouched.
+2. **Cancel a pending join.** Accept a cancellation during JOIN, retry, or disconnection. Save the choice and cancel scheduled retries. Reconcile a delayed own JOIN with the canceled choice without opening the composer.
+
+   **Verify** by delaying a JOIN or a transient refusal, canceling from the web, then releasing the IRC response and reconnecting. Confirm that the canceled membership stays archived.
+
+3. **Rejoin from the archived conversation.** Offer Rejoin on the same record, allow entry of a new key, and enable sending on the client's own JOIN.
+
+   **Verify** that the original ID and history remain usable, retries do not duplicate JOIN, and sending resumes only on confirmation.
+
+4. **Distinguish a deliberate absence from a collection outage.** Extend the existing collection intervals and their history rendering to show voluntary departure and subsequent resumption. Keep original message anchors and legacy outage links. Record a single boundary when a PART confirmation, disconnect, and startup recovery describe the same departure. A KICK or unsolicited own PART on a desired channel keeps the existing gap and retry behavior. Changes to one channel must leave the other channel's interval untouched.
 
    **Verify** criteria 3 and 6 with a planned absence, a forced kick, and an interrupted PART on separate runs. Compare the live page and the reopened archive, including an interval with no intervening messages. Run the existing [membership](../Test/irc_membership.py), [retry](../Test/irc_join_retry.py), and [collection](../Test/stage5_collection.py) checks.
 
