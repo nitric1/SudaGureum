@@ -424,6 +424,17 @@ namespace SudaGureum
         }
     }
 
+    void IrcClient::receiveTopic(const std::string &channel, const std::string &topic)
+    {
+        auto joined = findChannel(channel);
+        if(joined == channels_.end() || !attempt_ || closed_ ||
+            std::ranges::any_of(departingChannels_, [this, &channel](const auto &entry) { return sameChannel(entry, channel); })) return;
+        joined->second.topic_ = topic;
+        joined->second.topicReceived_ = true;
+        onChannelTopic(ChannelTopicArgs{shared_from_this(), joined->first, topic,
+            attempt_->echoScope_, joined->second.topicMembership_});
+    }
+
     void IrcClient::refuseJoin(const std::string &channel, bool transient, std::string reason)
     {
         auto request = findJoinRequest(channel);
@@ -1107,8 +1118,10 @@ namespace SudaGureum
                 }
                 if(findChannel(channel) == channels_.end())
                 {
-                    channels_.emplace(channel, Channel());
-                    onJoinChannel(JoinChannelArgs{shared_from_this(), channel, {}});
+                    auto joined = channels_.emplace(channel, Channel()).first;
+                    joined->second.topicMembership_ = ++nextTopicMembership_;
+                    onJoinChannel(JoinChannelArgs{shared_from_this(), channel, {},
+                        attempt_->echoScope_, joined->second.topicMembership_});
                 }
             }
             else
@@ -1303,21 +1316,19 @@ namespace SudaGureum
         }
         else if(message.command_ == "331") // RPL_NOTOPIC
         {
-            auto it = findChannel(message.params_.at(1));
+            if(message.params_.size() < 2) return;
+            auto it = findChannel(message.params_[1]);
             if(it != channels_.end())
             {
-                it->second.topic_ = "";
                 it->second.topicSetter_ = "";
                 it->second.topicSetTime_ = std::chrono::system_clock::now();
+                receiveTopic(it->first, "");
             }
         }
         else if(message.command_ == "332") // RPL_TOPIC
         {
-            auto it = findChannel(message.params_.at(1));
-            if(it != channels_.end())
-            {
-                it->second.topic_ = message.params_.at(2);
-            }
+            if(message.params_.size() < 3) return;
+            receiveTopic(message.params_[1], message.params_[2]);
         }
         else if(message.command_ == "333") // RPL_TOPICSETTER (tentative)
         {
@@ -1359,7 +1370,16 @@ namespace SudaGureum
         }
         else if(message.command_ == "366") // RPL_ENDOFNAMES
         {
-            // join complete; you can see channel now
+            if(message.params_.size() < 2) return;
+            const auto &channel = message.params_[1];
+            auto joined = findChannel(channel);
+            // Some servers omit 331 on JOIN. Ask once so an absent topic can be confirmed.
+            if(joined != channels_.end() && !joined->second.topicReceived_ && !joined->second.topicRequested_ &&
+                std::ranges::none_of(departingChannels_, [this, &channel](const auto &entry) { return sameChannel(entry, channel); }))
+            {
+                joined->second.topicRequested_ = true;
+                sendMessage(IrcMessage("TOPIC", {joined->first}));
+            }
         }
         else if(message.command_ == "432") // ERR_ERRONEOUSNICKNAME
         {

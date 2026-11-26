@@ -72,6 +72,13 @@ namespace SudaGureum
         ChannelRecord rejoinChannel(const std::string &serverName, int64_t channelId, const std::string &key = {});
         ChannelRecord partChannel(const std::string &serverName, int64_t channelId);
         MembershipInfo membershipInfo(const std::string &serverName, const std::string &channel);
+        struct TopicInfo
+        {
+            std::optional<std::string> text_;
+            bool current_ = false;
+            uint64_t revision_ = 0;
+        };
+        TopicInfo topicInfo(const std::string &serverName, const std::string &channel);
 
     public:
         void connectToServers();
@@ -109,6 +116,8 @@ namespace SudaGureum
         void onIrcClientJoinChannel(const IrcClient::JoinChannelArgs &args);
         void onIrcClientPartChannel(const IrcClient::PartChannelArgs &args);
         void onIrcClientJoinRefusal(const IrcClient::JoinRefusalArgs &args);
+        void onIrcClientChannelTopic(const IrcClient::ChannelTopicArgs &args);
+        void markTopicStale(const std::string &serverName, const std::string &channel); // Caller holds collectionStateLock_.
         void onIrcClientChannelMessage(const IrcClient::ChannelMessageArgs &args);
         void onIrcClientChannelNotice(const IrcClient::ChannelMessageArgs &args);
         void onIrcClientPersonalMessage(const IrcClient::PersonalMessageArgs &args);
@@ -125,6 +134,12 @@ namespace SudaGureum
         std::mutex collectionStateLock_;
         std::map<std::pair<std::string, std::string>, bool> sendAvailability_;
         std::map<std::pair<std::string, std::string>, MembershipInfo> memberships_;
+        struct TopicState : TopicInfo
+        {
+            std::string attempt_;
+            uint64_t membership_ = 0;
+        };
+        std::map<std::pair<std::string, std::string>, TopicState> topics_;
         std::map<std::pair<std::string, std::string>, uint64_t> membershipGenerations_;
         std::map<std::pair<std::string, std::string>, std::string> membershipKeys_;
         struct SendState

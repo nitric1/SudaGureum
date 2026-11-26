@@ -62,6 +62,9 @@ namespace SudaGureum
             };
             char accessivity_;
             std::string topic_;
+            bool topicReceived_ = false;
+            bool topicRequested_ = false;
+            uint64_t topicMembership_ = 0;
             std::string topicSetter_;
             std::chrono::system_clock::time_point topicSetTime_;
             ChannelParticipantSet participants_;
@@ -109,6 +112,17 @@ namespace SudaGureum
             std::weak_ptr<IrcClient> ircClient_;
             std::string channel_;
             std::string nickname_; // empty if self
+            std::string attempt_;
+            uint64_t membership_ = 0;
+        };
+
+        struct ChannelTopicArgs
+        {
+            std::weak_ptr<IrcClient> ircClient_;
+            std::string channel_;
+            std::string topic_;
+            std::string attempt_;
+            uint64_t membership_ = 0;
         };
 
         struct PartChannelArgs
@@ -191,6 +205,7 @@ namespace SudaGureum
         Event<const JoinChannelArgs &> onJoinChannel;
         Event<const PartChannelArgs &> onPartChannel;
         Event<const JoinRefusalArgs &> onJoinRefusal;
+        Event<const ChannelTopicArgs &> onChannelTopic;
         Event<const ChannelMessageArgs &> onChannelMessage;
         Event<const ChannelMessageArgs &> onChannelNotice;
         Event<const PersonalMessageArgs &> onPersonalMessage;
@@ -206,6 +221,7 @@ namespace SudaGureum
         void scheduleJoinRetry(const std::shared_ptr<JoinRequest> &request);
         void cancelJoinRequests();
         void leaveChannel(const std::string &channel);
+        void receiveTopic(const std::string &channel, const std::string &topic);
         void refuseJoin(const std::string &channel, bool transient, std::string reason);
         void read();
         void sendMessage(const IrcMessage &message, std::shared_ptr<JoinRequest> joinRequest = {});
@@ -259,6 +275,7 @@ namespace SudaGureum
         std::string nickname_;
 
         ChannelMap channels_;
+        uint64_t nextTopicMembership_ = 0;
         std::vector<std::string> departingChannels_;
         std::vector<std::shared_ptr<JoinRequest>> joinRequests_;
 

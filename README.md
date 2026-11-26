@@ -39,6 +39,7 @@ python -B Test/channel_routing.py <executable>
 python -B Test/channel_join.py <executable>
 python -B Test/keyed_join.py <executable>
 python -B Test/channel_part.py <executable>
+python -B Test/channel_topic.py <executable>
 python -B Test/stage3_setup.py <executable>
 python -B Test/stage3_auth.py <executable>
 python -B Test/stage3_history.py <executable>
@@ -84,6 +85,7 @@ python -B Test/channel_routing.py <executable> --browser-channel chrome
 python -B Test/channel_join.py <executable> --browser-channel chrome
 python -B Test/keyed_join.py <executable> --browser-channel chrome
 python -B Test/channel_part.py <executable> --browser-channel chrome
+python -B Test/channel_topic.py <executable> --browser-channel chrome
 ```
 
 ## Plans

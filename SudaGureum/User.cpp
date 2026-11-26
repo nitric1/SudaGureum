@@ -148,7 +148,10 @@ namespace SudaGureum
                         self->membershipKeys_[{serverName, record.channel_}] = key;
                     selectedKey = self->membershipKeys_[{serverName, record.channel_}];
                     if(!self->sendAvailability_[{serverName, record.channel_}])
+                    {
                         self->memberships_[{serverName, record.channel_}] = {MembershipInfo::Joining, {}};
+                        self->markTopicStale(serverName, record.channel_);
+                    }
                     self->sendStates_[{serverName, record.channel_}].feedback_.clear();
                 }
                 irc.join(record.channel_, selectedKey);
@@ -212,6 +215,7 @@ namespace SudaGureum
                     self->sendAvailability_[{serverName, record.channel_}] = false;
                     self->collectingChannels_.erase({serverName, record.channel_});
                     self->memberships_[{serverName, record.channel_}] = {MembershipInfo::Leaving, {}};
+                    self->markTopicStale(serverName, record.channel_);
                     self->sendStates_[{serverName, record.channel_}].feedback_.clear();
                 }
                 if(!irc.part(record.channel_, "Leaving"))
@@ -236,6 +240,24 @@ namespace SudaGureum
     {
         std::lock_guard<std::mutex> lock(collectionStateLock_);
         return memberships_[{serverName, channel}];
+    }
+
+    User::TopicInfo User::topicInfo(const std::string &serverName, const std::string &channel)
+    {
+        std::lock_guard<std::mutex> lock(collectionStateLock_);
+        return topics_[{serverName, channel}];
+    }
+
+    void User::markTopicStale(const std::string &serverName, const std::string &channel)
+    {
+        auto &topic = topics_[{serverName, channel}];
+        if(topic.current_)
+        {
+            topic.current_ = false;
+            ++topic.revision_;
+        }
+        topic.attempt_.clear();
+        topic.membership_ = 0;
     }
 
     std::optional<ChannelRecord> User::membershipRecord(const Server &server, const IrcClient &client, const std::string &target)
@@ -504,6 +526,7 @@ namespace SudaGureum
         ircClient.onJoinChannel += bindEvent(&User::onIrcClientJoinChannel);
         ircClient.onPartChannel += bindEvent(&User::onIrcClientPartChannel);
         ircClient.onJoinRefusal += bindEvent(&User::onIrcClientJoinRefusal);
+        ircClient.onChannelTopic += bindEvent(&User::onIrcClientChannelTopic);
         ircClient.onChannelMessage += bindEvent(&User::onIrcClientChannelMessage);
         ircClient.onChannelNotice += bindEvent(&User::onIrcClientChannelNotice);
         ircClient.onPersonalMessage += bindEvent(&User::onIrcClientPersonalMessage);
@@ -600,6 +623,10 @@ namespace SudaGureum
         updateCollection(*info, channel, true);
         std::lock_guard<std::mutex> lock(collectionStateLock_);
         memberships_[{info->name_, channel}] = {MembershipInfo::Joined, {}};
+        markTopicStale(info->name_, channel);
+        auto &topic = topics_[{info->name_, channel}];
+        topic.attempt_ = args.attempt_;
+        topic.membership_ = args.membership_;
         sendStates_[{info->name_, channel}].feedback_.clear();
     }
 
@@ -615,6 +642,7 @@ namespace SudaGureum
         collectingChannels_.erase({info->name_, channel});
         updateCollection(*info, channel, false);
         std::lock_guard<std::mutex> lock(collectionStateLock_);
+        markTopicStale(info->name_, channel);
         ++ membershipGenerations_[{info->name_, channel}];
         memberships_[{info->name_, channel}] =
             {record->desiredMembership_ ? MembershipInfo::Joining : MembershipInfo::Archived, {}};
@@ -628,9 +656,30 @@ namespace SudaGureum
         const auto record = membershipRecord(*info, *client, args.channel_);
         if(!record) return;
         std::lock_guard<std::mutex> lock(collectionStateLock_);
+        markTopicStale(info->name_, record->channel_);
         memberships_[{info->name_, record->channel_}] = record->desiredMembership_ ?
             MembershipInfo{args.transient_ ? MembershipInfo::Joining : MembershipInfo::Refused, args.reason_} :
             MembershipInfo{MembershipInfo::Archived, {}};
+    }
+
+    void User::onIrcClientChannelTopic(const IrcClient::ChannelTopicArgs &args)
+    {
+        auto client = args.ircClient_.lock();
+        const auto info = client ? serverInfo(client.get()) : std::nullopt;
+        if(!info) return;
+        const auto record = membershipRecord(*info, *client, args.channel_);
+        if(!record || !record->desiredMembership_) return;
+        std::lock_guard<std::mutex> lock(collectionStateLock_);
+        const auto key = std::make_pair(info->name_, record->channel_);
+        auto &topic = topics_[key];
+        if(memberships_[key].state_ != MembershipInfo::Joined || topic.attempt_ != args.attempt_ ||
+            !topic.membership_ || topic.membership_ != args.membership_) return;
+        if(!topic.current_ || topic.text_ != args.topic_)
+        {
+            topic.text_ = args.topic_;
+            topic.current_ = true;
+            ++topic.revision_;
+        }
     }
 
     void User::onIrcClientDisconnect(std::weak_ptr<IrcClient> ircClient)
@@ -649,6 +698,7 @@ namespace SudaGureum
             collectingChannels_.erase({info->name_, channel});
             updateCollection(*info, channel, false);
             std::lock_guard<std::mutex> lock(collectionStateLock_);
+            markTopicStale(info->name_, channel);
             ++ membershipGenerations_[{info->name_, channel}];
             memberships_[{info->name_, channel}] = record.desiredMembership_ ?
                 MembershipInfo{MembershipInfo::Joining, "Waiting for the IRC connection."} :

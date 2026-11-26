@@ -1,0 +1,141 @@
+"""Verify per-channel topic replies and freshness using a disposable archive and loopback IRC."""
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from channel_join import JoinIrc, join, joined_id
+from channel_part import part, state
+from channel_routing import response_json
+from stage1_integration import certificate, check
+from stage1_send import csrf
+from stage2_integration import eventually, ping
+from stage3_auth import login, request, web_server
+from stage3_history import prepare
+from stage3_setup import PASSWORD
+
+
+def updates(channel):
+    return f"/updates?after=0&revision=0&channel={channel}"
+
+
+def expect_topic(cookie, channel, freshness, value):
+    result = response_json(cookie, updates(channel))
+    topic = result["topic"]
+    check((topic["state"], topic["text"]) == (freshness, value), (channel, topic, freshness, value))
+    check(result["cursor"] == "0" and not result["messages"], "Topic appeared in message history")
+
+
+def frame(irc, conn, line, barrier):
+    irc.send(conn, (line + "\r\n").encode())
+    ping(irc, conn, "Collector", barrier)
+
+
+def initial_case(executable, directory, certs):
+    irc = JoinIrc()
+    try:
+        values = prepare(executable, directory, irc, certs, "#send")
+        with web_server(executable, directory, irc, values) as conn:
+            cookie = login(values)
+            token = csrf(cookie)
+            first = joined_id(join(cookie, token, "#send"))
+            second = joined_id(join(cookie, token, "#two"))
+            state(cookie, second, "Joined")
+            expect_topic(cookie, first, "waiting", None)
+            expect_topic(cookie, second, "waiting", None)
+            path = "/history?channel=" + first
+            check("Waiting for topic from IRC." in request(path=path, cookie=cookie)[2], "Missing initial topic state")
+            check(request(path=updates(first))[0] == 401, "Anonymous topic access")
+
+            frame(irc, conn, ":local 332 Collector #SEND :<b>채널 & topic</b>", "first-topic")
+            expect_topic(cookie, first, "current", "<b>채널 & topic</b>")
+            page = request(path=path, cookie=cookie)[2]
+            check("&lt;b&gt;채널 &amp; topic&lt;/b&gt;" in page and "<b>채널" not in page, "Unsafe initial rendering")
+            frame(irc, conn, ":local 366 Collector #send :End of names", "known-topic")
+            for i in range(2):
+                frame(irc, conn, ":local 366 Collector #two :End of names", f"end-names-{i}")
+            with irc.changed:
+                queries = [line.split()[1].lstrip(":").lower() for nick, line in irc.frames
+                           if nick == "Collector" and line.startswith("TOPIC ")]
+            check(queries == ["#two"], ("Incorrect initial topic queries", queries))
+            frame(irc, conn, ":local 331 Collector #two :No topic is set", "empty-topic")
+            expect_topic(cookie, second, "current", "")
+
+            joined_id(part(cookie, token, second))
+            frame(irc, conn, ":local 332 Collector #two :late during departure", "departing")
+            expect_topic(cookie, second, "last_known", "")
+            frame(irc, conn, ":Collector!p@local PART #two", "archived")
+            state(cookie, second, "Archived")
+            expect_topic(cookie, first, "current", "<b>채널 & topic</b>")
+            irc.held.add("#two")
+            joined_id(join(cookie, token, "#two"))
+            frame(irc, conn, ":local 332 Collector #two :before own JOIN", "still-joining")
+            expect_topic(cookie, second, "last_known", "")
+            frame(irc, conn, ":Collector!p@local JOIN :#two", "joined-again")
+            expect_topic(cookie, second, "last_known", "")
+            frame(irc, conn, ":local 332 Collector #two :second topic", "confirmed-again")
+            expect_topic(cookie, second, "current", "second topic")
+
+            irc.held.add("#send")
+            irc.send(conn, b"ERROR :reconnect\r\n")
+            eventually(lambda: len(irc.connections) >= 2 and irc.joins().count("#send") >= 2,
+                       "Missing reconnect JOIN", timeout=12)
+            conn = irc.connections[-1]
+            expect_topic(cookie, first, "last_known", "<b>채널 & topic</b>")
+            expect_topic(cookie, second, "last_known", "second topic")
+            frame(irc, conn, ":Collector!p@local JOIN :#send", "new-connection")
+            expect_topic(cookie, first, "last_known", "<b>채널 & topic</b>")
+            frame(irc, conn, ":local 332 Collector #send :changed while offline", "fresh-value")
+            expect_topic(cookie, first, "current", "changed while offline")
+            expect_topic(cookie, second, "last_known", "second topic")
+        irc.held.clear()
+        with web_server(executable, directory, irc, values):
+            expect_topic(login(values), first, "waiting", None)
+    finally:
+        irc.close()
+    print("PASS: initial topic, empty reply, one fallback query, safe rendering, PART, reconnect and fresh process")
+
+
+def browser_case(executable, directory, certs, browser_channel):
+    irc = JoinIrc()
+    try:
+        values = prepare(executable, directory, irc, certs, "#send")
+        with web_server(executable, directory, irc, values) as conn:
+            cookie = login(values)
+            second = joined_id(join(cookie, csrf(cookie), "#two"))
+            state(cookie, second, "Joined")
+            frame(irc, conn, ":local 332 Collector #two :Second channel", "second-channel")
+            env = dict(os.environ, SUDA_TEST_USER=values["user_id"], SUDA_TEST_PASSWORD=PASSWORD)
+            with subprocess.Popen(["node", Path(__file__).with_suffix(".cjs"), browser_channel],
+                                  env=env, stdout=subprocess.PIPE, text=True) as browser:
+                try:
+                    for command in browser.stdout:
+                        if command.strip() == "initial topic":
+                            frame(irc, conn, ":local 332 Collector #send :<em>literal & topic</em>", "browser-initial")
+                    check(browser.wait(timeout=10) == 0, "Browser topic scenario failed")
+                finally:
+                    if browser.poll() is None:
+                        browser.kill()
+    finally:
+        irc.close()
+    print("PASS: Chrome initial reply without messages and channel navigation during a pending poll")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path)
+    parser.add_argument("--openssl", default="openssl")
+    parser.add_argument("--browser-channel", help="Exercise the topic display in the named Chromium channel")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="suda-topic-") as temp:
+        root = Path(temp)
+        certificate(root, args.openssl)
+        directory = root / "initial"
+        directory.mkdir()
+        initial_case(args.executable.resolve(), directory, root)
+        if args.browser_channel:
+            directory = root / "browser"
+            directory.mkdir()
+            browser_case(args.executable.resolve(), directory, root, args.browser_channel)

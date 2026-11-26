@@ -182,6 +182,35 @@ namespace SudaGureum
             return target;
         }
 
+        const char *topicState(const User::TopicInfo &topic)
+        {
+            return topic.current_ ? "current" : topic.text_ ? "last_known" : "waiting";
+        }
+
+        const char *topicStatusText(const User::TopicInfo &topic)
+        {
+            return topic.current_ ? "Current topic." : topic.text_ ? "Last known topic." : "Waiting for topic from IRC.";
+        }
+
+        std::string topicHtml(const User::TopicInfo &topic)
+        {
+            return "<section id=\"channel-topic\" aria-label=\"Channel topic\" data-state=\"" + std::string(topicState(topic)) +
+                "\" data-revision=\"" + std::to_string(topic.revision_) + "\"><h3>Topic</h3>"
+                "<p id=\"topic-status\" role=\"status\">" + topicStatusText(topic) + "</p>"
+                "<p id=\"topic-text\"" + (topic.text_ ? std::string{} : " hidden") + ">" +
+                (topic.text_ ? htmlText(topic.text_->empty() ? "No topic is set." : *topic.text_) : std::string{}) + "</p></section>";
+        }
+
+        void writeTopic(rapidjson::Writer<rapidjson::StringBuffer> &json, const User::TopicInfo &topic)
+        {
+            json.StartObject();
+            json.Key("state"); json.String(topicState(topic));
+            json.Key("text");
+            if(topic.text_) json.String(*topic.text_); else json.Null();
+            json.Key("revision"); json.String(std::to_string(topic.revision_));
+            json.EndObject();
+        }
+
         const std::string HistoryScript = R"JS('use strict';
 (() => {
   const form = document.getElementById('composer');
@@ -195,6 +224,7 @@ namespace SudaGureum
   const channelFeedback = document.getElementById('channel-feedback');
   const table = document.getElementById('history-messages');
   const collection = document.getElementById('collection');
+  const topic = document.getElementById('channel-topic');
   const liveStatus = document.getElementById('live-status');
   const arrivals = document.getElementById('new-messages');
   const earlier = table.dataset.earlier === 'true';
@@ -228,6 +258,7 @@ namespace SudaGureum
   const storageKey = 'SudaGureumDraft:' + form.dataset.scope;
   let pending = null, lastAttempt = null, revision = 0, stopped = false, available = false, posting = false;
   let cursor = table.dataset.cursor, sendRevision = table.dataset.revision, collectionCursor = collection.dataset.cursor;
+  let topicRevision = topic.dataset.revision;
   const gapList = document.getElementById('collection-gaps');
   const gaps = new Map(Array.from(gapList.children, node => [node.dataset.gapId, node]));
   const gapHtml = new Map(Array.from(gapList.children, node => [node.dataset.gapId, node.outerHTML]));
@@ -255,6 +286,8 @@ namespace SudaGureum
   const show = value => { feedback.textContent = value; };
   const unknown = 'Send outcome unknown';
   const stop = () => { stopped = true; available = false; clearTimeout(timer); if (activePoll) activePoll.abort(); updateSend(); };
+  window.addEventListener('pagehide', () => { save(); stop(); });
+  window.addEventListener('pageshow', event => { if (event.persisted) window.location.reload(); });
   document.getElementById('sign-out').addEventListener('submit', stop);
   document.getElementById('leave-channel')?.addEventListener('submit', () => {
     save(); stop(); availability.textContent = 'Leaving the channel. Your draft remains editable.';
@@ -359,10 +392,21 @@ namespace SudaGureum
       if (requestedPending) query.set('pending', requestedPending);
       const result = await readResult(await fetch('/updates?' + query, {cache: 'no-store', signal: activePoll.signal}));
       if (stopped) return;
-      if (compareIds(result.cursor, cursor) < 0 || compareIds(result.revision, sendRevision) < 0 ||
-          compareIds(result.collection_cursor, collectionCursor) < 0) { delay = 0; return; }
+      if (result.channel !== channel || compareIds(result.cursor, cursor) < 0 || compareIds(result.revision, sendRevision) < 0 ||
+          compareIds(result.collection_cursor, collectionCursor) < 0 ||
+          compareIds(result.topic.revision, topicRevision) < 0) { delay = 0; return; }
       const followAtApply = following && atLiveEnd();
       const position = followAtApply ? null : capturePosition();
+      if (result.topic.revision !== topicRevision) {
+        topic.dataset.state = result.topic.state;
+        document.getElementById('topic-status').textContent = result.topic.state === 'current' ? 'Current topic.' :
+          result.topic.state === 'last_known' ? 'Last known topic.' : 'Waiting for topic from IRC.';
+        const topicText = document.getElementById('topic-text');
+        topicText.hidden = result.topic.text === null;
+        topicText.textContent = result.topic.text === null ? '' : result.topic.text || 'No topic is set.';
+        topicRevision = result.topic.revision;
+        topic.dataset.revision = topicRevision;
+      }
       let arrived = 0;
       // All IDs remain decimal strings, including IDs above JavaScript's safe integer range.
       for (const message of result.messages) {
@@ -643,6 +687,7 @@ namespace SudaGureum
             const auto membership = user->membershipInfo(server.name_, channel);
             body += "<p id=\"membership-status\" role=\"status\">" +
                 htmlText(membershipStatusText(membership)) + "</p>";
+            body += topicHtml(user->topicInfo(server.name_, channel));
             body += partFormHtml(context, record, membership);
             body += rejoinFormHtml(context, record, membership);
             const auto collection = user->collectionInfo(server.name_, channel);
@@ -1147,6 +1192,8 @@ namespace SudaGureum
                     rapidjson::StringBuffer buffer;
                     rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
                     json.StartObject();
+                    json.Key("channel"); json.String(std::to_string(conversation->channel_.id_));
+                    json.Key("topic"); writeTopic(json, user->topicInfo(server.name_, channel));
                     json.Key("messages"); json.StartArray();
                     for(const auto &message : messages)
                     {
