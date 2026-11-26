@@ -424,13 +424,16 @@ namespace SudaGureum
         }
     }
 
-    void IrcClient::receiveTopic(const std::string &channel, const std::string &topic)
+    void IrcClient::receiveTopic(const std::string &channel, const std::string &topic, const std::string &setter)
     {
         auto joined = findChannel(channel);
         if(joined == channels_.end() || !attempt_ || closed_ ||
             std::ranges::any_of(departingChannels_, [this, &channel](const auto &entry) { return sameChannel(entry, channel); })) return;
         joined->second.topic_ = topic;
         joined->second.topicReceived_ = true;
+        joined->second.topicSetter_ = topic.empty() ? std::string{} : setter;
+        joined->second.topicSetTime_ = {};
+        if(topic.empty() || !setter.empty()) joined->second.topicSetTime_ = std::chrono::system_clock::now();
         onChannelTopic(ChannelTopicArgs{shared_from_this(), joined->first, topic,
             attempt_->echoScope_, joined->second.topicMembership_});
     }
@@ -1242,6 +1245,11 @@ namespace SudaGureum
                     message.params_[0], getNicknameFromPrefix(message.prefix_), message.params_[1], attempt_->echoScope_, own});
             }
         }
+        else if(message.command_ == "TOPIC")
+        {
+            if(message.params_.size() < 2) return;
+            receiveTopic(message.params_[0], message.params_[1], getNicknameFromPrefix(message.prefix_));
+        }
         else if(message.command_ == "001") // RPL_WELCOME
         {
             if(message.params_.empty()) return;
@@ -1317,13 +1325,7 @@ namespace SudaGureum
         else if(message.command_ == "331") // RPL_NOTOPIC
         {
             if(message.params_.size() < 2) return;
-            auto it = findChannel(message.params_[1]);
-            if(it != channels_.end())
-            {
-                it->second.topicSetter_ = "";
-                it->second.topicSetTime_ = std::chrono::system_clock::now();
-                receiveTopic(it->first, "");
-            }
+            receiveTopic(message.params_[1], "");
         }
         else if(message.command_ == "332") // RPL_TOPIC
         {
@@ -1332,8 +1334,9 @@ namespace SudaGureum
         }
         else if(message.command_ == "333") // RPL_TOPICSETTER (tentative)
         {
-            auto it = findChannel(message.params_.at(1));
-            if(it != channels_.end())
+            if(message.params_.size() < 4) return;
+            auto it = findChannel(message.params_[1]);
+            if(it != channels_.end() && it->second.topicReceived_ && !it->second.topic_.empty())
             {
                 it->second.topicSetter_ = message.params_.at(2);
                 it->second.topicSetTime_ = std::chrono::system_clock::from_time_t(

@@ -41,6 +41,12 @@ async function run() {
             return url.pathname === '/updates' && url.searchParams.get('channel') !== first;
         });
         await expect(topic).toHaveText('Second channel');
+        console.log('change topic');
+        await expect(topic).toHaveText('<strong>live & literal</strong>', {timeout: 10000});
+        await expect(topic.locator('*')).toHaveCount(0);
+        console.log('clear topic');
+        await expect(topic).toHaveText('No topic is set.', {timeout: 10000});
+        await expect(status).toHaveText('Current topic.');
         await expect(page.locator('tbody tr')).toHaveCount(0);
     } finally {
         await browser.close();

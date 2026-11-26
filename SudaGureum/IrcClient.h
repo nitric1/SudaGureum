@@ -221,7 +221,7 @@ namespace SudaGureum
         void scheduleJoinRetry(const std::shared_ptr<JoinRequest> &request);
         void cancelJoinRequests();
         void leaveChannel(const std::string &channel);
-        void receiveTopic(const std::string &channel, const std::string &topic);
+        void receiveTopic(const std::string &channel, const std::string &topic, const std::string &setter = {});
         void refuseJoin(const std::string &channel, bool transient, std::string reason);
         void read();
         void sendMessage(const IrcMessage &message, std::shared_ptr<JoinRequest> joinRequest = {});

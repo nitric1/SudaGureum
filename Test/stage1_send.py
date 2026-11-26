@@ -24,6 +24,7 @@ class SendingIrc(LocalIrc):
         self.echo = echo
         self.hold_join = hold_join
         self.names = {}
+        self.topics = {}
         super().__init__()
 
     def read(self, conn):
@@ -48,7 +49,15 @@ class SendingIrc(LocalIrc):
                         self.confirm(conn, value.lstrip(':'))
                     elif command == 'PING':
                         self.send(conn, f':local PONG local :{value.lstrip(":")}\r\n'.encode())
-                    elif command == 'PRIVMSG':
+                    elif command == 'TOPIC' and ' :' not in value:
+                        channel = value.lstrip(':')
+                        topic = self.topics.get(channel.lower(), '')
+                        reply = f'332 {nickname} {channel} :{topic}' if topic else f'331 {nickname} {channel} :No topic'
+                        self.send(conn, f':local {reply}\r\n'.encode())
+                    elif command in ('PRIVMSG', 'TOPIC'):
+                        if command == 'TOPIC':
+                            channel, _, topic = value.partition(' :')
+                            self.topics[channel.lower()] = topic
                         for other in list(self.connections):
                             if other is not conn or self.echo:
                                 try:

@@ -1,6 +1,7 @@
 """Verify per-channel topic replies and freshness using a disposable archive and loopback IRC."""
 
 import argparse
+from contextlib import closing
 import os
 from pathlib import Path
 import subprocess
@@ -10,7 +11,7 @@ from channel_join import JoinIrc, join, joined_id
 from channel_part import part, state
 from channel_routing import response_json
 from stage1_integration import certificate, check
-from stage1_send import csrf
+from stage1_send import Peer, csrf
 from stage2_integration import eventually, ping
 from stage3_auth import login, request, web_server
 from stage3_history import prepare
@@ -98,6 +99,57 @@ def initial_case(executable, directory, certs):
     print("PASS: initial topic, empty reply, one fallback query, safe rendering, PART, reconnect and fresh process")
 
 
+def set_topic(peer, channel, text):
+    command = f"TOPIC {channel} :{text}"
+    peer.conn.sendall((command + "\r\n").encode())
+    peer.irc.wait("Peer", command)
+
+
+def change_case(executable, directory, certs):
+    irc = JoinIrc()
+    try:
+        values = prepare(executable, directory, irc, certs, "#send")
+        with web_server(executable, directory, irc, values) as conn:
+            cookie = login(values)
+            token = csrf(cookie)
+            first = joined_id(join(cookie, token, "#send"))
+            second = joined_id(join(cookie, token, "#two"))
+            state(cookie, second, "Joined")
+            frame(irc, conn, ":local 332 Collector #send :First channel", "original")
+            with closing(Peer(irc, "#two")) as peer:
+                set_topic(peer, "#TWO", "news <b>& 오늘")
+                eventually(lambda: response_json(cookie, updates(second))["topic"]["text"] == "news <b>& 오늘",
+                           "Peer's TOPIC did not reach the web")
+                expect_topic(cookie, second, "current", "news <b>& 오늘")
+                frame(irc, conn, ":Peer!p@local TOPIC #two", "query-does-not-clear")
+                expect_topic(cookie, second, "current", "news <b>& 오늘")
+                expect_topic(cookie, first, "current", "First channel")
+                set_topic(peer, "#two", "")
+                eventually(lambda: response_json(cookie, updates(second))["topic"]["text"] == "", "Topic was not cleared")
+                expect_topic(cookie, second, "current", "")
+
+                # Leave time for a peer to change the topic before the collector rejoins.
+                irc.held.add("#two")
+                irc.send(conn, b"ERROR :disconnected\r\n")
+                eventually(lambda: conn in irc.closed, "Old connection still open")
+                set_topic(peer, "#two", "Changed in our absence")
+                eventually(lambda: irc.joins().count("#two") >= 2, "Missing reconnect JOIN", timeout=12)
+                conn = irc.connections[-1]
+                frame(irc, conn, ":Collector!p@local JOIN :#two", "rejoined")
+                expect_topic(cookie, second, "last_known", "")
+                frame(irc, conn, ":local 366 Collector #two :End of names", "get-current-topic")
+                eventually(lambda: response_json(cookie, updates(second))["topic"]["state"] == "current",
+                           "Server's reply did not replace the retained topic")
+                expect_topic(cookie, second, "current", "Changed in our absence")
+                expect_topic(cookie, first, "last_known", "First channel")
+                joined_id(part(cookie, token, second))
+                frame(irc, conn, ":Peer!p@local TOPIC #two :late while leaving", "stale-change")
+                expect_topic(cookie, second, "last_known", "Changed in our absence")
+    finally:
+        irc.close()
+    print("PASS: independent peer sets and clears topics, same message cursor, refreshed topic after reconnect")
+
+
 def browser_case(executable, directory, certs, browser_channel):
     irc = JoinIrc()
     try:
@@ -108,19 +160,24 @@ def browser_case(executable, directory, certs, browser_channel):
             state(cookie, second, "Joined")
             frame(irc, conn, ":local 332 Collector #two :Second channel", "second-channel")
             env = dict(os.environ, SUDA_TEST_USER=values["user_id"], SUDA_TEST_PASSWORD=PASSWORD)
-            with subprocess.Popen(["node", Path(__file__).with_suffix(".cjs"), browser_channel],
+            command_line = ["node", Path(__file__).with_suffix(".cjs"), browser_channel]
+            with closing(Peer(irc, "#two")) as peer, subprocess.Popen(command_line,
                                   env=env, stdout=subprocess.PIPE, text=True) as browser:
                 try:
                     for command in browser.stdout:
                         if command.strip() == "initial topic":
                             frame(irc, conn, ":local 332 Collector #send :<em>literal & topic</em>", "browser-initial")
+                        elif command.strip() == "change topic":
+                            set_topic(peer, "#two", "<strong>live & literal</strong>")
+                        elif command.strip() == "clear topic":
+                            set_topic(peer, "#two", "")
                     check(browser.wait(timeout=10) == 0, "Browser topic scenario failed")
                 finally:
                     if browser.poll() is None:
                         browser.kill()
     finally:
         irc.close()
-    print("PASS: Chrome initial reply without messages and channel navigation during a pending poll")
+    print("PASS: Chrome initial topic, safe live changes, clearing and navigation during a pending poll")
 
 
 if __name__ == "__main__":
@@ -135,6 +192,9 @@ if __name__ == "__main__":
         directory = root / "initial"
         directory.mkdir()
         initial_case(args.executable.resolve(), directory, root)
+        directory = root / "changes"
+        directory.mkdir()
+        change_case(args.executable.resolve(), directory, root)
         if args.browser_channel:
             directory = root / "browser"
             directory.mkdir()
