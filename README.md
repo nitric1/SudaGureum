@@ -97,3 +97,5 @@ See the [0.1 product plan](Docs/product-plan-0.1.md) and [implementation plan](D
 The [0.2 product plan](Docs/product-plan-0.2.md) and [implementation plan](Docs/implementation-plan-0.2.md) cover sending channel messages from the browser and following replies live.
 
 The [0.3 product plan](Docs/product-plan-0.3.md) and [implementation plan](Docs/implementation-plan-0.3.md) cover managing multiple IRC channels from the browser.
+
+The [0.4 product plan](Docs/product-plan-0.4.md) covers managing multiple IRC servers from the browser and catching up on unread messages and mentions across servers.
