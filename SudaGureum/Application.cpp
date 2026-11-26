@@ -382,7 +382,10 @@ namespace SudaGureum
       for (const retry of document.querySelectorAll('[data-join-channel="' + channel + '"]'))
         retry.hidden = !result.join_retry;
       const leave = document.getElementById('leave-channel');
-      if (leave) leave.hidden = !result.can_leave;
+      if (leave) {
+        leave.hidden = !result.can_leave;
+        leave.querySelector('button').textContent = result.leave_label;
+      }
       for (const gap of result.gaps) {
         if (gapHtml.get(gap.id) === gap.html) continue;
         const template = document.createElement('template'); template.innerHTML = gap.html;
@@ -533,12 +536,18 @@ namespace SudaGureum
             return form + "<button type=\"submit\">" + (channel ? "Retry join" : "Join") + "</button></form>";
         }
 
-        std::string partFormHtml(const UserContext &context, const ChannelRecord &channel, bool available)
+        bool canLeave(const User::MembershipInfo &membership)
         {
-            return "<form id=\"leave-channel\" method=\"post\" action=\"/part\"" + std::string(available ? "" : " hidden") +
+            return membership.state_ == User::MembershipInfo::Joined || membership.state_ == User::MembershipInfo::Joining ||
+                membership.state_ == User::MembershipInfo::Refused;
+        }
+
+        std::string partFormHtml(const UserContext &context, const ChannelRecord &channel, const User::MembershipInfo &membership)
+        {
+            return "<form id=\"leave-channel\" method=\"post\" action=\"/part\"" + std::string(canLeave(membership) ? "" : " hidden") +
                 "><input type=\"hidden\" name=\"channel\" value=\"" + std::to_string(channel.id_) + "\">"
                 "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
-                "<button type=\"submit\">Leave channel</button></form>";
+                "<button type=\"submit\">" + (membership.state_ == User::MembershipInfo::Joined ? "Leave channel" : "Cancel join") + "</button></form>";
         }
 
         std::string channelListHtml(User &user, const UserContext &context)
@@ -616,7 +625,7 @@ namespace SudaGureum
             const auto membership = user->membershipInfo(server.name_, channel);
             body += "<p id=\"membership-status\" role=\"status\">" +
                 htmlText(membershipStatusText(membership)) + "</p>";
-            body += partFormHtml(context, record, membership.state_ == User::MembershipInfo::Joined);
+            body += partFormHtml(context, record, membership);
             const auto collection = user->collectionInfo(server.name_, channel);
             body += "<div id=\"collection\" data-cursor=\"" + std::to_string(collection.gaps_.empty() ? 0 : collection.gaps_.back().id_) +
                 "\">" + collectionHtml(collection, selector) + "</div>";
@@ -1097,7 +1106,8 @@ namespace SudaGureum
                     const auto membership = user->membershipInfo(server.name_, channel);
                     json.Key("membership_status"); json.String(membershipStatusText(membership));
                     json.Key("join_retry"); json.Bool(membership.state_ == User::MembershipInfo::Refused);
-                    json.Key("can_leave"); json.Bool(membership.state_ == User::MembershipInfo::Joined);
+                    json.Key("can_leave"); json.Bool(canLeave(membership));
+                    json.Key("leave_label"); json.String(membership.state_ == User::MembershipInfo::Joined ? "Leave channel" : "Cancel join");
                     const auto collection = user->collectionInfo(server.name_, channel, collectionAfter);
                     json.Key("collection_status"); json.String(collectionStatusText(collection.state_));
                     json.Key("gaps"); json.StartArray();

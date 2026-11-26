@@ -160,8 +160,6 @@ namespace SudaGureum
                         completed->set_value(*existing);
                         return;
                     }
-                    if(self->membershipInfo(serverName, existing->channel_).state_ != MembershipInfo::Joined)
-                        throw std::domain_error("Wait for confirmed channel entry before leaving");
                     // Commit the selection and key removal together before any protocol or memory change.
                     record = self->archive_.deselectChannel(serverName, channelId);
                     self->servers_.modify(server, [&record](Server &value)
@@ -582,7 +580,9 @@ namespace SudaGureum
             {
                 std::lock_guard<std::mutex> lock(collectionStateLock_);
                 memberships_[{info->name_, channel.channel_}] =
-                    {args.transient_ ? MembershipInfo::Joining : MembershipInfo::Refused, args.reason_};
+                    channel.desiredMembership_ ?
+                        MembershipInfo{args.transient_ ? MembershipInfo::Joining : MembershipInfo::Refused, args.reason_} :
+                        MembershipInfo{MembershipInfo::Archived, {}};
             }
     }
 

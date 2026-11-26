@@ -163,6 +163,7 @@ namespace SudaGureum
         bool requested_ = false;
         bool retryPending_ = false;
         bool permanentlyRefused_ = false;
+        bool canceled_ = false;
         uint64_t retryGeneration_ = 0;
 
         JoinRequest(asio::io_context &ioc, std::string channel, std::string key)
@@ -185,6 +186,7 @@ namespace SudaGureum
         bool echoConfirmed_ = false;
         std::string submissionId_;
         int64_t channelId_ = 0;
+        std::shared_ptr<JoinRequest> joinRequest_;
     };
 
     std::string IrcClient::getNicknameFromPrefix(std::string prefix)
@@ -295,6 +297,7 @@ namespace SudaGureum
     {
         if(closed_ || quitReady_) return;
         auto request = findJoinRequest(channel);
+        if(request && request->canceled_) return;
         if(!request)
         {
             request = std::make_shared<JoinRequest>(ioc_, channel, key);
@@ -311,19 +314,27 @@ namespace SudaGureum
     bool IrcClient::part(const std::string &channel, const std::string &message)
     {
         auto request = findJoinRequest(channel);
-        const bool pending = findChannel(channel) != channels_.end() || (request && request->requested_);
+        const bool joined = findChannel(channel) != channels_.end();
+        bool pendingJoin = request && request->requested_;
         if(request)
         {
             ++ request->retryGeneration_;
+            request->retryPending_ = false;
             request->timer_.cancel();
-            std::erase(joinRequests_, request);
+            request->canceled_ = true;
+            request->key_.clear();
         }
         if(auto joined = findChannel(channel); joined != channels_.end()) joined->second.key_.clear();
         std::vector<std::shared_ptr<PendingWrite>> canceled;
         {
             std::lock_guard<std::mutex> lock(bufferWriteLock_);
-            std::erase_if(bufferToWrite_, [this, &channel, &canceled](const auto &write)
+            std::erase_if(bufferToWrite_, [this, &channel, &canceled, &request, &pendingJoin](const auto &write)
             {
+                if(request && write->joinRequest_ == request)
+                {
+                    pendingJoin = false;
+                    return true;
+                }
                 if(!write->callback_ || !sameChannel(write->target_, channel)) return false;
                 canceled.push_back(write);
                 return true;
@@ -331,7 +342,14 @@ namespace SudaGureum
         }
         for(const auto &write : canceled)
             write->callback_(WriteOutcome::Failed, {}, "Channel departure was requested before sending.");
-        if(!pending || closed_ || !attempt_ || !attempt_->registered_) return false;
+        if(!joined && pendingJoin && !closed_ && attempt_ && attempt_->registered_)
+        {
+            // Keep the canceled request until the server confirms or refuses this exact JOIN.
+            // Sending PART now could receive 442 before the late own JOIN arrives.
+            return true;
+        }
+        if(request) std::erase(joinRequests_, request);
+        if(!joined || closed_ || !attempt_ || !attempt_->registered_) return false;
         if(std::ranges::none_of(departingChannels_, [this, &channel](const auto &entry) { return sameChannel(entry, channel); }))
             departingChannels_.push_back(channel);
         sendMessage(IrcMessage("PART", {channel, message}));
@@ -358,22 +376,22 @@ namespace SudaGureum
     void IrcClient::sendJoin(const std::shared_ptr<JoinRequest> &request)
     {
         if(closed_ || quitReady_ || !attempt_ || !attempt_->registered_ || request->requested_ ||
-            request->permanentlyRefused_ || findChannel(request->channel_) != channels_.end()) return;
+            request->permanentlyRefused_ || request->canceled_ || findChannel(request->channel_) != channels_.end()) return;
         request->requested_ = true;
-        if(request->key_.empty()) sendMessage(IrcMessage("JOIN", {request->channel_}));
-        else sendMessage(IrcMessage("JOIN", {request->channel_, request->key_}));
+        if(request->key_.empty()) sendMessage(IrcMessage("JOIN", {request->channel_}), request);
+        else sendMessage(IrcMessage("JOIN", {request->channel_, request->key_}), request);
     }
 
     void IrcClient::scheduleJoinRetry(const std::shared_ptr<JoinRequest> &request)
     {
-        if(closed_ || quitReady_ || request->requested_ || request->retryPending_ || request->permanentlyRefused_) return;
+        if(closed_ || quitReady_ || request->requested_ || request->retryPending_ || request->permanentlyRefused_ || request->canceled_) return;
         request->retryPending_ = true;
         auto generation = ++ request->retryGeneration_;
         request->timer_.expires_after(std::chrono::seconds(3));
         request->timer_.async_wait([self = shared_from_this(), attempt = attempt_, request, generation](const std::error_code &ec)
         {
             if(ec || request->retryGeneration_ != generation || !request->retryPending_ ||
-                request->permanentlyRefused_ || self->closed_ || self->quitReady_ || self->attempt_ != attempt ||
+                request->permanentlyRefused_ || request->canceled_ || self->closed_ || self->quitReady_ || self->attempt_ != attempt ||
                 self->findJoinRequest(request->channel_) != request) return;
             request->retryPending_ = false;
             self->sendJoin(request);
@@ -411,6 +429,12 @@ namespace SudaGureum
         auto request = findJoinRequest(channel);
         if(!request || findChannel(channel) != channels_.end()) return;
         request->requested_ = false;
+        if(request->canceled_)
+        {
+            std::erase(joinRequests_, request);
+            onPartChannel(PartChannelArgs{shared_from_this(), request->channel_, {}});
+            return;
+        }
         onJoinRefusal(JoinRefusalArgs{shared_from_this(), request->channel_, transient, std::move(reason)});
         if(transient) scheduleJoinRetry(request);
         else
@@ -632,7 +656,7 @@ namespace SudaGureum
         return encodeMessage(safe);
     }
 
-    void IrcClient::sendMessage(const IrcMessage &message)
+    void IrcClient::sendMessage(const IrcMessage &message, std::shared_ptr<JoinRequest> joinRequest)
     {
         if(closed_ || !attempt_) return;
         {
@@ -643,6 +667,7 @@ namespace SudaGureum
             auto write = std::make_shared<PendingWrite>();
             write->line_ = std::move(encoded) + "\r\n";
             write->attempt_ = attempt_;
+            write->joinRequest_ = std::move(joinRequest);
             bufferToWrite_.push_back(std::move(write));
             // print(decodeUtf8(nickname_ + ">>> " + bufferToWrite_.back()));
         }

@@ -140,6 +140,57 @@ def leave_case(executable, directory, certs):
     print("PASS: saved PART, key cleanup, stale and queued sends, duplicate leave, archive access and last departure")
 
 
+def cancel_case(executable, directory, certs):
+    irc = PartIrc()
+    irc.held.update(("#pending", "#denied-late", "#timer", "#clock", "#refused"))
+    try:
+        values = prepare(executable, directory, irc, certs, "#send")
+        with web_server(executable, directory, irc, values) as conn:
+            cookie = login(values)
+            token = csrf(cookie)
+            pending = joined_id(join(cookie, token, "#pending"))
+            irc.wait("Collector", "JOIN :#pending")
+            joined_id(part(cookie, token, pending))
+            check(not available(cookie, pending) and not irc.targets("PART"), "Cancel parted before membership existed")
+            check(join(cookie, token, "#PENDING")[0] == 409, "An explicit join could consume a stale confirmation")
+            irc.send(conn, b":Collector!p@localhost JOIN :#PENDING\r\n")
+            eventually(lambda: "#pending" in [name.lower() for name in irc.targets("PART")], "Late own JOIN was not reversed")
+            check(not available(cookie, pending), "Late confirmation opened the composer")
+            irc.confirm_part(conn, "#pending")
+            state(cookie, pending, "Archived")
+
+            denied = joined_id(join(cookie, token, "#denied-late"))
+            irc.wait("Collector", "JOIN :#denied-late")
+            joined_id(part(cookie, token, denied))
+            irc.send(conn, b":local 473 Collector #denied-late :invite only\r\n")
+            state(cookie, denied, "Archived")
+            check("#denied-late" not in irc.targets("PART"), "Late refusal caused a redundant PART")
+
+            for name in ("#timer", "#clock", "#refused"):
+                record = joined_id(join(cookie, token, name))
+                irc.wait("Collector", "JOIN :" + name)
+                code = 473 if name == "#refused" else 471
+                irc.send(conn, f":local {code} Collector {name} :refused\r\n".encode())
+                ping(irc, conn, "Collector", "after-" + name[1:])
+                if name != "#clock":
+                    joined_id(part(cookie, token, record))
+                    state(cookie, record, "Archived")
+            eventually(lambda: irc.targets("JOIN").count("#clock") > 1, "Unrelated JOIN retry did not run")
+            check(irc.targets("JOIN").count("#timer") == 1, "Canceled timer sent another JOIN")
+            first = joined_id(join(cookie, token, "#send"))
+            irc.send(conn, b"ERROR :offline cancellation\r\n")
+            state(cookie, first, "Joining")
+            joined_id(part(cookie, token, first))
+            state(cookie, first, "Archived")
+            eventually(lambda: len(irc.connections) >= 2, "IRC did not reconnect", timeout=12)
+            eventually(lambda: irc.targets("JOIN").count("#clock") >= 3, "Desired selection did not rejoin")
+            check(irc.targets("JOIN").count("#send") == 1 and irc.targets("JOIN").count("#pending") == 1,
+                  "Canceled memberships were restored")
+    finally:
+        irc.close()
+    print("PASS: cancel pending JOIN, reverse late confirmation, cancel retries, refused selection and offline leave")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -151,3 +202,6 @@ if __name__ == "__main__":
         directory = root / "leave"
         directory.mkdir()
         leave_case(args.executable.resolve(), directory, root)
+        directory = root / "cancel"
+        directory.mkdir()
+        cancel_case(args.executable.resolve(), directory, root)
