@@ -149,7 +149,7 @@ def lifecycle_case(executable, reader, directory, certificates):
     # Keep a preexisting 64-bit message ID as the collection boundary.
     with closing(sqlite3.connect(archive)) as db:
         db.executescript(current_archive_schema())
-        db.execute("INSERT INTO Log VALUES(?,?,?,?,?,?,?,?)", (2 ** 31 + 7, values["user_id"],
+        db.execute("INSERT INTO Log(idx,userId,serverName,channel,logTime,nickname,logType,message) VALUES(?,?,?,?,?,?,?,?)", (2 ** 31 + 7, values["user_id"],
                    values["irc_server_name"], values["irc_channel"], int(time.time()) - 60, "Earlier", 5, "legacy message"))
         db.commit()
     legacy = rows(archive)

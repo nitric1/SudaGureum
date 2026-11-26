@@ -765,6 +765,7 @@ namespace SudaGureum
             LogLine::PRIVMSG,
             args.message_,
         };
+        logLine.incoming_ = !args.ownIdentity_;
 
         try
         {

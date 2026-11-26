@@ -166,7 +166,7 @@ def boundary_case(executable, directory, certificates):
             ping(irc, conn, "Collector", "before-boundary-fixture")
             now = int(time.time())
             with closing(sqlite3.connect(archive)) as db:
-                db.execute("INSERT INTO Log VALUES(?,?,?,?,?,?,?,?)", (2 ** 63 - 1, *key, now, "Sender", 5, "maximum ID message"))
+                db.execute("INSERT INTO Log(idx,userId,serverName,channel,logTime,nickname,logType,message) VALUES(?,?,?,?,?,?,?,?)", (2 ** 63 - 1, *key, now, "Sender", 5, "maximum ID message"))
                 for anchor in (0, 2 ** 63 - 1):
                     db.execute("INSERT INTO CollectionGap (userId,serverName,channel,afterMessageId,stoppedAt,resumedAt,uncertainStart)"
                                " VALUES(?,?,?,?,?,?,0)", (*key, anchor, now - 1, now))

@@ -72,7 +72,7 @@ def main():
                         (2, values["user_id"], "elsewhere", "#live", 5),
                         (3, values["user_id"], values["irc_server_name"], "#elsewhere", 5),
                         (4, values["user_id"], values["irc_server_name"], "#live", 4)):
-                        db.execute("INSERT INTO Log VALUES(?,?,?,?,?,?,?,?)", (base + offset, user, server, channel, 1234567890, "Hidden", kind, "hidden"))
+                        db.execute("INSERT INTO Log(idx,userId,serverName,channel,logTime,nickname,logType,message) VALUES(?,?,?,?,?,?,?,?)", (base + offset, user, server, channel, 1234567890, "Hidden", kind, "hidden"))
                 # Simulate a browser absent for more than two bounded pages; replay is repeatable.
                 first = updates(cookie)
                 check(len(first["messages"]) == 100 and first["more"], first)

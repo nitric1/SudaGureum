@@ -24,4 +24,5 @@ def current_archive_schema():
         );
         ALTER TABLE CollectionGap ADD COLUMN reason INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE CollectionGap ADD COLUMN leftAt INTEGER;
+        ALTER TABLE Log ADD COLUMN incoming INTEGER NOT NULL DEFAULT 1;
     """

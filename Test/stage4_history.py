@@ -118,7 +118,7 @@ def existing_archive_case(executable, directory, certificates, count):
     ids = []
     with closing(sqlite3.connect(archive)) as db:
         db.executescript(current_archive_schema())
-        insert = "INSERT INTO Log VALUES(?,?,?,?,?,?,?,?)"
+        insert = "INSERT INTO Log(idx,userId,serverName,channel,logTime,nickname,logType,message) VALUES(?,?,?,?,?,?,?,?)"
         next_id = 2 ** 31
         for nickname, message in expected:
             next_id += 7

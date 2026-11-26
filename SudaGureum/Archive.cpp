@@ -35,6 +35,16 @@ namespace SudaGureum
         return ArchiveDB::instance().channelKeys(userId_, serverName);
     }
 
+    std::vector<ChannelUnread> Archive::unreadCounts(const std::string &serverName)
+    {
+        return ArchiveDB::instance().unreadCounts(userId_, serverName);
+    }
+
+    std::optional<ChannelUnread> Archive::acknowledgeRead(const std::string &serverName, int64_t channelId, int64_t displayedId)
+    {
+        return ArchiveDB::instance().acknowledgeRead(userId_, serverName, channelId, displayedId);
+    }
+
     // [begin, end)
     std::vector<LogLine> Archive::read(const std::string &serverName, const std::string &channel,
         std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end)

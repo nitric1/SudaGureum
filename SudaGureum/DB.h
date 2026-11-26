@@ -19,6 +19,9 @@ namespace SudaGureum
         ChannelRecord deselectChannel(const std::string &userId, const std::string &serverName, int64_t channelId,
             const std::deque<CollectionTransition> &pending);
         std::map<std::string, std::string> channelKeys(const std::string &userId, const std::string &serverName);
+        std::vector<ChannelUnread> unreadCounts(const std::string &userId, const std::string &serverName);
+        std::optional<ChannelUnread> acknowledgeRead(const std::string &userId, const std::string &serverName,
+            int64_t channelId, int64_t displayedId);
         std::vector<LogLine> fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
             std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end);
         std::vector<LogLine> fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
@@ -49,6 +52,8 @@ namespace SudaGureum
 
     private:
         std::vector<LogLine> fetchLogs(SQLite::Statement &query);
+        std::vector<ChannelUnread> readUnreadCounts(const std::string &userId, const std::string &serverName,
+            std::optional<int64_t> channelId = std::nullopt); // Caller holds lock_.
         void updateCollectionInTransaction(const std::string &userId, const std::string &serverName,
             const std::string &channel, const CollectionTransition &transition); // Caller holds lock_ and a transaction.
         std::optional<int64_t> insertLogInTransaction(const std::string &userId, const std::string &serverName,

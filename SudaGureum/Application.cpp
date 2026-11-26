@@ -247,12 +247,13 @@ namespace SudaGureum
   window.addEventListener('scroll', () => {
     if (earlier) return;
     following = atLiveEnd();
-    if (following) { unread = 0; showArrivals(); }
+    if (following) { unread = 0; showArrivals(); queueRead(); }
   }, {passive: true});
   arrivals.addEventListener('click', () => {
     if (earlier) { window.location.assign(latestUrl); return; }
     following = true; unread = 0; showArrivals();
     window.scrollTo(0, document.documentElement.scrollHeight);
+    queueRead();
   });
   if (following) window.scrollTo(0, document.documentElement.scrollHeight);
   const storageKey = 'SudaGureumDraft:' + form.dataset.scope;
@@ -264,6 +265,8 @@ namespace SudaGureum
   const gapHtml = new Map(Array.from(gapList.children, node => [node.dataset.gapId, node.outerHTML]));
   const compareIds = (a, b) => a.length - b.length || a.localeCompare(b);
   let timer = null, polling = false, urgent = false, failures = 0, activePoll = null;
+  let readTimer = null, readFrame = null, reading = false, activeRead = null, readFailures = 0;
+  let confirmedRead = '0', readRejected = false, liveCaughtUp = !earlier;
   const rows = new Set(Array.from(table.querySelectorAll('[data-archive-id]'), row => row.dataset.archiveId));
   const outcomes = new Map(), recoveries = new Set();
   const registerOutcomes = root => root.querySelectorAll('[data-submission-id]').forEach(node => {
@@ -285,7 +288,13 @@ namespace SudaGureum
   const updateSend = () => { send.disabled = stopped || !available || !!pending; };
   const show = value => { feedback.textContent = value; };
   const unknown = 'Send outcome unknown';
-  const stop = () => { stopped = true; available = false; clearTimeout(timer); if (activePoll) activePoll.abort(); updateSend(); };
+  const stop = () => {
+    stopped = true; available = false; clearTimeout(timer); clearTimeout(readTimer);
+    if (readFrame !== null) cancelAnimationFrame(readFrame);
+    if (activePoll) activePoll.abort();
+    if (activeRead) activeRead.abort();
+    updateSend();
+  };
   window.addEventListener('pagehide', () => { save(); stop(); });
   window.addEventListener('pageshow', event => { if (event.persisted) window.location.reload(); });
   document.getElementById('sign-out').addEventListener('submit', stop);
@@ -303,6 +312,50 @@ namespace SudaGureum
       error.status = response.status; throw error;
     }
     return result;
+  };
+  const displayedBoundary = () => {
+    if (stopped || readRejected || earlier || !liveCaughtUp || document.visibilityState !== 'visible' ||
+        !following || !atLiveEnd()) return null;
+    // The live cursor also advances on older pages. Only actual rendered conversation rows can be acknowledged.
+    const last = table.tBodies[0].lastElementChild;
+    if (!last?.dataset.archiveId) return null;
+    const bounds = last.getBoundingClientRect();
+    return bounds.bottom > 0 && bounds.bottom <= window.innerHeight + 1 ? last.dataset.archiveId : null;
+  };
+  const queueRead = (delay = 0) => {
+    if (stopped || readRejected || reading) return;
+    clearTimeout(readTimer);
+    readTimer = setTimeout(() => {
+      if (readFrame !== null) cancelAnimationFrame(readFrame);
+      readFrame = requestAnimationFrame(() => { readFrame = null; acknowledgeDisplayed(); });
+    }, delay);
+  };
+  const acknowledgeDisplayed = async () => {
+    const displayed = displayedBoundary();
+    if (reading || !displayed || compareIds(displayed, confirmedRead) <= 0) return;
+    reading = true;
+    activeRead = new AbortController();
+    const deadline = setTimeout(() => activeRead.abort(), 15000);
+    let retryDelay = 0;
+    try {
+      const result = await readResult(await fetch('/read', {method: 'POST', cache: 'no-store', signal: activeRead.signal,
+        body: new URLSearchParams({channel, displayed, csrf: form.elements.csrf.value})}));
+      if (stopped) return;
+      if (result.channel !== channel || compareIds(result.read_position, displayed) < 0)
+        throw new Error('Reading progress was not confirmed.');
+      if (compareIds(result.read_position, confirmedRead) > 0) confirmedRead = result.read_position;
+      for (const count of document.querySelectorAll('[data-unread-channel="' + channel + '"]')) {
+        count.dataset.count = result.unread; count.textContent = 'Unread: ' + result.unread;
+      }
+      readFailures = 0;
+    } catch (error) {
+      if (error.status && error.status < 500) readRejected = true;
+      retryDelay = Math.min(1500 * 2 ** Math.min(readFailures++, 4), 30000);
+    } finally {
+      clearTimeout(deadline); activeRead = null; reading = false;
+      const next = displayedBoundary();
+      if (next && compareIds(next, confirmedRead) > 0) queueRead(retryDelay);
+    }
   };
   const present = result => {
     for (const node of outcomes.get(result.id) || []) {
@@ -455,6 +508,7 @@ namespace SudaGureum
         show(unknown + '. The submitted text is retained.'); retainAttempt(pending); pending = null; save();
       }
       cursor = result.cursor; sendRevision = result.revision; collectionCursor = result.collection_cursor;
+      liveCaughtUp = !result.more;
       table.dataset.cursor = cursor; table.dataset.revision = sendRevision; collection.dataset.cursor = collectionCursor;
       if (followAtApply) {
         following = true; unread = 0;
@@ -465,6 +519,7 @@ namespace SudaGureum
           window.scrollBy(0, position.element.getBoundingClientRect().top - position.top);
       }
       showArrivals();
+      queueRead();
       failures = 0;
       liveStatus.textContent = result.more || result.attempts_more || result.collection_more ? 'Catching up…' : 'History is up to date.';
       if (result.more || result.attempts_more || result.collection_more) delay = 0;
@@ -480,6 +535,12 @@ namespace SudaGureum
     }
   };
   window.addEventListener('online', requestPoll);
+  window.addEventListener('online', () => queueRead());
+  window.addEventListener('resize', () => queueRead());
+  document.addEventListener('visibilitychange', () => queueRead());
+  const readLayout = new ResizeObserver(() => queueRead());
+  readLayout.observe(document.body);
+  queueRead();
   poll();
   if (pending) show(unknown + '. Checking the saved result…');
   else if (lastAttempt) retainAttempt(lastAttempt);
@@ -616,16 +677,23 @@ namespace SudaGureum
         {
             std::string body = "<section aria-label=\"Channels\"><h2>Channels</h2><ul id=\"channel-list\">";
             for(const auto &server : user.servers())
+            {
+                const auto counts = user.archive().unreadCounts(server.name_);
                 for(const auto &channel : server.catalog_.channels_)
                 {
                     body += "<li data-channel-id=\"" + std::to_string(channel.id_) + "\">";
                     const auto label = htmlText(server.name_) + " / " + htmlText(channel.channel_);
                     body += "<a href=\"" + historyUrl(channel.id_) + "\">" + label + "</a>";
+                    const auto unread = std::ranges::find(counts, channel.id_, &ChannelUnread::channelId_);
+                    const auto count = std::to_string(unread == counts.end() ? 0 : unread->count_);
+                    body += " <span data-unread-channel=\"" + std::to_string(channel.id_) + "\" data-count=\"" + count +
+                        "\">Unread: " + count + "</span>";
                     const auto membership = user.membershipInfo(server.name_, channel.channel_);
                     body += " <span data-membership-channel=\"" + std::to_string(channel.id_) + "\">" +
                         htmlText(membershipStatusText(membership)) + "</span>" +
                         joinFormHtml(context, &channel, membership.state_ == User::MembershipInfo::Refused) + "</li>";
                 }
+            }
             return body + "</ul>" + joinFormHtml(context) + "</section>";
         }
 
@@ -1138,6 +1206,57 @@ namespace SudaGureum
                 {
                     webResponse(response, 503, "<p>The channel could not be left. Refresh the channel and try again.</p>");
                 }
+                return true;
+            });
+        server.registerResourceProcessor("/read",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                UserContext context;
+                if(!context.authorize(requestSession(request)))
+                {
+                    submissionResponse(response, 401, std::nullopt, "Sign in to continue."); return true;
+                }
+                if(!request.queries_.empty() || !onlyParameters(request.form_, {"channel", "displayed", "csrf"}) ||
+                    request.form_.count("channel") != 1 || request.form_.count("displayed") != 1 || request.form_.count("csrf") != 1)
+                {
+                    submissionResponse(response, 400, std::nullopt, "Provide one channel and displayed message boundary."); return true;
+                }
+                if(request.form_.find("csrf")->second != context.csrfToken())
+                {
+                    submissionResponse(response, 403, std::nullopt, "The page has expired. Refresh and try again."); return true;
+                }
+                const auto &text = request.form_.find("displayed")->second;
+                int64_t displayed = 0;
+                const auto parsed = std::from_chars(text.data(), text.data() + text.size(), displayed);
+                if(text.empty() || !std::ranges::all_of(text, [](char c) { return c >= '0' && c <= '9'; }) ||
+                    parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || displayed <= 0)
+                {
+                    submissionResponse(response, 400, std::nullopt, "Invalid displayed message boundary."); return true;
+                }
+                try
+                {
+                    auto user = Users::instance().user(context.userId());
+                    const auto conversation = resolveConversation(*user, request.form_, response);
+                    if(!conversation) return true;
+                    const auto saved = user->archive().acknowledgeRead(conversation->server_.name_, conversation->channel_.id_, displayed);
+                    if(!saved)
+                    {
+                        submissionResponse(response, 400, std::nullopt, "The displayed message does not belong to this channel."); return true;
+                    }
+                    rapidjson::StringBuffer buffer;
+                    rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+                    json.StartObject();
+                    json.Key("channel"); json.String(std::to_string(saved->channelId_));
+                    json.Key("read_position"); json.String(std::to_string(saved->readPosition_));
+                    json.Key("unread"); json.String(std::to_string(saved->count_));
+                    json.Key("error"); json.String(""); json.EndObject();
+                    webResponse(response, 200, "");
+                    response.headers_["Content-Type"] = "application/json; charset=UTF-8";
+                    response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
+                }
+                catch(const std::exception &)
+                { submissionResponse(response, 503, std::nullopt, "Reading progress could not be saved. Try again."); }
                 return true;
             });
         server.registerResourceProcessor("/updates",

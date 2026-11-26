@@ -30,7 +30,7 @@ def archive_case(reader, directory):
     data.mkdir()
     archive = data / "Archive.db"
     # Seed sparse 64-bit IDs in a compatible archive.
-    insert = "INSERT INTO Log VALUES(?,?,?,?,?,?,?,?)"
+    insert = "INSERT INTO Log(idx,userId,serverName,channel,logTime,nickname,logType,message) VALUES(?,?,?,?,?,?,?,?)"
     expected = []
     same_second = int(time.time()) - 100
     next_id = 2 ** 31

@@ -64,7 +64,8 @@ namespace SudaGureum
                 "    logTime INTEGER NOT NULL,"
                 "    nickname TEXT,"
                 "    logType INTEGER NOT NULL,"
-                "    message TEXT"
+                "    message TEXT,"
+                "    incoming INTEGER NOT NULL DEFAULT 1"
                 ")"
                 );
             db.exec(
@@ -531,6 +532,48 @@ namespace SudaGureum
         return keys;
     }
 
+    std::vector<ChannelUnread> ArchiveDB::readUnreadCounts(const std::string &userId, const std::string &serverName,
+        std::optional<int64_t> channelId)
+    {
+        SQLite::Statement query(db_, "SELECT saved.idx, saved.readPosition, (SELECT COUNT(*) FROM Log message"
+            " WHERE message.userId = saved.userId AND message.serverName = saved.serverName AND message.channel = saved.channel"
+            " AND message.idx > saved.readPosition AND message.logType = ? AND message.incoming = 1"
+            " AND NOT EXISTS (SELECT 1 FROM OutgoingSubmission outgoing WHERE outgoing.userId = message.userId"
+            " AND outgoing.serverName = message.serverName AND outgoing.channel = message.channel AND outgoing.archiveId = message.idx))"
+            " FROM Channel saved WHERE saved.userId = ? AND saved.serverName = ?" +
+            std::string(channelId ? " AND saved.idx = ?" : "") + " ORDER BY saved.idx");
+        query.bind(1, LogLine::PRIVMSG); query.bind(2, userId); query.bind(3, serverName);
+        if(channelId) query.bind(4, *channelId);
+        std::vector<ChannelUnread> counts;
+        while(query.executeStep())
+            counts.push_back({query.getColumn(0).getInt64(), query.getColumn(1).getInt64(), query.getColumn(2).getInt64()});
+        return counts;
+    }
+
+    std::vector<ChannelUnread> ArchiveDB::unreadCounts(const std::string &userId, const std::string &serverName)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        return readUnreadCounts(userId, serverName);
+    }
+
+    std::optional<ChannelUnread> ArchiveDB::acknowledgeRead(const std::string &userId, const std::string &serverName,
+        int64_t channelId, int64_t displayedId)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        SQLite::Transaction transaction(db_);
+        // Validate a real displayed conversation row, rather than accepting a sparse or another channel's ID.
+        SQLite::Statement update(db_, "UPDATE Channel SET readPosition = MAX(readPosition, ?)"
+            " WHERE idx = ? AND userId = ? AND serverName = ? AND EXISTS (SELECT 1 FROM Log message"
+            " WHERE message.idx = ? AND message.userId = Channel.userId AND message.serverName = Channel.serverName"
+            " AND message.channel = Channel.channel AND message.logType = ?)");
+        update.bind(1, displayedId); update.bind(2, channelId); update.bind(3, userId); update.bind(4, serverName);
+        update.bind(5, displayedId); update.bind(6, LogLine::PRIVMSG);
+        if(displayedId <= 0 || update.exec() != 1) return std::nullopt;
+        const auto result = readUnreadCounts(userId, serverName, channelId).front();
+        transaction.commit();
+        return result;
+    }
+
     std::vector<LogLine> ArchiveDB::fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
         std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end)
     {
@@ -648,8 +691,9 @@ namespace SudaGureum
         bool inserted = false;
         if((state == Submission::Sent || state == Submission::AwaitingFeedback) && !archiveId)
         {
-            archiveId = insertLogInTransaction(userId, serverName, channel,
-                {std::chrono::system_clock::now(), nickname, LogLine::PRIVMSG, existing->text_});
+            LogLine message{std::chrono::system_clock::now(), nickname, LogLine::PRIVMSG, existing->text_};
+            message.incoming_ = false;
+            archiveId = insertLogInTransaction(userId, serverName, channel, message);
             if(!archiveId) throw std::runtime_error("Outgoing archive insertion failed");
             inserted = true;
         }
@@ -852,8 +896,8 @@ namespace SudaGureum
     {
         time_t epoch = std::chrono::system_clock::to_time_t(logLine.time_);
         SQLite::Statement query(db_,
-            "INSERT INTO Log (userId, serverName, channel, logTime, nickname, logType, message)"
-            " VALUES (@userId, @serverName, @channel, @logTime, @nickname, @logType, @message)"
+            "INSERT INTO Log (userId, serverName, channel, logTime, nickname, logType, message, incoming)"
+            " VALUES (@userId, @serverName, @channel, @logTime, @nickname, @logType, @message, @incoming)"
             );
 
         query.bind("@userId", userId);
@@ -863,6 +907,7 @@ namespace SudaGureum
         query.bind("@nickname", logLine.nickname_);
         query.bind("@logType", logLine.logType_);
         query.bind("@message", logLine.message_);
+        query.bind("@incoming", logLine.incoming_ ? 1 : 0);
 
         const bool inserted = query.exec() > 0;
         const auto id = db_.getLastInsertRowid();

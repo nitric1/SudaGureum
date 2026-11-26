@@ -40,7 +40,7 @@ def seeded_archive(archive, values):
     archive.parent.mkdir(exist_ok=True)
     with closing(sqlite3.connect(archive)) as db:
         db.executescript(current_archive_schema())
-        db.executemany('INSERT INTO Log VALUES(?,?,?,?,?,?,5,?)',
+        db.executemany('INSERT INTO Log(idx,userId,serverName,channel,logTime,nickname,logType,message) VALUES(?,?,?,?,?,?,5,?)',
                        ((first + 3*i, *key, stamp, 'Reader', f'prior {i:03}') for i in range(225)))
         db.execute('INSERT INTO CollectionGap(userId,serverName,channel,afterMessageId,stoppedAt,'
                    'resumedAt,uncertainStart) VALUES(?,?,?,?,?,?,0)', (*key, first + 42, stamp, stamp + 20))
