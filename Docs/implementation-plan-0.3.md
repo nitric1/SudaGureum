@@ -2,7 +2,7 @@
 
 Implement the [0.3 product plan](product-plan-0.3.md) in six stages on one IRC server. First check archive compatibility at startup. Next make the existing conversation addressable by channel. Then let the user join additional channels, leave them deliberately, follow their topics, and see which conversations have unread messages.
 
-Each numbered item is an independently usable feature commit. Include its storage changes, callers, browser behavior, and regression checks together. Build from the sources being committed and run the checks for that item before committing, following the [contributor guidelines](../AGENTS.md). Use temporary data directories and observe the IRC fixture's transcript independently of the web page.
+Each numbered item is an independently usable feature commit. Identify the user action and the result that verifies it. If a second result can be delivered and verified separately, give it its own commit. Include the storage changes, callers, browser behavior, and regression checks needed for each result together. Build from the sources being committed and run the checks for that item before committing, following the [contributor guidelines](../AGENTS.md). Use temporary data directories and observe the IRC fixture's transcript independently of the web page.
 
 ## Stage 1. Reject incompatible archives at startup
 
@@ -28,9 +28,13 @@ Each numbered item is an independently usable feature commit. Include its storag
 
    **Verify** with two channels and a separate peer. Hold one JOIN, submit two equivalent join requests, and count one JOIN on the wire. Deny an invite-only join while the other channel remains usable. Alternate channels with a draft and a pending send, delay an echo or rejection until after switching, and check both histories and drafts. Send identical text to both channels. Disconnect and restart with both channels selected, then verify unattended collection in each.
 
-2. **Join and restore a keyed channel.** Add the optional key to the Join form and support correction after refusal. Retain the key needed for unattended rejoin in server-side private storage scoped to that membership. Send it only with the IRC JOIN. The current [IRC send path](../SudaGureum/IrcClient.cpp) logs the encoded command. Redact sensitive command parameters before logging and use a safe refusal description if a server reply repeats the key. Keep keys out of URLs, browser storage, responses, history, and diagnostics.
+2. **Join a keyed channel from the browser.** Add the optional key to the Join form and support correction after refusal. Send the key only with the IRC JOIN. The [IRC client](../SudaGureum/IrcClient.cpp) must redact sensitive command parameters before logging and use a safe refusal description if a server reply repeats the key. Keep keys out of URLs, browser storage, responses, history, and diagnostics.
 
-   **Verify** product criterion 2 with a wrong key followed by the correct key. Delay confirmation and verify that the composer stays unavailable. Reconnect and restart without an open browser and verify membership through the IRC fixture. Search logs, web responses, and conversation history for both test keys, including after a refusal.
+   **Verify** product criterion 2 with a wrong key followed by the correct key. Delay confirmation and verify that the composer stays unavailable. Search logs, web responses, and conversation history for both test keys, including after a refusal.
+
+3. **Restore keyed memberships without an open browser.** Retain the key needed for unattended rejoin in private server-side storage scoped to that membership. When the user corrects a refused key, update the stored key. Restore the selected channel with its key after IRC reconnect and process restart.
+
+   **Verify** with two keyed channels and distinct keys. Close the browser, disconnect IRC, then restart the application. Observe each JOIN on the IRC fixture and confirm that new messages are collected in the correct channels. Verify that a corrected key replaces the previous one.
 
 ## Stage 4. Leave, retain history, and rejoin deliberately
 
