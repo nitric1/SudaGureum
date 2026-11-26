@@ -70,7 +70,11 @@ Each numbered item is an independently usable feature commit. Identify the user 
 
    Advance the position through the highest archive ID actually displayed when the selected conversation is visible and following the live end. Send the channel and displayed ID in an authenticated, CSRF-protected acknowledgement. Validate the boundary against that channel and update it monotonically so delayed requests from another tab cannot move it backwards. Keep 64-bit IDs as decimal strings on the browser side. Listing channels, fetching a page, reading older entries, and polling from a hidden tab must leave progress untouched.
 
-   **Verify** criterion 4 in a real browser with two tabs, a closed-browser interval and a process restart. Include own sends with and without echo, a topic change, sparse IDs, and a new incoming message between rendering and acknowledgement. Check that an older acknowledgement cannot clear the later message or restore an already cleared count. On a fresh archive, confirm that the count starts at zero and increases with the first unread incoming message.
+   **Verify** read progress in a real browser with a closed-browser interval and a process restart. Include own sends with and without echo, a topic change, sparse IDs, and a new incoming message between rendering and acknowledgement. Check that an older acknowledgement cannot clear the later message or restore an already cleared count. On a fresh archive, confirm that the count starts at zero and increases with the first unread incoming message.
+
+2. **Refresh unread counts across open tabs.** Update every channel's count on the standalone channel list and in conversation navigation. Keep a list-only tab read-only. Order count snapshots and read acknowledgements so a delayed response cannot restore an older count.
+
+   **Verify** criterion 4 with two tabs. Watch the other channel's count rise while reading the selected conversation, then open the other channel at its live end and observe both tabs clear without a reload. Delay an older response across a read acknowledgement and check that the accepted count stays current.
 
 ## Release acceptance
 
