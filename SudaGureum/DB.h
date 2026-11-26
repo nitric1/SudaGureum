@@ -16,6 +16,7 @@ namespace SudaGureum
             const std::string &configuredChannel);
         ChannelRecord selectChannel(const std::string &userId, const std::string &serverName, const std::string &channel,
             const std::string &key);
+        ChannelRecord deselectChannel(const std::string &userId, const std::string &serverName, int64_t channelId);
         std::map<std::string, std::string> channelKeys(const std::string &userId, const std::string &serverName);
         std::vector<LogLine> fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
             std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end);

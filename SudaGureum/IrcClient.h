@@ -172,7 +172,7 @@ namespace SudaGureum
         // channel-specific; please include #'s or &'s
         void join(const std::string &channel);
         void join(const std::string &channel, const std::string &key);
-        void part(const std::string &channel, const std::string &message);
+        bool part(const std::string &channel, const std::string &message);
         void mode(const std::string &channel, const std::string &nickname, const std::string &modifier);
 
         // not channel-specific
@@ -213,7 +213,7 @@ namespace SudaGureum
         IrcMessage messageForDisplay(const IrcMessage &message) const;
         void write();
         void finishResponseWindow(bool timeout);
-        bool handleSubmissionFeedback(const IrcMessage &message, const std::string &label);
+        bool handleSubmissionFeedback(const IrcMessage &message, const std::string &label, bool ambiguousDeparture = false);
         void close();
         void forceClose();
         bool isMyPrefix(const std::string &prefix) const;
@@ -259,6 +259,7 @@ namespace SudaGureum
         std::string nickname_;
 
         ChannelMap channels_;
+        std::vector<std::string> departingChannels_;
         std::vector<std::shared_ptr<JoinRequest>> joinRequests_;
 
         bool quitReady_;

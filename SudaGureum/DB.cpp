@@ -497,6 +497,22 @@ namespace SudaGureum
         return record;
     }
 
+    ChannelRecord ArchiveDB::deselectChannel(const std::string &userId, const std::string &serverName, int64_t channelId)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        SQLite::Transaction transaction(db_);
+        SQLite::Statement select(db_, "SELECT channel, readPosition FROM Channel WHERE idx = ? AND userId = ? AND serverName = ?");
+        select.bind(1, channelId); select.bind(2, userId); select.bind(3, serverName);
+        if(!select.executeStep()) throw std::invalid_argument("Channel not found");
+        ChannelRecord record{channelId, select.getColumn(0).getString(), false, select.getColumn(1).getInt64()};
+        SQLite::Statement update(db_, "UPDATE Channel SET desiredMembership = 0 WHERE idx = ? AND userId = ? AND serverName = ?");
+        update.bind(1, channelId); update.bind(2, userId); update.bind(3, serverName); update.exec();
+        SQLite::Statement erase(db_, "DELETE FROM ChannelKey WHERE channelId = ?");
+        erase.bind(1, channelId); erase.exec();
+        transaction.commit();
+        return record;
+    }
+
     std::map<std::string, std::string> ArchiveDB::channelKeys(const std::string &userId, const std::string &serverName)
     {
         std::lock_guard<std::mutex> lock(lock_);

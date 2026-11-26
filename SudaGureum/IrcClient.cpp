@@ -308,16 +308,34 @@ namespace SudaGureum
         if(!request->retryPending_) sendJoin(request);
     }
 
-    void IrcClient::part(const std::string &channel, const std::string &message)
+    bool IrcClient::part(const std::string &channel, const std::string &message)
     {
         auto request = findJoinRequest(channel);
+        const bool pending = findChannel(channel) != channels_.end() || (request && request->requested_);
         if(request)
         {
             ++ request->retryGeneration_;
             request->timer_.cancel();
             std::erase(joinRequests_, request);
         }
+        if(auto joined = findChannel(channel); joined != channels_.end()) joined->second.key_.clear();
+        std::vector<std::shared_ptr<PendingWrite>> canceled;
+        {
+            std::lock_guard<std::mutex> lock(bufferWriteLock_);
+            std::erase_if(bufferToWrite_, [this, &channel, &canceled](const auto &write)
+            {
+                if(!write->callback_ || !sameChannel(write->target_, channel)) return false;
+                canceled.push_back(write);
+                return true;
+            });
+        }
+        for(const auto &write : canceled)
+            write->callback_(WriteOutcome::Failed, {}, "Channel departure was requested before sending.");
+        if(!pending || closed_ || !attempt_ || !attempt_->registered_) return false;
+        if(std::ranges::none_of(departingChannels_, [this, &channel](const auto &entry) { return sameChannel(entry, channel); }))
+            departingChannels_.push_back(channel);
         sendMessage(IrcMessage("PART", {channel, message}));
+        return true;
     }
 
     IrcClient::ChannelMap::iterator IrcClient::findChannel(std::string_view channel)
@@ -376,8 +394,9 @@ namespace SudaGureum
     void IrcClient::leaveChannel(const std::string &channel)
     {
         auto joined = findChannel(channel);
-        if(joined == channels_.end()) return;
-        channels_.erase(joined);
+        const auto departing = std::erase_if(departingChannels_, [this, &channel](const auto &entry) { return sameChannel(entry, channel); });
+        if(joined == channels_.end() && !departing) return;
+        if(joined != channels_.end()) channels_.erase(joined);
         onPartChannel(PartChannelArgs{shared_from_this(), channel, {}});
         auto request = findJoinRequest(channel);
         if(request)
@@ -498,6 +517,7 @@ namespace SudaGureum
         nicknamePrefixMap_ = DefaultNicknamePrefixMap;
         ambiguousFeedbackChannels_.clear();
         channels_.clear();
+        departingChannels_.clear();
         cancelJoinRequests();
         {
             std::lock_guard<std::mutex> lock(bufferWriteLock_);
@@ -582,9 +602,15 @@ namespace SudaGureum
             const auto joined = std::ranges::find_if(channels_, [this, &target](const auto &entry)
                 { return sameChannel(entry.first, target); });
             if(joined != channels_.end()) channel = joined->first;
+            else if(auto departing = std::ranges::find_if(departingChannels_, [this, &target](const auto &entry)
+                { return sameChannel(entry, target); }); departing != departingChannels_.end()) channel = *departing;
         }
         if(message.command_ == "FAIL")
+        {
+            if(!message.params_.empty() && message.params_[0] == "PART")
+                return IrcMessage("FAIL", {"PART", "PART_REFUSED", channel, "The server refused the channel departure."});
             return IrcMessage("FAIL", {"JOIN", "JOIN_REFUSED", channel, "The server refused the channel join."});
+        }
         return IrcMessage(message.command_, {"", channel, "The server refused the channel join."});
     }
 
@@ -738,6 +764,7 @@ namespace SudaGureum
         }
         cancelJoinRequests();
         closeTimer_.cancel();
+        departingChannels_.clear();
         if(attempt_)
         {
             attempt_->registrationDeadline_.cancel();
@@ -894,7 +921,7 @@ namespace SudaGureum
         write();
     }
 
-    bool IrcClient::handleSubmissionFeedback(const IrcMessage &message, const std::string &label)
+    bool IrcClient::handleSubmissionFeedback(const IrcMessage &message, const std::string &label, bool ambiguousDeparture)
     {
         const bool numericError = (message.command_.size() == 3 && message.command_[0] >= '4' && message.command_[0] <= '5') ||
             message.command_ == "716";
@@ -916,7 +943,7 @@ namespace SudaGureum
             message.command_ == "401" || message.command_ == "407" || message.command_ == "411" ||
             message.command_ == "412" || message.command_ == "413" || message.command_ == "414" ||
             message.command_ == "415" || message.command_ == "716" || message.command_ == "FAIL";
-        const bool plainAttributionSafe = !std::ranges::any_of(ambiguousFeedbackChannels_, [this, &current](const auto &channel)
+        const bool plainAttributionSafe = !ambiguousDeparture && !std::ranges::any_of(ambiguousFeedbackChannels_, [this, &current](const auto &channel)
             { return sameChannel(channel, current->target_); });
         if(correlated || (label.empty() && plainAttributionSafe && target && explicitRejection))
         {
@@ -964,7 +991,16 @@ namespace SudaGureum
             }
             return;
         }
-        const bool attributed = handleSubmissionFeedback(display, label);
+        const auto destination = feedbackTarget(message);
+        const bool pendingDeparture = std::ranges::any_of(departingChannels_, [this, &destination](const auto &entry)
+            { return sameChannel(entry, destination); });
+        const bool absenceNumeric = message.command_ == "442" || message.command_ == "403";
+        const bool absenceFailure = message.command_ == "FAIL" && message.params_.size() >= 4 &&
+            message.params_[0] == "PART" && (message.params_[1] == "NOT_ON_CHANNEL" || message.params_[1] == "NO_SUCH_CHANNEL");
+        // An unlabelled not-on-channel numeric may answer PART or the preceding PRIVMSG.
+        // Preserve the existing uncertainty rule instead of inventing a send rejection.
+        const bool attributed = handleSubmissionFeedback(display, label, pendingDeparture && absenceNumeric && label.empty());
+        if(pendingDeparture && (absenceNumeric || absenceFailure)) leaveChannel(destination);
         if((message.command_.size() == 3 && message.command_[0] >= '4' && message.command_[0] <= '5') ||
             message.command_ == "716" || message.command_ == "FAIL")
         {

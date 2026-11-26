@@ -256,6 +256,9 @@ namespace SudaGureum
   const unknown = 'Send outcome unknown';
   const stop = () => { stopped = true; available = false; clearTimeout(timer); if (activePoll) activePoll.abort(); updateSend(); };
   document.getElementById('sign-out').addEventListener('submit', stop);
+  document.getElementById('leave-channel')?.addEventListener('submit', () => {
+    save(); stop(); availability.textContent = 'Leaving the channel. Your draft remains editable.';
+  });
   const readResult = async response => {
     if (response.status === 401) {
       stop();
@@ -378,6 +381,8 @@ namespace SudaGureum
         status.textContent = result.membership_status;
       for (const retry of document.querySelectorAll('[data-join-channel="' + channel + '"]'))
         retry.hidden = !result.join_retry;
+      const leave = document.getElementById('leave-channel');
+      if (leave) leave.hidden = !result.can_leave;
       for (const gap of result.gaps) {
         if (gapHtml.get(gap.id) === gap.html) continue;
         const template = document.createElement('template'); template.innerHTML = gap.html;
@@ -511,6 +516,7 @@ namespace SudaGureum
             {
             case User::MembershipInfo::Joined: return "Joined";
             case User::MembershipInfo::Refused: return "Join refused: " + info.reason_;
+            case User::MembershipInfo::Leaving: return "Leaving";
             case User::MembershipInfo::Archived: return "Archived";
             default: return info.reason_.empty() ? "Joining" : "Joining: " + info.reason_ + " Retrying automatically.";
             }
@@ -525,6 +531,14 @@ namespace SudaGureum
             else form += "<p><label>Channel <input name=\"name\" autocomplete=\"off\" required></label></p>";
             form += "<p><label>Channel key (optional) <input type=\"password\" name=\"key\" autocomplete=\"off\"></label></p>";
             return form + "<button type=\"submit\">" + (channel ? "Retry join" : "Join") + "</button></form>";
+        }
+
+        std::string partFormHtml(const UserContext &context, const ChannelRecord &channel, bool available)
+        {
+            return "<form id=\"leave-channel\" method=\"post\" action=\"/part\"" + std::string(available ? "" : " hidden") +
+                "><input type=\"hidden\" name=\"channel\" value=\"" + std::to_string(channel.id_) + "\">"
+                "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
+                "<button type=\"submit\">Leave channel</button></form>";
         }
 
         std::string channelListHtml(User &user, const UserContext &context)
@@ -599,8 +613,10 @@ namespace SudaGureum
                 "<p><a href=\"" + htmlText(latestUrl) + "\">Refresh to latest</a></p>"
                 "<form id=\"sign-out\" method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>";
             body += channelListHtml(*user, context);
+            const auto membership = user->membershipInfo(server.name_, channel);
             body += "<p id=\"membership-status\" role=\"status\">" +
-                htmlText(membershipStatusText(user->membershipInfo(server.name_, channel))) + "</p>";
+                htmlText(membershipStatusText(membership)) + "</p>";
+            body += partFormHtml(context, record, membership.state_ == User::MembershipInfo::Joined);
             const auto collection = user->collectionInfo(server.name_, channel);
             body += "<div id=\"collection\" data-cursor=\"" + std::to_string(collection.gaps_.empty() ? 0 : collection.gaps_.back().id_) +
                 "\">" + collectionHtml(collection, selector) + "</div>";
@@ -951,6 +967,11 @@ namespace SudaGureum
                         key == request.form_.end() ? std::string{} : key->second);
                     redirect(response, historyUrl(channel.id_).c_str());
                 }
+                catch(const std::domain_error &)
+                {
+                    webResponse(response, 409, "<p>The previous departure is still awaiting IRC confirmation. Try joining again after it finishes.</p>"
+                        "<p><a href=\"/channels\">Channels</a></p>");
+                }
                 catch(const std::invalid_argument &)
                 {
                     webResponse(response, 400, "<p>Enter one valid UTF-8 channel name and optional key within the IRC byte limit, without spaces, commas, or protocol delimiters.</p>"
@@ -960,6 +981,46 @@ namespace SudaGureum
                 {
                     webResponse(response, 503, "<p>The channel could not be selected. Refresh the channel list and try again.</p>"
                         "<p><a href=\"/channels\">Channels</a></p>");
+                }
+                return true;
+            });
+        server.registerResourceProcessor("/part",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                UserContext context;
+                if(!context.authorize(requestSession(request)))
+                {
+                    webResponse(response, 401, "<p>Sign in to leave a channel.</p>"); return true;
+                }
+                if(!request.queries_.empty() || !onlyParameters(request.form_, {"channel", "csrf"}) ||
+                    request.form_.count("channel") != 1 || request.form_.count("csrf") != 1)
+                {
+                    webResponse(response, 400, "<p>Provide one channel reference.</p>"); return true;
+                }
+                if(request.form_.find("csrf")->second != context.csrfToken())
+                {
+                    webResponse(response, 403, "<p>The leave form has expired. Refresh and try again.</p>"); return true;
+                }
+                auto user = Users::instance().user(context.userId());
+                const auto conversation = resolveConversation(*user, request.form_, response);
+                if(!conversation) return true;
+                try
+                {
+                    const auto channel = user->partChannel(conversation->server_.name_, conversation->channel_.id_);
+                    redirect(response, historyUrl(channel.id_).c_str());
+                }
+                catch(const std::domain_error &)
+                {
+                    webResponse(response, 409, "<p>Wait for confirmed channel entry before leaving.</p>");
+                }
+                catch(const std::invalid_argument &)
+                {
+                    webResponse(response, 404, "<p>Channel not found.</p>");
+                }
+                catch(const std::exception &)
+                {
+                    webResponse(response, 503, "<p>The channel could not be left. Refresh the channel and try again.</p>");
                 }
                 return true;
             });
@@ -1036,6 +1097,7 @@ namespace SudaGureum
                     const auto membership = user->membershipInfo(server.name_, channel);
                     json.Key("membership_status"); json.String(membershipStatusText(membership));
                     json.Key("join_retry"); json.Bool(membership.state_ == User::MembershipInfo::Refused);
+                    json.Key("can_leave"); json.Bool(membership.state_ == User::MembershipInfo::Joined);
                     const auto collection = user->collectionInfo(server.name_, channel, collectionAfter);
                     json.Key("collection_status"); json.String(collectionStatusText(collection.state_));
                     json.Key("gaps"); json.StartArray();

@@ -64,11 +64,12 @@ namespace SudaGureum
         ServerSet servers() const;
         struct MembershipInfo
         {
-            enum State { Joining, Joined, Refused, Archived };
+            enum State { Joining, Joined, Refused, Leaving, Archived };
             State state_ = Joining;
             std::string reason_;
         };
         ChannelRecord joinChannel(const std::string &channel, const std::string &key = {});
+        ChannelRecord partChannel(const std::string &serverName, int64_t channelId);
         MembershipInfo membershipInfo(const std::string &serverName, const std::string &channel);
 
     public:
@@ -120,6 +121,7 @@ namespace SudaGureum
         std::mutex collectionStateLock_;
         std::map<std::pair<std::string, std::string>, bool> sendAvailability_;
         std::map<std::pair<std::string, std::string>, MembershipInfo> memberships_;
+        std::map<std::pair<std::string, std::string>, uint64_t> membershipGenerations_;
         std::map<std::pair<std::string, std::string>, std::string> membershipKeys_;
         struct SendState
         {
