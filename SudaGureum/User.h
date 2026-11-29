@@ -69,6 +69,7 @@ namespace SudaGureum
         void renameServer(const std::string &serverName, std::string displayName);
         void setServerConnection(const std::string &serverName, bool desired);
         void addServer(std::string displayName, std::string host, const std::string &port, bool tls, std::string nickname);
+        void editServer(const std::string &serverName, std::string host, const std::string &port, bool tls, std::string nickname);
         struct MembershipInfo
         {
             enum State { Joining, Joined, Refused, Leaving, Archived, Stopped };

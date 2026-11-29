@@ -640,6 +640,17 @@ namespace SudaGureum
         insert.exec();
     }
 
+    void ArchiveDB::editServer(const std::string &userId, const std::string &serverName,
+        const std::string &host, uint16_t port, bool tls, const std::string &nickname)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        SQLite::Statement update(db_, "UPDATE ChannelServer SET host = ?, port = ?, tls = ?, nickname = ?"
+            " WHERE userId = ? AND serverName = ?");
+        update.bind(1, host); update.bind(2, port); update.bind(3, static_cast<int>(tls)); update.bind(4, nickname);
+        update.bind(5, userId); update.bind(6, serverName);
+        if(update.exec() != 1) throw std::out_of_range("Server profile not found");
+    }
+
     ChannelCatalog ArchiveDB::loadChannels(const std::string &userId, const std::string &serverName)
     {
         std::lock_guard<std::mutex> lock(lock_);

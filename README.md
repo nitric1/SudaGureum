@@ -23,7 +23,7 @@ Open `https://localhost:44444/`, or use your server's hostname remotely. Use a c
 
 The configured `data_path` contains `User.db` for the web account and `Archive.db` for IRC server profiles, channels and their history. On first startup for the configured user, the IRC settings supply the first server and channel. Later starts use the saved connection settings and channel choices. Keep `user_id` stable to access the same conversations. IRC text uses UTF-8.
 
-Use the Servers page to add an IRC server, connect it and join channels. Each new server starts stopped. You can read saved history while its server is stopped.
+Use the Servers page to add an IRC server, connect it and join channels. Each new server starts stopped. Changes to the host, port, TLS setting or nickname take effect on the next connection attempt. To apply them immediately, stop and reconnect the server. You can read saved history while its server is stopped.
 
 For unattended rejoin, `Archive.db` stores channel keys as readable text in the `ChannelKey` table. Restrict access to the data directory and its backups.
 
@@ -39,6 +39,7 @@ python -B Test/archive_startup.py <executable>
 python -B Test/server_profiles.py <executable>
 python -B Test/server_connections.py <executable>
 python -B Test/multiple_servers.py <executable>
+python -B Test/server_settings.py <executable>
 python -B Test/channel_list.py <executable>
 python -B Test/channel_routing.py <executable>
 python -B Test/channel_join.py <executable>

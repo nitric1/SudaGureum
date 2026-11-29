@@ -896,6 +896,17 @@ namespace SudaGureum
                 "</section><script src=\"/channels.js\" defer></script>";
         }
 
+        std::string serverConnectionFieldsHtml(const User::Server *server = nullptr)
+        {
+            return "<p><label>Host <input name=\"host\" value=\"" + htmlText(server ? server->host_ : "") + "\" required></label></p>"
+                "<p><label>Port <input name=\"port\" type=\"number\" min=\"1\" max=\"65535\" value=\"" +
+                std::to_string(server ? server->port_ : 6697) + "\" required></label></p>"
+                "<p><label><input name=\"tls\" type=\"checkbox\" value=\"1\"" +
+                (server && !server->ssl_ ? std::string{} : " checked") + "> Use TLS</label></p>"
+                "<p><label>Preferred nickname <input name=\"nickname\" value=\"" +
+                htmlText(server ? server->nicknames_.front() : "") + "\" required></label></p>";
+        }
+
         std::string serverListRowHtml(const User::Server &server, const UserContext &context)
         {
                 std::string rows = "<li data-server-key=\"" + htmlText(server.name_) + "\"><h3>" + serverLabelHtml(server) +
@@ -914,6 +925,11 @@ namespace SudaGureum
                         "<input type=\"hidden\" name=\"server\" value=\"" + htmlText(server.name_) + "\">"
                         "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
                         "<button type=\"submit\">" + (action == "connect" ? "Connect" : "Stop") + "</button></form>";
+                rows += "<form method=\"post\" action=\"/server/edit\">"
+                    "<input type=\"hidden\" name=\"server\" value=\"" + htmlText(server.name_) + "\">"
+                    "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">" +
+                    serverConnectionFieldsHtml(&server) + "<button type=\"submit\">Save connection settings</button>"
+                    "<p>These settings apply on the next connection attempt. Stop and reconnect to apply them immediately.</p></form>";
                 return rows + serverJoinHtml(server, context) + "</li>";
         }
 
@@ -924,11 +940,7 @@ namespace SudaGureum
             return "<h2>Servers</h2><ul id=\"server-list\">" + rows +
                 "</ul><h3>Add server</h3><form method=\"post\" action=\"/server/add\">"
                 "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
-                "<p><label>Display name <input name=\"display_name\" required></label></p>"
-                "<p><label>Host <input name=\"host\" required></label></p>"
-                "<p><label>Port <input name=\"port\" type=\"number\" min=\"1\" max=\"65535\" value=\"6697\" required></label></p>"
-                "<p><label><input name=\"tls\" type=\"checkbox\" value=\"1\" checked> Use TLS</label></p>"
-                "<p><label>Preferred nickname <input name=\"nickname\" required></label></p>"
+                "<p><label>Display name <input name=\"display_name\" required></label></p>" + serverConnectionFieldsHtml() +
                 "<button type=\"submit\">Add server</button></form>"
                 "<p>The new server starts stopped. Connect it, then choose a channel to join.</p>"
                 "<p><a href=\"/channels\">Channels</a></p><script src=\"/channels.js\" defer></script>";
@@ -1389,6 +1401,41 @@ namespace SudaGureum
                 { webResponse(response, 400, "<p>Enter a UTF-8 display name, one host, a port from 1 to 65535 and one IRC nickname without control characters or delimiters.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 catch(const std::exception &)
                 { webResponse(response, 503, "<p>The server could not be added. Try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                return true;
+            });
+        server.registerResourceProcessor("/server/edit",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                UserContext context;
+                if(!context.authorize(requestSession(request)))
+                {
+                    webResponse(response, 401, "<p>Sign in to edit a server.</p>"); return true;
+                }
+                if(!request.queries_.empty() || !onlyParameters(request.form_, {"server", "host", "port", "tls", "nickname", "csrf"}) ||
+                    request.form_.count("server") != 1 || request.form_.count("host") != 1 ||
+                    request.form_.count("port") != 1 || request.form_.count("nickname") != 1 || request.form_.count("csrf") != 1 ||
+                    (request.form_.contains("tls") && request.form_.find("tls")->second != "1"))
+                {
+                    webResponse(response, 400, "<p>Provide one server, host, port, TLS choice and nickname.</p><p><a href=\"/servers\">Servers</a></p>"); return true;
+                }
+                if(request.form_.find("csrf")->second != context.csrfToken())
+                {
+                    webResponse(response, 403, "<p>The server form has expired. Refresh and try again.</p>"); return true;
+                }
+                try
+                {
+                    Users::instance().user(context.userId())->editServer(request.form_.find("server")->second,
+                        request.form_.find("host")->second, request.form_.find("port")->second,
+                        request.form_.contains("tls"), request.form_.find("nickname")->second);
+                    redirect(response, "/servers");
+                }
+                catch(const std::out_of_range &)
+                { webResponse(response, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                catch(const std::invalid_argument &)
+                { webResponse(response, 400, "<p>Enter one UTF-8 host, a port from 1 to 65535 and one IRC nickname without control characters or delimiters.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                catch(const std::exception &)
+                { webResponse(response, 503, "<p>The connection settings could not be saved. Try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 return true;
             });
         for(const auto &operation : {std::pair<std::string, bool>{"connect", true}, {"stop", false}})

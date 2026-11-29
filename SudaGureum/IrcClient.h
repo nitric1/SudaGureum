@@ -184,6 +184,7 @@ namespace SudaGureum
         bool sameChannel(std::string_view lhs, std::string_view rhs) const;
         bool validJoinTarget(const std::string &channel, const std::string &key = {}, bool restoring = false) const;
         void dispatch(std::function<void(IrcClient &)> operation);
+        void configureNextConnection(std::string host, uint16_t port, std::vector<std::string> nicknames, bool ssl);
 
         // self
         void nickname(const std::string &nickname);
@@ -257,6 +258,11 @@ namespace SudaGureum
         std::string host_;
         uint16_t port_ = 0;
         std::shared_ptr<asio::ssl::context> tlsContext_;
+        std::string nextHost_;
+        uint16_t nextPort_ = 0;
+        std::vector<std::string> nextNicknames_;
+        bool nextSsl_ = false;
+        ConnectionOptions connectionOptions_;
 
         std::string encoding_;
 

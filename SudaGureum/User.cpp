@@ -172,6 +172,48 @@ namespace SudaGureum
         if(!servers_.insert(std::move(profile)).second) throw std::runtime_error("Server profile key is already in use");
     }
 
+    void User::editServer(const std::string &serverName, std::string host, const std::string &port, bool tls, std::string nickname)
+    {
+        const auto number = validateIrcConnectionSettings(host, port, nickname);
+        auto completed = std::make_shared<std::promise<void>>();
+        auto phase = std::make_shared<std::atomic<int>>(0);
+        auto result = completed->get_future();
+        ircClientPool_.dispatch([self = shared_from_this(), serverName, host = std::move(host), number, tls,
+            nicknames = std::vector<std::string>{std::move(nickname)}, completed, phase]() mutable
+        {
+            int queued = 0;
+            if(!phase->compare_exchange_strong(queued, 1)) return;
+            try
+            {
+                std::lock_guard<std::mutex> lock(self->serversLock_);
+                const auto server = self->servers_.find(serverName);
+                if(server == self->servers_.end() || server->name_ != serverName)
+                    throw std::out_of_range("Server profile not found");
+                // Prepare both copies before persistence; failed writes leave the live and next attempts unchanged.
+                auto nextHost = host;
+                auto nextNicknames = nicknames;
+                const auto client = server->ircClient_.lock();
+                ArchiveDB::instance().editServer(self->userId_, serverName, host, number, tls, nicknames.front());
+                const auto modified = self->servers_.modify(server, [&](Server &value)
+                {
+                    value.host_.swap(host); value.nicknames_.swap(nicknames);
+                    value.port_ = number; value.ssl_ = tls;
+                });
+                assert(modified);
+                if(client) client->configureNextConnection(std::move(nextHost), number, std::move(nextNicknames), tls);
+                completed->set_value();
+            }
+            catch(...) { completed->set_exception(std::current_exception()); }
+        });
+        if(result.wait_for(std::chrono::seconds(5)) != std::future_status::ready)
+        {
+            int queued = 0;
+            if(phase->compare_exchange_strong(queued, 2))
+                throw std::runtime_error("IRC settings request timed out");
+        }
+        result.get();
+    }
+
     ChannelRecord User::joinServerChannel(const std::string &serverName, const std::string &channel, const std::string &key)
     {
         return requestChannelJoin(serverName, std::nullopt, channel, key);

@@ -513,13 +513,17 @@ namespace SudaGureum
         }
 
         encoding_ = std::move(encoding);
-        nicknameCandidates_ = std::move(nicknames);
-        host_ = host;
-        port_ = port;
-        if(ssl)
-            tlsContext_ = TcpSslSocket::clientContext(options.caFile_);
+        connectionOptions_ = options;
+        configureNextConnection(host, port, std::move(nicknames), ssl);
         registrationTimeout_ = options.registrationTimeout_;
         startAttempt();
+    }
+
+    void IrcClient::configureNextConnection(std::string host, uint16_t port, std::vector<std::string> nicknames, bool ssl)
+    {
+        // Only the worker changes this pending configuration; the current attempt keeps its snapshot.
+        nextHost_.swap(host); nextNicknames_.swap(nicknames);
+        nextPort_ = port; nextSsl_ = ssl;
     }
 
     void IrcClient::confirmSubmissionEcho(const std::string &attempt, const std::string &channel, const std::string &id)
@@ -536,6 +540,9 @@ namespace SudaGureum
     void IrcClient::startAttempt()
     {
         if(quitReady_ || !closed_) return;
+        host_ = nextHost_; port_ = nextPort_; nicknameCandidates_ = nextNicknames_;
+        // Trust settings are unchanged by profile edits, so keep a prepared TLS context across retries.
+        if(nextSsl_ && !tlsContext_) tlsContext_ = TcpSslSocket::clientContext(connectionOptions_.caFile_);
         closed_ = false;
         connected_ = false;
         connectBeginning_ = false;
@@ -554,7 +561,7 @@ namespace SudaGureum
             bufferToWrite_.clear();
         }
         inWrite_ = false;
-        auto attempt = std::make_shared<Attempt>(ioc_, tlsContext_, host_);
+        auto attempt = std::make_shared<Attempt>(ioc_, nextSsl_ ? tlsContext_ : nullptr, host_);
         attempt_ = attempt;
         attempt->registrationDeadline_.expires_after(registrationTimeout_);
         attempt->registrationDeadline_.async_wait([self = shared_from_this(), attempt](const std::error_code &ec)
@@ -1521,7 +1528,14 @@ namespace SudaGureum
             client->retryTimer_.expires_after(std::chrono::seconds(3));
             client->retryTimer_.async_wait([this, client](const std::error_code &ec)
             {
-                if(!ec && !stopping_ && !client->quitReady_) client->startAttempt();
+                if(ec || stopping_ || client->quitReady_) return;
+                try { client->startAttempt(); }
+                catch(const std::exception &)
+                {
+                    Log::instance().warn("IRC connection initialization failed for {}", client->host_);
+                    if(!client->closed_) client->forceClose();
+                    else closed(client);
+                }
             });
         }
     }

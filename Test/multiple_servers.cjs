@@ -23,6 +23,14 @@ async function run() {
         const added = listTab.locator('#server-list > li').filter({has: listTab.getByRole('heading', {name: 'Browser profile'})});
         await expect(added.getByRole('button', {name: 'Connect', exact: true})).toBeVisible({timeout: 12000});
         await expect(added.locator('form[action="/join"] [name="server"]')).toHaveValue(await added.getAttribute('data-server-key'));
+        const settings = added.locator('form[action="/server/edit"]');
+        await settings.locator('[name="port"]').fill('6699');
+        await settings.locator('[name="nickname"]').fill('EditedNick');
+        await settings.getByRole('button').click();
+        await expect(settings.locator('[name="port"]')).toHaveValue('6699');
+        await expect(settings.locator('[name="nickname"]')).toHaveValue('EditedNick');
+        await listTab.reload();
+        await expect(settings.locator('[name="nickname"]')).toHaveValue('EditedNick');
         await listTab.close();
         await page.goto('https://localhost:44444/history?channel=' + first);
         const select = id => page.locator('#channel-list a[href="/history?channel=' + id + '"]').click();
