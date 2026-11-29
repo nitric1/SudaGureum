@@ -27,10 +27,11 @@ namespace SudaGureum
             size_t reads_ = 0;
             size_t writes_ = 0;
             size_t messageWrites_ = 0;
+            size_t connects_ = 0;
 
             void asyncHandshakeAsServer(std::function<void(const std::error_code &)>) override {}
             void asyncConnect(asio::ip::tcp::resolver::results_type,
-                std::function<void(const std::error_code &, asio::ip::tcp::endpoint)>) override {}
+                std::function<void(const std::error_code &, asio::ip::tcp::endpoint)>) override { ++connects_; }
             void asyncReadSome(const asio::mutable_buffer &buffer,
                 std::function<void(const std::error_code &, size_t)> callback) override
             {
@@ -78,9 +79,28 @@ namespace SudaGureum
 
     struct IrcClientTestAccess
     {
+        static void stopDuringResolve(IrcClientPool &pool)
+        {
+            auto client = pool.connect("localhost", 6667, "UTF-8", {"Collector"}, false, {}, {}).lock();
+            auto attempt = client->attempt_;
+            auto socket = std::make_shared<ControlledSocket>();
+            attempt->socket_ = socket;
+            // No event-loop dispatch yet. Model a successful lookup already queued when the web Stop is handled.
+            asio::ip::tcp::resolver resolver(client->ioc_);
+            auto endpoints = resolver.resolve("127.0.0.1", "6667", asio::ip::tcp::resolver::numeric_host);
+            pool.disconnect(client);
+            client->handleResolve(attempt, {}, std::move(endpoints));
+            client->ioc_.poll();
+            check(socket->connects_ == 0 && !client->attempt_ &&
+                client->connectionInfo().state_ == IrcClient::ConnectionInfo::Stopped,
+                "A DNS completion opened a connection after Stop");
+            std::cout << "PASS: Stop retires an outstanding DNS lookup before a late successful result\n";
+        }
+
         static int run()
         {
             IrcClientPool pool;
+            stopDuringResolve(pool);
             auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 1));
             User user("test", pool, {});
             auto &archive = user.archive();

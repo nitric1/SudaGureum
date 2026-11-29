@@ -655,34 +655,7 @@ namespace SudaGureum
             attempt->resolver_.async_resolve(host_, fmt::format_int(port_).str(),
                 [self = shared_from_this(), attempt](const std::error_code &ec, asio::ip::tcp::resolver::results_type endpoints)
                 {
-                    if(self->attempt_ != attempt || self->closed_) return;
-                    if(ec)
-                    {
-                        self->failConnection(false, "The server address could not be resolved. Retrying automatically.");
-                        return;
-                    }
-                    attempt->socket_->asyncConnect(std::move(endpoints),
-                        [self, attempt](const std::error_code &connectError, asio::ip::tcp::endpoint)
-                        {
-                            if(self->attempt_ != attempt || self->closed_) return;
-                            if(connectError)
-                            {
-                                const auto failure = attempt->socket_->connectFailure();
-                                if(failure == SocketBase::ConnectFailure::Certificate)
-                                    self->failConnection(true, "TLS certificate verification failed. Check the server hostname and trusted certificate authority.");
-                                else if(failure == SocketBase::ConnectFailure::TlsHandshake)
-                                    self->failConnection(false, "The TLS handshake could not be completed. Retrying automatically.");
-                                else
-                                    self->failConnection(false, "The server connection could not be established. Retrying automatically.");
-                                return;
-                            }
-                            self->connected_ = true;
-                            self->connectBeginning_ = true;
-                            self->sendMessage(IrcMessage("CAP", {"LS", "302"}));
-                            self->sendMessage(IrcMessage("USER", {self->nicknameCandidates_[0], "0", "*", self->nicknameCandidates_[0]}));
-                            self->nickname(self->nicknameCandidates_[0]);
-                            self->read();
-                        });
+                    self->handleResolve(attempt, ec, std::move(endpoints));
                 });
         }
         catch(const std::exception &)
@@ -691,6 +664,39 @@ namespace SudaGureum
                 "TLS trust settings could not be loaded. Check the configured certificate authority." :
                 "The IRC connection could not be initialized. Check the saved connection settings.");
         }
+    }
+
+    void IrcClient::handleResolve(const std::shared_ptr<Attempt> &attempt, const std::error_code &ec,
+        asio::ip::tcp::resolver::results_type endpoints)
+    {
+        if(attempt_ != attempt || closed_) return;
+        if(ec)
+        {
+            failConnection(false, "The server address could not be resolved. Retrying automatically.");
+            return;
+        }
+        attempt->socket_->asyncConnect(std::move(endpoints),
+            [self = shared_from_this(), attempt](const std::error_code &connectError, asio::ip::tcp::endpoint)
+            {
+                if(self->attempt_ != attempt || self->closed_) return;
+                if(connectError)
+                {
+                    const auto failure = attempt->socket_->connectFailure();
+                    if(failure == SocketBase::ConnectFailure::Certificate)
+                        self->failConnection(true, "TLS certificate verification failed. Check the server hostname and trusted certificate authority.");
+                    else if(failure == SocketBase::ConnectFailure::TlsHandshake)
+                        self->failConnection(false, "The TLS handshake could not be completed. Retrying automatically.");
+                    else
+                        self->failConnection(false, "The server connection could not be established. Retrying automatically.");
+                    return;
+                }
+                self->connected_ = true;
+                self->connectBeginning_ = true;
+                self->sendMessage(IrcMessage("CAP", {"LS", "302"}));
+                self->sendMessage(IrcMessage("USER", {self->nicknameCandidates_[0], "0", "*", self->nicknameCandidates_[0]}));
+                self->nickname(self->nicknameCandidates_[0]);
+                self->read();
+            });
     }
 
     void IrcClient::tryNextNickname()

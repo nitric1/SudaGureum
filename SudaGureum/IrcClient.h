@@ -232,6 +232,8 @@ namespace SudaGureum
         void connect(const std::string &host, uint16_t port, std::string encoding,
             std::vector<std::string> nicknames, bool ssl, const ConnectionOptions &options);
         void startAttempt();
+        void handleResolve(const std::shared_ptr<Attempt> &attempt, const std::error_code &ec,
+            asio::ip::tcp::resolver::results_type endpoints);
         void updateConnection(ConnectionInfo::State state, std::string diagnostic = {}, std::string retryToken = {});
         void failConnection(bool attention, std::string diagnostic);
         void publishConnectionFailure(bool attention, std::string diagnostic);
