@@ -96,6 +96,12 @@ async function run() {
         await expect(row(second).getByRole('link')).toHaveText('Network B / #dev');
         await expect(row(first).locator('[data-count]')).toHaveAttribute('data-count', '2');
         await expect(row(second).locator('[data-count]')).toHaveAttribute('data-count', '3');
+        const observer = await context.newPage();
+        await observer.goto(page.url());
+        const observed = id => observer.locator('#unread-list [data-channel-id="' + id + '"]');
+        await expect(observed(second)).toContainText('Unread: 3');
+        await fixture('stop B');
+        await page.bringToFront();
         const history = await row(second).getByRole('link').getAttribute('href');
         await page.goto(origin + history + '&before=' + latest);
         await expect(page.locator('tbody')).toContainText('first on B');
@@ -109,6 +115,9 @@ async function run() {
         await page.getByRole('link', {name: 'Unread channels', exact: true}).click();
         await expect(row(second)).toHaveCount(0);
         await expect(row(first).locator('[data-count]')).toHaveAttribute('data-count', '2');
+        await expect(observed(second)).toHaveCount(0);
+        await expect(observed(first)).toContainText('Unread: 2');
+        await observer.close();
         console.error('PASS: earlier history preserves unread progress and the live end clears only the stopped conversation');
         await liveChanges(page, row, first, second);
     } finally {

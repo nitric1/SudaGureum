@@ -34,7 +34,10 @@ def live_browser(browser_channel, values, first, second, before, cookie, token, 
         try:
             for line in browser.stdout:
                 command = line.strip()
-                if command == "reconnect B":
+                if command == "stop B":
+                    checked_control(cookie, token, other, "stop")
+                    state(cookie, second, "Server stopped")
+                elif command == "reconnect B":
                     checked_control(cookie, token, other, "connect")
                     state(cookie, second, "Joined")
                 elif command == "rename B":
@@ -91,8 +94,9 @@ def unread_case(executable, directory, browser_channel):
             token = csrf(cookie)
             expected = {first: "2", second: "3"}
             eventually(lambda: counts(cookie, LIST) == expected, "Offline messages were not counted separately")
-            checked_control(cookie, token, other, "stop")
-            check(counts(cookie, LIST) == expected, "Stopping B changed unread counts")
+            if not browser_channel:
+                checked_control(cookie, token, other, "stop")
+                check(counts(cookie, LIST) == expected, "Stopping B changed unread counts")
             snapshot = response_json(cookie, LIST + "/updates")
             check({item["channel"]: item["unread"] for item in snapshot["channels"]} == expected
                   and all(set(server) <= {"key", "name"} for server in snapshot.get("server_names", []))
