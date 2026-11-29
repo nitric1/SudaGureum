@@ -6,6 +6,26 @@
 
 namespace SudaGureum
 {
+    uint16_t validateIrcConnectionSettings(const std::string &host, std::string_view port, const std::string &nickname)
+    {
+        auto token = [](const std::string &value, const char *name)
+        {
+            if(value.empty() || std::ranges::any_of(value, [](unsigned char c) { return c <= ' ' || c == 127; }))
+                throw std::invalid_argument(std::string("Invalid ") + name + ": expected one nonempty token");
+            try { decodeUtf8(value); }
+            catch(const std::exception &) { throw std::invalid_argument(std::string("Invalid ") + name + ": expected UTF-8"); }
+        };
+        token(host, "irc_host");
+        unsigned int number = 0;
+        const auto result = std::from_chars(port.data(), port.data() + port.size(), number);
+        if(result.ec != std::errc{} || result.ptr != port.data() + port.size() || !number || number > 65535)
+            throw std::invalid_argument("Invalid irc_port: expected an integer from 1 to 65535");
+        token(nickname, "irc_nickname");
+        if(nickname.find_first_of(",:") != std::string::npos)
+            throw std::invalid_argument("Invalid irc_nickname: expected one IRC nickname");
+        return static_cast<uint16_t>(number);
+    }
+
     Configure::Configure()
     {
     }

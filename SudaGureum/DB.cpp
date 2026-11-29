@@ -625,6 +625,21 @@ namespace SudaGureum
         if(update.exec() != 1) throw std::out_of_range("Server profile not found");
     }
 
+    void ArchiveDB::addServer(const std::string &userId, const UserServerInfo &profile)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        SQLite::Statement insert(db_, "INSERT INTO ChannelServer(userId, serverName, initialChannel, displayName,"
+            "host, port, encoding, nickname, tls, caFile, registrationTimeoutSec, desiredConnection, originalProfile)"
+            " VALUES(?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)");
+        insert.bind(1, userId); insert.bind(2, profile.name_); insert.bind(3, profile.displayName_);
+        insert.bind(4, profile.host_); insert.bind(5, profile.port_); insert.bind(6, profile.encoding_);
+        insert.bind(7, profile.nicknames_.front()); insert.bind(8, static_cast<int>(profile.ssl_));
+        if(profile.connectionOptions_.caFile_) insert.bind(9, *profile.connectionOptions_.caFile_);
+        else insert.bind(9);
+        insert.bind(10, static_cast<int64_t>(profile.connectionOptions_.registrationTimeout_.count()));
+        insert.exec();
+    }
+
     ChannelCatalog ArchiveDB::loadChannels(const std::string &userId, const std::string &serverName)
     {
         std::lock_guard<std::mutex> lock(lock_);
@@ -714,7 +729,7 @@ namespace SudaGureum
         return keys;
     }
 
-    std::vector<ChannelUnread> ArchiveDB::readUnreadCounts(const std::string &userId, const std::string &serverName,
+    std::vector<ChannelUnread> ArchiveDB::readUnreadCounts(const std::string &userId, const std::optional<std::string> &serverName,
         std::optional<int64_t> channelId)
     {
         SQLite::Statement query(db_, "SELECT saved.idx, saved.readPosition, (SELECT COUNT(*) FROM Log message"
@@ -722,20 +737,22 @@ namespace SudaGureum
             " AND message.idx > saved.readPosition AND message.logType = ? AND message.incoming = 1"
             " AND NOT EXISTS (SELECT 1 FROM OutgoingSubmission outgoing WHERE outgoing.userId = message.userId"
             " AND outgoing.serverName = message.serverName AND outgoing.channel = message.channel AND outgoing.archiveId = message.idx))"
-            " FROM Channel saved WHERE saved.userId = ? AND saved.serverName = ?" +
+            " FROM Channel saved WHERE saved.userId = ?" + std::string(serverName ? " AND saved.serverName = ?" : "") +
             std::string(channelId ? " AND saved.idx = ?" : "") + " ORDER BY saved.idx");
-        query.bind(1, LogLine::PRIVMSG); query.bind(2, userId); query.bind(3, serverName);
-        if(channelId) query.bind(4, *channelId);
+        query.bind(1, LogLine::PRIVMSG); query.bind(2, userId);
+        int next = 3;
+        if(serverName) query.bind(next++, *serverName);
+        if(channelId) query.bind(next, *channelId);
         std::vector<ChannelUnread> counts;
         while(query.executeStep())
             counts.push_back({query.getColumn(0).getInt64(), query.getColumn(1).getInt64(), query.getColumn(2).getInt64()});
         return counts;
     }
 
-    UnreadSnapshot ArchiveDB::unreadCounts(const std::string &userId, const std::string &serverName)
+    UnreadSnapshot ArchiveDB::unreadCounts(const std::string &userId)
     {
         std::lock_guard<std::mutex> lock(lock_);
-        return {++unreadRevision_, readUnreadCounts(userId, serverName)};
+        return {++unreadRevision_, readUnreadCounts(userId, std::nullopt)};
     }
 
     std::optional<UnreadSnapshot> ArchiveDB::acknowledgeRead(const std::string &userId, const std::string &serverName,

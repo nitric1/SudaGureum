@@ -15,13 +15,14 @@ namespace SudaGureum
         UserServerInfoSet initializeServers(const std::string &userId, const UserServerInfo &seed);
         void renameServer(const std::string &userId, const std::string &serverName, const std::string &displayName);
         void setServerConnection(const std::string &userId, const std::string &serverName, bool desired);
+        void addServer(const std::string &userId, const UserServerInfo &profile);
         ChannelCatalog loadChannels(const std::string &userId, const std::string &serverName);
         ChannelRecord selectChannel(const std::string &userId, const std::string &serverName, const std::string &channel,
             const std::string &key);
         ChannelRecord deselectChannel(const std::string &userId, const std::string &serverName, int64_t channelId,
             const std::deque<CollectionTransition> &pending);
         std::map<std::string, std::string> channelKeys(const std::string &userId, const std::string &serverName);
-        UnreadSnapshot unreadCounts(const std::string &userId, const std::string &serverName);
+        UnreadSnapshot unreadCounts(const std::string &userId);
         std::optional<UnreadSnapshot> acknowledgeRead(const std::string &userId, const std::string &serverName,
             int64_t channelId, int64_t displayedId);
         std::vector<LogLine> fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
@@ -54,7 +55,7 @@ namespace SudaGureum
 
     private:
         std::vector<LogLine> fetchLogs(SQLite::Statement &query);
-        std::vector<ChannelUnread> readUnreadCounts(const std::string &userId, const std::string &serverName,
+        std::vector<ChannelUnread> readUnreadCounts(const std::string &userId, const std::optional<std::string> &serverName,
             std::optional<int64_t> channelId = std::nullopt); // Caller holds lock_.
         void updateCollectionInTransaction(const std::string &userId, const std::string &serverName,
             const std::string &channel, const CollectionTransition &transition); // Caller holds lock_ and a transaction.

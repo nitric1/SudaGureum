@@ -3,6 +3,7 @@
 #include "User.h"
 
 #include "DB.h"
+#include "Configure.h"
 #include "IrcClient.h"
 #include "Log.h"
 #include "SCrypt.h"
@@ -10,6 +11,18 @@
 
 namespace SudaGureum
 {
+    namespace
+    {
+        void validateServerDisplayName(std::string &displayName)
+        {
+            boost::trim(displayName);
+            if(displayName.empty() || std::ranges::any_of(displayName, [](unsigned char c) { return c < ' ' || c == 127; }))
+                throw std::invalid_argument("Enter a nonempty server display name without control characters");
+            try { decodeUtf8(displayName); }
+            catch(const std::exception &) { throw std::invalid_argument("The server display name must be valid UTF-8"); }
+        }
+    }
+
     User::User(std::string userId, IrcClientPool &ircClientPool, const UserServerInfoSet &servers)
         : userId_(std::move(userId))
         , ircClientPool_(ircClientPool)
@@ -54,11 +67,7 @@ namespace SudaGureum
         if(server == servers_.end() || server->name_ != serverName)
             throw std::out_of_range("Server profile not found");
         if(displayName == server->displayName_) return;
-        boost::trim(displayName);
-        if(displayName.empty() || std::ranges::any_of(displayName, [](unsigned char c) { return c < ' ' || c == 127; }))
-            throw std::invalid_argument("Enter a nonempty server display name without control characters");
-        try { decodeUtf8(displayName); }
-        catch(const std::exception &) { throw std::invalid_argument("The server display name must be valid UTF-8"); }
+        validateServerDisplayName(displayName);
         ArchiveDB::instance().renameServer(userId_, server->name_, displayName);
         const auto modified = servers_.modify(server, [&displayName](Server &profile) { profile.displayName_.swap(displayName); });
         assert(modified);
@@ -143,6 +152,31 @@ namespace SudaGureum
         return requestChannelJoin(original->name_, std::nullopt, channel, key);
     }
 
+    void User::addServer(std::string displayName, std::string host, const std::string &port, bool tls, std::string nickname)
+    {
+        validateServerDisplayName(displayName);
+        Server profile;
+        profile.port_ = validateIrcConnectionSettings(host, port, nickname);
+        profile.displayName_ = std::move(displayName); profile.host_ = std::move(host);
+        profile.nicknames_ = {std::move(nickname)}; profile.ssl_ = tls;
+        profile.encoding_ = "UTF-8"; profile.desiredConnection_ = false;
+        std::lock_guard<std::mutex> lock(serversLock_);
+        do
+        {
+            std::array<uint8_t, 16> bytes;
+            if(!fillSecureRandomBytes(bytes)) throw std::runtime_error("Cannot identify the server profile");
+            profile.name_.clear();
+            for(const auto byte : bytes) profile.name_ += std::format("{:02x}", byte);
+        } while(servers_.find(profile.name_) != servers_.end());
+        ArchiveDB::instance().addServer(userId_, profile);
+        if(!servers_.insert(std::move(profile)).second) throw std::runtime_error("Server profile key is already in use");
+    }
+
+    ChannelRecord User::joinServerChannel(const std::string &serverName, const std::string &channel, const std::string &key)
+    {
+        return requestChannelJoin(serverName, std::nullopt, channel, key);
+    }
+
     ChannelRecord User::rejoinChannel(const std::string &serverName, int64_t channelId, const std::string &key)
     {
         return requestChannelJoin(serverName, channelId, {}, key);
@@ -153,7 +187,7 @@ namespace SudaGureum
     {
         const auto snapshot = servers();
         const auto server = snapshot.find(serverName);
-        if(server == snapshot.end()) throw std::invalid_argument("Channel not found");
+        if(server == snapshot.end() || server->name_ != serverName) throw std::out_of_range("Server profile not found");
         auto client = server->ircClient_.lock();
         if(!client) throw std::runtime_error("IRC connection is unavailable");
         auto completed = std::make_shared<std::promise<ChannelRecord>>();
@@ -172,7 +206,8 @@ namespace SudaGureum
                 {
                     std::lock_guard<std::mutex> lock(self->serversLock_);
                     auto server = self->servers_.find(serverName);
-                    if(server == self->servers_.end()) throw std::runtime_error("IRC server is unavailable");
+                    if(server == self->servers_.end() || !server->desiredConnection_ || server->ircClient_.lock().get() != &irc)
+                        throw std::runtime_error("IRC server is unavailable");
                     const auto &records = server->catalog_.channels_;
                     auto existing = records.end();
                     if(channelId)
@@ -259,11 +294,11 @@ namespace SudaGureum
         const auto server = snapshot.find(serverName);
         if(server == snapshot.end()) throw std::invalid_argument("Channel not found");
         auto client = server->ircClient_.lock();
-        if(!client) throw std::runtime_error("IRC connection is unavailable");
+        if(!client && server->desiredConnection_) throw std::runtime_error("IRC connection is unavailable");
         auto completed = std::make_shared<std::promise<ChannelRecord>>();
         auto phase = std::make_shared<std::atomic<int>>(0);
         auto result = completed->get_future();
-        client->dispatch([self = shared_from_this(), serverName, channelId, completed, phase](IrcClient &irc)
+        ircClientPool_.dispatch([self = shared_from_this(), serverName, channelId, client, completed, phase]
         {
             int queued = 0;
             if(!phase->compare_exchange_strong(queued, 1)) return;
@@ -274,6 +309,8 @@ namespace SudaGureum
                     std::lock_guard<std::mutex> lock(self->serversLock_);
                     auto server = self->servers_.find(serverName);
                     if(server == self->servers_.end()) throw std::invalid_argument("Channel not found");
+                    if(server->ircClient_.lock() != client || (!client && server->desiredConnection_))
+                        throw std::runtime_error("IRC server is unavailable");
                     const auto existing = std::ranges::find(server->catalog_.channels_, channelId, &ChannelRecord::id_);
                     if(existing == server->catalog_.channels_.end()) throw std::invalid_argument("Channel not found");
                     if(!existing->desiredMembership_)
@@ -301,7 +338,7 @@ namespace SudaGureum
                     self->markTopicStale(serverName, record.channel_);
                     self->sendStates_[{serverName, record.channel_}].feedback_.clear();
                 }
-                if(!irc.part(record.channel_, "Leaving"))
+                if(!client || !client->part(record.channel_, "Leaving"))
                 {
                     std::lock_guard<std::mutex> lock(self->collectionStateLock_);
                     self->memberships_[{serverName, record.channel_}] = {MembershipInfo::Archived, {}};

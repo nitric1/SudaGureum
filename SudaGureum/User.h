@@ -68,6 +68,7 @@ namespace SudaGureum
         ServerSet servers() const;
         void renameServer(const std::string &serverName, std::string displayName);
         void setServerConnection(const std::string &serverName, bool desired);
+        void addServer(std::string displayName, std::string host, const std::string &port, bool tls, std::string nickname);
         struct MembershipInfo
         {
             enum State { Joining, Joined, Refused, Leaving, Archived, Stopped };
@@ -75,6 +76,7 @@ namespace SudaGureum
             std::string reason_;
         };
         ChannelRecord joinChannel(const std::string &channel, const std::string &key = {});
+        ChannelRecord joinServerChannel(const std::string &serverName, const std::string &channel, const std::string &key = {});
         ChannelRecord rejoinChannel(const std::string &serverName, int64_t channelId, const std::string &key = {});
         ChannelRecord partChannel(const std::string &serverName, int64_t channelId);
         MembershipInfo membershipInfo(const std::string &serverName, const std::string &channel);

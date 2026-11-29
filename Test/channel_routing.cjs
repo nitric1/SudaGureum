@@ -17,7 +17,7 @@ async function run() {
         const servers = await context.newPage();
         await servers.goto(new URL('/servers', page.url()).href);
         const newName = 'Development & support';
-        await servers.getByLabel('Display name').fill(newName);
+        await servers.locator('form[action="/server/rename"]').getByLabel('Display name').fill(newName);
         await servers.getByRole('button', {name: 'Save name'}).click();
         await expect(servers.getByRole('heading', {name: newName, exact: true})).toBeVisible();
         await page.bringToFront();

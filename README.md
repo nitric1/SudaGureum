@@ -1,6 +1,6 @@
 # SudaGureum
 
-SudaGureum stays connected to an IRC channel on your own server so you can catch up on the conversation and reply from your browser.
+SudaGureum runs on your own server and stays connected to IRC networks so you can catch up on conversations and reply from your browser.
 
 ## Setup
 
@@ -23,6 +23,8 @@ Open `https://localhost:44444/`, or use your server's hostname remotely. Use a c
 
 The configured `data_path` contains `User.db` for the web account and `Archive.db` for IRC server profiles, channels and their history. On first startup for the configured user, the IRC settings supply the first server and channel. Later starts use the saved connection settings and channel choices. Keep `user_id` stable to access the same conversations. IRC text uses UTF-8.
 
+Use the Servers page to add an IRC server, connect it and join channels. Each new server starts stopped. You can read saved history while its server is stopped.
+
 For unattended rejoin, `Archive.db` stores channel keys as readable text in the `ChannelKey` table. Restrict access to the data directory and its backups.
 
 Startup checks existing account and archive schemas before opening IRC or HTTPS. A schema error identifies the incompatible file and leaves both databases untouched. If the archive is incompatible, move it and any SQLite sidecar files aside while the server is stopped and restart to create a fresh archive. A compatible `User.db` keeps the existing account.
@@ -36,6 +38,7 @@ python -B Test/stage1_integration.py <executable>
 python -B Test/archive_startup.py <executable>
 python -B Test/server_profiles.py <executable>
 python -B Test/server_connections.py <executable>
+python -B Test/multiple_servers.py <executable>
 python -B Test/channel_list.py <executable>
 python -B Test/channel_routing.py <executable>
 python -B Test/channel_join.py <executable>
@@ -85,6 +88,7 @@ To exercise the signed-in page in a real browser, make the Node.js `playwright` 
 ```text
 python -B Test/stage3_browser.py <executable>
 python -B Test/channel_routing.py <executable> --browser-channel chrome
+python -B Test/multiple_servers.py <executable> --browser-channel chrome
 python -B Test/channel_join.py <executable> --browser-channel chrome
 python -B Test/keyed_join.py <executable> --browser-channel chrome
 python -B Test/channel_part.py <executable> --browser-channel chrome

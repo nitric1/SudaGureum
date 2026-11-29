@@ -126,7 +126,7 @@ namespace SudaGureum
         ChannelRecord deselectChannel(const std::string &serverName, int64_t channelId,
             const std::deque<CollectionTransition> &pending);
         std::map<std::string, std::string> channelKeys(const std::string &serverName);
-        UnreadSnapshot unreadCounts(const std::string &serverName);
+        UnreadSnapshot unreadCounts();
         std::optional<UnreadSnapshot> acknowledgeRead(const std::string &serverName, int64_t channelId, int64_t displayedId);
         std::vector<LogLine> read(const std::string &serverName, const std::string &channel,
             std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end);
