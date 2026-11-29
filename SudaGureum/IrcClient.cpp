@@ -242,7 +242,7 @@ namespace SudaGureum
 
     void IrcClient::failConnection(bool attention, std::string diagnostic)
     {
-        publishConnectionFailure(attention, std::move(diagnostic));
+        if(!quitReady_) publishConnectionFailure(attention, std::move(diagnostic));
         forceClose();
     }
 
