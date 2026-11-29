@@ -4,6 +4,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const {chromium} = require('playwright');
 const {expect: baseExpect} = require('playwright/test');
+const {holdResponse} = require('./hold_response.cjs');
 
 const expect = baseExpect.configure({timeout: 15000});
 const replies = readline.createInterface({input: process.stdin});
@@ -42,26 +43,6 @@ async function withBrowser(run) {
     } finally {
         await server.close();
     }
-}
-
-async function holdResponse(page, pathname) {
-    await page.evaluate(path => {
-        const original = window.fetch;
-        window.capturedResponse = false;
-        const hold = new Promise(resolve => { window.releaseResponse = resolve; });
-        window.fetch = async (...args) => {
-            if (new URL(args[0], location.href).pathname !== path) return original(...args);
-            window.fetch = original;
-            const response = await original(...args);
-            window.capturedResponse = true;
-            await hold;
-            return response;
-        };
-    }, pathname);
-    return {
-        ready: () => expect.poll(() => page.evaluate(() => window.capturedResponse)).toBe(true),
-        release: () => page.evaluate(() => window.releaseResponse())
-    };
 }
 
 // Polling can correct an old value again. Observe each DOM change to catch a temporary regression.

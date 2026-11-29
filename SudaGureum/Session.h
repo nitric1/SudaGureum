@@ -9,6 +9,7 @@ namespace SudaGureum
         std::string sessionKey_;
         std::string userId_;
         std::string csrfToken_;
+        std::string unreadScope_; // Public cross-tab scope; never accepted for authentication or mutations.
     };
 
     typedef boost::multi_index_container<

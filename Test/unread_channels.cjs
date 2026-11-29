@@ -1,12 +1,91 @@
+const assert = require('node:assert/strict');
+const readline = require('node:readline');
 const {chromium} = require('playwright');
-const {expect} = require('playwright/test');
+const {expect: baseExpect} = require('playwright/test');
+const {holdResponse} = require('./hold_response.cjs');
+
+const expect = baseExpect.configure({timeout: 15000});
+const replies = readline.createInterface({input: process.stdin});
+const input = replies[Symbol.asyncIterator]();
+const origin = 'https://localhost:44444';
+const updates = '/unread-channels/updates';
+
+async function fixture(command) {
+    console.log(command);
+    const reply = await input.next();
+    assert.equal(reply.value, 'ok', 'IRC fixture did not complete ' + command);
+}
+
+async function watchRows(list, channel) {
+    await list.evaluate(id => {
+        window.rowObserver?.disconnect();
+        window.rowChanges = [];
+        window.rowObserver = new MutationObserver(records => {
+            for (const record of records) {
+                for (const node of record.addedNodes)
+                    if (node.dataset?.channelId === id) window.rowChanges.push('added');
+                for (const node of record.removedNodes)
+                    if (node.dataset?.channelId === id) window.rowChanges.push('removed');
+            }
+        });
+        window.rowObserver.observe(document.getElementById('unread-list'), {childList: true});
+    }, channel);
+}
+
+async function liveChanges(list, row, first, second) {
+    await fixture('reconnect B');
+    await fixture('first after reconnect');
+    await expect(row(second).locator('[data-count]')).toHaveAttribute('data-count', '1');
+    await expect(row(second).getByRole('link')).toHaveText('Network B / #dev');
+    await row(second).getByRole('link').focus();
+    await fixture('rename B');
+    await expect(row(second).getByRole('link')).toHaveText('B & <friends> / #dev');
+    await expect(row(second).getByRole('link')).toBeFocused();
+    const reader = await list.context().newPage();
+    const oldPoll = await holdResponse(list, updates);
+    await oldPoll.ready();
+    try {
+        await reader.goto(origin + '/history?channel=' + second);
+        await reader.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+        await expect(row(second)).toHaveCount(0);
+        await watchRows(list, second);
+    } finally {
+        await oldPoll.release();
+    }
+    await list.waitForResponse(origin + updates);
+    assert.ok(!(await list.evaluate(() => window.rowChanges)).includes('added'), 'Delayed poll restored a cleared channel');
+
+    const oldRead = await holdResponse(reader, '/read');
+    await fixture('message acknowledged by delayed response');
+    await oldRead.ready();
+    let allowRead;
+    const gate = new Promise(resolve => { allowRead = resolve; });
+    await reader.route('**/read', async route => { await gate; await route.continue(); }, {times: 1});
+    try {
+        await fixture('message newer than acknowledgement');
+        await expect(row(second).locator('[data-count]')).toHaveAttribute('data-count', '1');
+        await watchRows(list, second);
+        await oldRead.release();
+        await list.waitForResponse(origin + updates);
+        assert.ok(!(await list.evaluate(() => window.rowChanges)).includes('removed'), 'Delayed read cleared a newer message');
+        await expect(row(first).locator('[data-count]')).toHaveAttribute('data-count', '2');
+    } finally {
+        allowRead();
+    }
+    await expect(row(second)).toHaveCount(0);
+    await reader.goto(origin + '/history?channel=' + first);
+    await reader.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(list.locator('#unread-list li')).toHaveCount(0);
+    await expect(list.locator('#unread-empty')).toBeVisible();
+    console.error('PASS: two tabs, returning unread channels, delayed poll and delayed acknowledgement');
+}
 
 async function run() {
     const [browserChannel, name, first, second, latest] = process.argv.slice(2);
     const browser = await chromium.launch({channel: browserChannel});
     try {
-        const page = await browser.newPage({ignoreHTTPSErrors: true, viewport: {width: 1200, height: 1400}});
-        const origin = 'https://localhost:44444';
+        const context = await browser.newContext({ignoreHTTPSErrors: true, viewport: {width: 1200, height: 1400}});
+        const page = await context.newPage();
         await page.goto(origin + '/channels');
         await page.getByLabel('User ID').fill(process.env.SUDA_TEST_USER);
         await page.getByLabel('Password').fill(process.env.SUDA_TEST_PASSWORD);
@@ -30,10 +109,11 @@ async function run() {
         await page.getByRole('link', {name: 'Unread channels', exact: true}).click();
         await expect(row(second)).toHaveCount(0);
         await expect(row(first).locator('[data-count]')).toHaveAttribute('data-count', '2');
-        console.log('PASS: earlier history preserves unread progress and the live end clears only the stopped conversation');
+        console.error('PASS: earlier history preserves unread progress and the live end clears only the stopped conversation');
+        await liveChanges(page, row, first, second);
     } finally {
         await browser.close();
     }
 }
 
-run().catch(error => { console.error(error); process.exitCode = 1; });
+run().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => replies.close());

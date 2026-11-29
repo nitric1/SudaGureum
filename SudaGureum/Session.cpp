@@ -24,7 +24,7 @@ namespace SudaGureum
     UserSession UserSessions::alloc(std::string userId)
     {
         std::lock_guard<std::mutex> lock(sessionsLock_);
-        UserSession session = {generateSessionKey(), std::move(userId), generateSessionKey()};
+        UserSession session = {generateSessionKey(), std::move(userId), generateSessionKey(), generateSessionKey()};
         auto res = sessions_.insert(session);
         if(!res.second)
         {

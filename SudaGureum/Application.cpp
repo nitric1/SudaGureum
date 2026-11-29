@@ -225,12 +225,15 @@ namespace SudaGureum
 
         const std::string ChannelsScript = R"JS('use strict';
 (() => {
-  const list = document.getElementById('channel-list');
+  const unreadOnly = !!document.getElementById('unread-list');
+  const list = document.getElementById(unreadOnly ? 'unread-list' : 'channel-list');
   const serverList = document.getElementById('server-list');
   if (!list && !serverList) return;
+  const scope = (list || serverList).dataset.unreadScope;
   const compareIds = (a, b) => a.length - b.length || a.localeCompare(b);
   let revision = list?.dataset.unreadRevision || '0';
-  const initialRevision = revision, channelRevisions = new Map();
+  let fullRevision = revision;
+  const channelRevisions = new Map();
   let knownThrough = '0', stopped = false, timer = null, active = null, polling = false, urgent = false, failures = 0;
   const rows = new Map();
   for (const row of list?.children || []) {
@@ -285,7 +288,7 @@ namespace SudaGureum
     }
   };
   const apply = result => {
-    if (stopped) return;
+    if (stopped || result.unread_scope !== scope) return;
     const history = document.getElementById('history-messages');
     let changed = false, oldTop = null;
     const beforeChange = () => {
@@ -296,10 +299,19 @@ namespace SudaGureum
     if (current && compareIds(result.unread_revision, revision) > 0) {
       revision = result.unread_revision; list.dataset.unreadRevision = revision;
     }
-    for (const state of current ? result.channels || [result] : []) {
-      if (compareIds(result.unread_revision, channelRevisions.get(state.channel) || initialRevision) < 0) continue;
+    const complete = Array.isArray(result.channels);
+    let states = [];
+    if (current) states = complete ? result.channels : [result];
+    const isCurrent = channel => compareIds(result.unread_revision, fullRevision) >= 0 &&
+      compareIds(result.unread_revision, channelRevisions.get(channel) || '0') >= 0;
+    for (const state of states) {
+      if (!isCurrent(state.channel)) continue;
       channelRevisions.set(state.channel, result.unread_revision);
       let row = rows.get(state.channel);
+      if (unreadOnly && state.unread === '0') {
+        if (row) { beforeChange(); row.remove(); rows.delete(state.channel); }
+        continue;
+      }
       if (!row && state.row_html) {
         const template = document.createElement('template'); template.innerHTML = state.row_html;
         row = template.content.firstElementChild;
@@ -311,6 +323,18 @@ namespace SudaGureum
         beforeChange(); count.dataset.count = state.unread; count.textContent = 'Unread: ' + state.unread;
       }
     }
+    if (current && complete) {
+      if (unreadOnly) {
+        const present = new Set(states.map(state => state.channel));
+        for (const [channel, row] of rows) {
+          if (present.has(channel) || !isCurrent(channel)) continue;
+          beforeChange(); row.remove(); rows.delete(channel);
+        }
+      }
+      // A complete filtered snapshot also orders channels it omitted, including IDs never rendered here.
+      if (compareIds(result.unread_revision, fullRevision) > 0) fullRevision = result.unread_revision;
+    }
+    if (unreadOnly) document.getElementById('unread-empty').hidden = rows.size !== 0;
     if (list) list.dataset.knownThrough = knownThrough;
     // Labels arrive through this page's single serial poll, independently of read acknowledgements.
     applyServerNames(result.server_names, beforeChange);
@@ -320,8 +344,30 @@ namespace SudaGureum
       if (shift) window.scrollBy(0, shift);
     }
   };
-  document.addEventListener('sudagureum:unread', event => apply(event.detail));
-  const stop = () => { stopped = true; clearTimeout(timer); if (active) active.abort(); };
+  let readChannel = null;
+  if (scope && typeof BroadcastChannel !== 'undefined') {
+    try { readChannel = new BroadcastChannel('sudagureum:read:' + scope); } catch (_) {}
+  }
+  const decimal = value => typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value);
+  if (readChannel) readChannel.onmessage = event => {
+    const result = event.data;
+    if (!result || result.unread_scope !== scope || result.channels !== undefined ||
+        !decimal(result.channel) || result.channel === '0' || !decimal(result.read_position) ||
+        !decimal(result.unread) || !decimal(result.unread_revision)) return;
+    apply(result);
+  };
+  document.addEventListener('sudagureum:unread', event => {
+    const result = event.detail;
+    apply(result);
+    // Share only a successful channel-scoped read acknowledgement within this signed-in session.
+    if (!stopped && readChannel && result.unread_scope === scope && !Array.isArray(result.channels))
+      readChannel.postMessage({unread_scope: scope, channel: result.channel, read_position: result.read_position,
+        unread: result.unread, unread_revision: result.unread_revision});
+  });
+  const stop = () => {
+    stopped = true; clearTimeout(timer); if (active) active.abort();
+    if (readChannel) { readChannel.close(); readChannel = null; }
+  };
   window.addEventListener('pagehide', stop);
   window.addEventListener('pageshow', event => { if (event.persisted) window.location.reload(); });
   document.querySelectorAll('form[action="/logout"]').forEach(form => form.addEventListener('submit', stop));
@@ -333,12 +379,14 @@ namespace SudaGureum
     const deadline = setTimeout(() => active.abort(), 15000);
     let delay = 1500;
     try {
-      const response = await fetch('/unread?' + new URLSearchParams({known_through: knownThrough,
-        known_servers: (serverList || document.getElementById('server-joins'))?.children.length || 0}),
+      const target = unreadOnly ? '/unread-channels/updates' : '/unread?' + new URLSearchParams({known_through: knownThrough,
+        known_servers: (serverList || document.getElementById('server-joins'))?.children.length || 0});
+      const response = await fetch(target,
         {cache: 'no-store', signal: active.signal});
       if (response.status === 401) { stop(); return; }
       if (!response.ok) throw new Error('Channel counts are temporarily unavailable.');
       const result = await response.json();
+      if (result.unread_scope !== scope) { stop(); return; }
       if (!stopped) apply(result);
       failures = 0;
     } catch (_) {
@@ -852,31 +900,76 @@ namespace SudaGureum
                 " <span data-unread-channel=\"" + id + "\" data-count=\"" + count + "\">Unread: " + count + "</span></li>";
         }
 
-        std::string unreadListHtml(User &user)
+        struct UnreadListRow
         {
-            std::string rows;
-            const auto snapshot = user.archive().unreadCounts();
-            std::unordered_map<int64_t, int64_t> counts;
+            ChannelUnread unread_;
+            std::string html_;
+        };
+
+        std::vector<UnreadListRow> unreadListRows(const User::ServerSet &servers, const UnreadSnapshot &snapshot)
+        {
+            std::unordered_map<int64_t, const ChannelUnread *> counts;
             for(const auto &unread : snapshot.channels_)
-                if(unread.count_ > 0) counts.emplace(unread.channelId_, unread.count_);
-            for(const auto &server : user.servers())
+                if(unread.count_ > 0) counts.emplace(unread.channelId_, &unread);
+            std::vector<UnreadListRow> rows;
+            rows.reserve(counts.size());
+            for(const auto &server : servers)
             {
                 for(const auto &channel : server.catalog_.channels_)
                 {
                     const auto count = counts.find(channel.id_);
-                    if(count != counts.end()) rows += unreadListRowHtml(server, channel, count->second);
+                    if(count != counts.end())
+                        rows.push_back({*count->second, unreadListRowHtml(server, channel, count->second->count_)});
                 }
             }
+            return rows;
+        }
+
+        std::string unreadListHtml(User &user, const UserContext &context)
+        {
+            std::string rows;
+            const auto snapshot = user.archive().unreadCounts();
+            for(const auto &row : unreadListRows(user.servers(), snapshot)) rows += row.html_;
             return "<p><a href=\"/servers\">Servers</a> / <a href=\"/channels\">Channels</a></p>"
                 "<section aria-label=\"Unread channels\"><h2>Unread channels</h2><ul id=\"unread-list\" data-unread-revision=\"" +
-                std::to_string(snapshot.revision_) + "\">" + rows + "</ul><p id=\"unread-empty\"" +
-                (rows.empty() ? std::string{} : " hidden") + ">No unread channels.</p></section>";
+                std::to_string(snapshot.revision_) + "\" data-unread-scope=\"" + htmlText(context.unreadScope()) + "\">" +
+                rows + "</ul><p id=\"unread-empty\"" + (rows.empty() ? std::string{} : " hidden") +
+                ">No unread channels.</p></section><script src=\"/channels.js\" defer></script>";
+        }
+
+        void writeUnreadListSnapshot(rapidjson::Writer<rapidjson::StringBuffer> &json, User &user,
+            const UserContext &context, const UnreadSnapshot &snapshot)
+        {
+            const auto servers = user.servers();
+            json.Key("unread_scope"); json.String(context.unreadScope());
+            json.Key("unread_revision"); json.String(std::to_string(snapshot.revision_));
+            json.Key("channels"); json.StartArray();
+            for(const auto &row : unreadListRows(servers, snapshot))
+            {
+                json.StartObject();
+                json.Key("channel"); json.String(std::to_string(row.unread_.channelId_));
+                json.Key("read_position"); json.String(std::to_string(row.unread_.readPosition_));
+                json.Key("unread"); json.String(std::to_string(row.unread_.count_));
+                json.Key("row_html"); json.String(row.html_);
+                json.EndObject();
+            }
+            json.EndArray();
+            json.Key("server_names"); json.StartArray();
+            for(const auto &server : servers)
+            {
+                json.StartObject();
+                json.Key("key"); json.String(server.name_);
+                json.Key("name"); json.String(server.displayName_);
+                json.EndObject();
+            }
+            json.EndArray();
         }
 
         void writeUnreadSnapshot(rapidjson::Writer<rapidjson::StringBuffer> &json, User &user,
             const UserContext &context, const UnreadSnapshot &snapshot, int64_t knownThrough)
         {
             const auto servers = user.servers();
+            json.Key("unread_scope"); json.String(context.unreadScope());
             json.Key("unread_revision"); json.String(std::to_string(snapshot.revision_));
             json.Key("channels"); json.StartArray();
             for(const auto &unread : snapshot.channels_)
@@ -973,7 +1066,8 @@ namespace SudaGureum
             }
             return "<p><a href=\"/servers\">Servers</a> / <a href=\"/unread-channels\">Unread channels</a></p>"
                 "<section aria-label=\"Channels\"><h2>Channels</h2><ul id=\"channel-list\" data-unread-revision=\"" +
-                std::to_string(snapshot.revision_) + "\">" + rows + "</ul><div id=\"server-joins\">" + joins + "</div>" +
+                std::to_string(snapshot.revision_) + "\" data-unread-scope=\"" + htmlText(context.unreadScope()) + "\">" +
+                rows + "</ul><div id=\"server-joins\">" + joins + "</div>" +
                 "</section><script src=\"/channels.js\" defer></script>";
         }
 
@@ -1027,7 +1121,7 @@ namespace SudaGureum
         {
             std::string rows;
             for(const auto &server : user.servers()) rows += serverListRowHtml(server, context);
-            return "<h2>Servers</h2><ul id=\"server-list\">" + rows +
+            return "<h2>Servers</h2><ul id=\"server-list\" data-unread-scope=\"" + htmlText(context.unreadScope()) + "\">" + rows +
                 "</ul><h3>Add server</h3><form method=\"post\" action=\"/server/add\">"
                 "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
                 "<p><label>Display name <input name=\"display_name\" required></label></p>" + serverConnectionFieldsHtml() +
@@ -1626,7 +1720,39 @@ namespace SudaGureum
                 }
                 auto user = Users::instance().user(context.userId());
                 webResponse(response, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>" +
-                    unreadListHtml(*user) + "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>");
+                    unreadListHtml(*user, context) + "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>");
+                response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self';"
+                    " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+                return true;
+            });
+        server.registerResourceProcessor("/unread-channels/updates",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                UserContext context;
+                if(!context.authorize(requestSession(request)))
+                {
+                    submissionResponse(response, 401, std::nullopt, "Sign in to continue."); return true;
+                }
+                if(!request.queries_.empty())
+                {
+                    submissionResponse(response, 400, std::nullopt, "This unread channel list link is invalid."); return true;
+                }
+                try
+                {
+                    auto user = Users::instance().user(context.userId());
+                    const auto snapshot = user->archive().unreadCounts();
+                    rapidjson::StringBuffer buffer;
+                    rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+                    json.StartObject();
+                    writeUnreadListSnapshot(json, *user, context, snapshot);
+                    json.Key("error"); json.String(""); json.EndObject();
+                    webResponse(response, 200, "");
+                    response.headers_["Content-Type"] = "application/json; charset=UTF-8";
+                    response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
+                }
+                catch(const std::exception &)
+                { submissionResponse(response, 503, std::nullopt, "Unread channels are temporarily unavailable."); }
                 return true;
             });
         server.registerResourceProcessor("/channels.js",
@@ -1851,6 +1977,7 @@ namespace SudaGureum
                     rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
                     json.StartObject();
                     const auto &channel = saved->channels_.front();
+                    json.Key("unread_scope"); json.String(context.unreadScope());
                     json.Key("channel"); json.String(std::to_string(channel.channelId_));
                     json.Key("read_position"); json.String(std::to_string(channel.readPosition_));
                     json.Key("unread"); json.String(std::to_string(channel.count_));

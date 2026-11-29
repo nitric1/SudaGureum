@@ -14,6 +14,7 @@ from channel_topic import set_topic
 from channel_unread import acknowledge, counts, row_id
 from multiple_servers import Network, add_profile, join_dev, send_message, unread
 from server_connections import checked_control
+from server_profiles import rename
 from stage1_integration import certificate, check
 from stage1_send import Peer, csrf
 from stage2_integration import eventually
@@ -23,6 +24,31 @@ from stage3_setup import PASSWORD
 
 
 LIST = "/unread-channels"
+
+
+def live_browser(browser_channel, values, first, second, before, cookie, token, other, peer, archive):
+    env = dict(os.environ, SUDA_TEST_USER=values["user_id"], SUDA_TEST_PASSWORD=PASSWORD)
+    cmd = ["node", Path(__file__).with_suffix(".cjs"), browser_channel, values["irc_server_name"], first, second, before]
+    with subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True, encoding="utf-8") as browser:
+        try:
+            for line in browser.stdout:
+                command = line.strip()
+                if command == "reconnect B":
+                    checked_control(cookie, token, other, "connect")
+                    state(cookie, second, "Joined")
+                elif command == "rename B":
+                    check(rename(cookie, token, other, "B & <friends>")[0] == 303, "Profile rename failed")
+                else:
+                    peer.send(command)
+                    with closing(sqlite3.connect(archive)) as db:
+                        eventually(lambda: db.execute("SELECT 1 FROM Log WHERE message=?", (command,)).fetchone(),
+                                   "New peer message was not archived")
+                print("ok", file=browser.stdin, flush=True)
+            check(browser.wait(timeout=10) == 0, "Unread browser scenario failed")
+        finally:
+            if browser.poll() is None:
+                browser.kill()
 
 
 def unread_case(executable, directory, browser_channel):
@@ -54,7 +80,7 @@ def unread_case(executable, directory, browser_channel):
             set_topic(peer_b, "#dev", "Topic on B")
             check(counts(cookie, LIST) == {}, "Empty list included a topic, own echo or zero-count channel")
             sign_out(cookie)
-            for path in (LIST, "/unread"):
+            for path in (LIST, LIST + "/updates", "/unread"):
                 status, _, page = request(path=path, cookie=cookie)
                 check(status in (303, 401) and "#dev" not in page and "Network B" not in page, "Revoked session saw unread data")
             for text in ("first on A", "second on A"):
@@ -67,6 +93,16 @@ def unread_case(executable, directory, browser_channel):
             eventually(lambda: counts(cookie, LIST) == expected, "Offline messages were not counted separately")
             checked_control(cookie, token, other, "stop")
             check(counts(cookie, LIST) == expected, "Stopping B changed unread counts")
+            snapshot = response_json(cookie, LIST + "/updates")
+            check({item["channel"]: item["unread"] for item in snapshot["channels"]} == expected
+                  and all(set(server) <= {"key", "name"} for server in snapshot.get("server_names", []))
+                  and "<form" not in str(snapshot), "Live unread snapshot included unrelated controls or missed stopped B")
+            scope = snapshot["unread_scope"]
+            another_login = login(values)
+            check(scope and scope not in cookie and scope != token
+                  and response_json(another_login, LIST + "/updates")["unread_scope"] != scope,
+                  "Tabs from different logins shared a notification scope or exposed an authentication token")
+            sign_out(another_login)
             before = row_id(archive, "third on B")
             status, headers, page = request(path=LIST, cookie=cookie)
             check(status == 200 and headers.get("Cache-Control") == "no-store" and "Network B" in page
@@ -78,14 +114,14 @@ def unread_case(executable, directory, browser_channel):
             saved = unread(cookie)
             check(saved[first]["read_position"] == saved[second]["read_position"] == "0", "Listing advanced a read position")
             if browser_channel:
-                env = dict(os.environ, SUDA_TEST_USER=values["user_id"], SUDA_TEST_PASSWORD=PASSWORD)
-                subprocess.run(["node", Path(__file__).with_suffix(".cjs"), browser_channel, original, first, second, before],
-                               env=env, check=True, timeout=60)
+                live_browser(browser_channel, values, first, second, before, cookie, token, other, peer_b, archive)
+                remaining = {}
             else:
                 check(acknowledge(cookie, token, second, before)[0] == 200, "Could not acknowledge stopped B")
-            check(counts(cookie, LIST) == {first: "2"}, "Reading B changed A or kept B on the unread list")
+                remaining = {first: "2"}
+            check(counts(cookie, LIST) == remaining, "Confirmed reads did not match the remaining unread rows")
         with web_server(executable, directory, a, values):
-            check(counts(login(values), LIST) == {first: "2"}, "Cleared row returned after restart")
+            check(counts(login(values), LIST) == remaining, "Cleared row returned after restart")
     print("PASS: same-name channels, offline collection, stopped history, read isolation, revocation and restart")
 
 

@@ -182,11 +182,13 @@ namespace SudaGureum
         const std::string &userId() const;
         const std::string &sessionKey() const;
         const std::string &csrfToken() const;
+        const std::string &unreadScope() const;
 
     private:
         std::string userId_;
         std::string sessionKey_;
         std::string csrfToken_;
+        std::string unreadScope_;
     };
 
     class Users : public Singleton<Users>

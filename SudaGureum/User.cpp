@@ -1027,6 +1027,7 @@ namespace SudaGureum
         userId_.clear();
         sessionKey_.clear();
         csrfToken_.clear();
+        unreadScope_.clear();
         if(!Users::instance().user(userId) || !Users::instance().checkPassword(userId, password))
         {
             return false;
@@ -1036,6 +1037,7 @@ namespace SudaGureum
         userId_ = std::move(userId);
         sessionKey_ = session.sessionKey_;
         csrfToken_ = session.csrfToken_;
+        unreadScope_ = session.unreadScope_;
         return true;
     }
 
@@ -1044,6 +1046,7 @@ namespace SudaGureum
         userId_.clear();
         sessionKey_.clear();
         csrfToken_.clear();
+        unreadScope_.clear();
         auto session = UserSessions::instance().get(sessionKey);
         if(!session)
         {
@@ -1053,6 +1056,7 @@ namespace SudaGureum
         userId_ = session->userId_;
         sessionKey_ = std::move(sessionKey);
         csrfToken_ = session->csrfToken_;
+        unreadScope_ = session->unreadScope_;
         return true;
     }
 
@@ -1074,6 +1078,11 @@ namespace SudaGureum
     const std::string &UserContext::csrfToken() const
     {
         return csrfToken_;
+    }
+
+    const std::string &UserContext::unreadScope() const
+    {
+        return unreadScope_;
     }
 
     void Users::load(IrcClientPool &ircClientPool, const UserEntry &entry)
