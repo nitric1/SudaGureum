@@ -262,6 +262,25 @@ namespace SudaGureum
       }
       const row = Array.from(serverList?.children || []).find(item => item.dataset.serverKey === server.key);
       if (row) {
+        if (server.settings) {
+          const fields = row.querySelector('form[action="/server/edit"]').elements;
+          for (const [name, saved] of Object.entries(server.settings)) {
+            const input = fields.namedItem(name), original = fields.namedItem('original_' + name);
+            const current = name === 'tls' ? (input.checked ? '1' : '0') : input.value;
+            if (current !== original.value && current !== saved) continue;
+            if (current !== saved) {
+              if (name === 'tls') input.checked = saved === '1';
+              else input.value = saved;
+            }
+            original.value = saved;
+          }
+          const {host, port, tls, nickname} = server.settings;
+          const endpoint = host + ':' + port + (tls === '1' ? ' (TLS)' : ' (plain TCP)');
+          const summary = row.querySelector('[data-endpoint]');
+          if (summary.textContent !== endpoint) summary.textContent = endpoint;
+          const nick = row.querySelector('[data-preferred-nick]');
+          if (nick.textContent !== nickname) nick.textContent = nickname;
+        }
         const status = row.querySelector('[data-connection-status]');
         const diagnostic = row.querySelector('[data-connection-diagnostic]');
         const choice = row.querySelector('[data-connection-choice]');
@@ -428,7 +447,8 @@ namespace SudaGureum
     try {
       const target = mentions ? '/mentions/updates' + window.location.search :
         unreadOnly ? '/unread-channels/updates' : '/unread?' + new URLSearchParams({known_through: knownThrough,
-        known_servers: (serverList || document.getElementById('server-joins'))?.children.length || 0});
+        known_servers: (serverList || document.getElementById('server-joins'))?.children.length || 0,
+        ...(serverList ? {settings: '1'} : {})});
       const response = await fetch(target,
         {cache: 'no-store', signal: active.signal});
       if (response.status === 401) { stop(); return; }
@@ -1138,7 +1158,7 @@ namespace SudaGureum
         }
 
         void writeServerNames(rapidjson::Writer<rapidjson::StringBuffer> &json, const User &user,
-            const UserContext &context, int64_t knownServers)
+            const UserContext &context, int64_t knownServers, bool includeSettings = false)
         {
             const auto servers = user.servers();
             json.Key("server_names"); json.StartArray();
@@ -1146,6 +1166,15 @@ namespace SudaGureum
             {
                 json.StartObject();
                 writeServerLabel(json, server);
+                if(includeSettings)
+                {
+                    json.Key("settings"); json.StartObject();
+                    json.Key("host"); json.String(server.host_);
+                    json.Key("port"); json.String(std::to_string(server.port_));
+                    json.Key("tls"); json.String(server.ssl_ ? "1" : "0");
+                    json.Key("nickname"); json.String(server.nicknames_.front());
+                    json.EndObject();
+                }
                 json.Key("desired_connection"); json.Bool(server.desiredConnection_);
                 json.Key("connection_state"); json.String(serverConnectionState(server.connectionInfo_));
                 json.Key("connection_status"); json.String(serverConnectionStatus(server.connectionInfo_));
@@ -1197,9 +1226,9 @@ namespace SudaGureum
         std::string serverListRowHtml(const User::Server &server, const UserContext &context)
         {
                 std::string rows = "<li data-server-key=\"" + htmlText(server.name_) + "\"><h3>" + serverLabelHtml(server) +
-                    "</h3><p>" + htmlText(server.host_) + ":" + std::to_string(server.port_) +
-                    (server.ssl_ ? " (TLS)" : " (plain TCP)") + "</p><p>Preferred nickname: " +
-                    htmlText(server.nicknames_.front()) + "</p><p>" +
+                    "</h3><p data-endpoint>" + htmlText(server.host_) + ":" + std::to_string(server.port_) +
+                    (server.ssl_ ? " (TLS)" : " (plain TCP)") + "</p><p>Preferred nickname: <span data-preferred-nick>" +
+                    htmlText(server.nicknames_.front()) + "</span></p><p>" +
                     "<span data-connection-choice>" + (server.desiredConnection_ ? "Connect on startup" : "Stopped") +
                     "</span>" + (server.originalProfile_ ? " · Original server" : "") + "</p>"
                     "<p data-connection-status data-state=\"" + serverConnectionState(server.connectionInfo_) +
@@ -1223,6 +1252,10 @@ namespace SudaGureum
                     "<button type=\"submit\">Retry</button></form>";
                 rows += "<form method=\"post\" action=\"/server/edit\">"
                     "<input type=\"hidden\" name=\"server\" value=\"" + htmlText(server.name_) + "\">"
+                    "<input type=\"hidden\" name=\"original_host\" value=\"" + htmlText(server.host_) + "\">"
+                    "<input type=\"hidden\" name=\"original_port\" value=\"" + std::to_string(server.port_) + "\">"
+                    "<input type=\"hidden\" name=\"original_tls\" value=\"" + (server.ssl_ ? "1" : "0") + "\">"
+                    "<input type=\"hidden\" name=\"original_nickname\" value=\"" + htmlText(server.nicknames_.front()) + "\">"
                     "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">" +
                     serverConnectionFieldsHtml(&server) + "<button type=\"submit\">Save connection settings</button>"
                     "<p>These settings apply on the next connection attempt. Stop and reconnect to apply them immediately.</p></form>";
@@ -1715,7 +1748,13 @@ namespace SudaGureum
                 {
                     webResponse(response, 401, "<p>Sign in to edit a server.</p>"); return true;
                 }
-                if(!request.queries_.empty() || !onlyParameters(request.form_, {"server", "host", "port", "tls", "nickname", "csrf"}) ||
+                const auto &form = request.form_;
+                const auto originals = form.count("original_host") + form.count("original_port") +
+                    form.count("original_tls") + form.count("original_nickname");
+                if(!request.queries_.empty() || !onlyParameters(form, {"server", "host", "port", "tls", "nickname", "csrf",
+                    "original_host", "original_port", "original_tls", "original_nickname"}) ||
+                    (originals != 0 && originals != 4) ||
+                    (form.contains("original_tls") && form.find("original_tls")->second != "0" && form.find("original_tls")->second != "1") ||
                     request.form_.count("server") != 1 || request.form_.count("host") != 1 ||
                     request.form_.count("port") != 1 || request.form_.count("nickname") != 1 || request.form_.count("csrf") != 1 ||
                     (request.form_.contains("tls") && request.form_.find("tls")->second != "1"))
@@ -1728,9 +1767,17 @@ namespace SudaGureum
                 }
                 try
                 {
-                    Users::instance().user(context.userId())->editServer(request.form_.find("server")->second,
-                        request.form_.find("host")->second, request.form_.find("port")->second,
-                        request.form_.contains("tls"), request.form_.find("nickname")->second);
+                    std::optional<User::ConnectionSettings> original;
+                    if(originals) original = User::ConnectionSettings{form.find("original_host")->second, form.find("original_port")->second,
+                        form.find("original_tls")->second == "1", form.find("original_nickname")->second};
+                    if(!Users::instance().user(context.userId())->editServer(form.find("server")->second,
+                        {form.find("host")->second, form.find("port")->second, form.contains("tls"), form.find("nickname")->second},
+                        std::move(original)))
+                    {
+                        webResponse(response, 409, "<p>Another edit changed the same connection setting. "
+                            "Open the current settings before applying your change.</p><p><a href=\"/servers\">Servers</a></p>");
+                        return true;
+                    }
                     redirect(response, "/servers");
                 }
                 catch(const std::out_of_range &)
@@ -1902,7 +1949,9 @@ namespace SudaGureum
                     submissionResponse(response, 401, std::nullopt, "Sign in to continue."); return true;
                 }
                 int64_t knownThrough = 0, knownServers = 0;
-                if(!onlyParameters(request.queries_, {"known_through", "known_servers"}) ||
+                const auto settings = request.queries_.find("settings");
+                if(!onlyParameters(request.queries_, {"known_through", "known_servers", "settings"}) ||
+                    (settings != request.queries_.end() && settings->second != "1") ||
                     !knownBoundary(request.queries_, "known_through", knownThrough) ||
                     !knownBoundary(request.queries_, "known_servers", knownServers))
                 {
@@ -1916,7 +1965,7 @@ namespace SudaGureum
                     rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
                     json.StartObject();
                     writeUnreadSnapshot(json, *user, context, snapshot, knownThrough);
-                    writeServerNames(json, *user, context, knownServers);
+                    writeServerNames(json, *user, context, knownServers, settings != request.queries_.end());
                     json.Key("error"); json.String(""); json.EndObject();
                     webResponse(response, 200, "");
                     response.headers_["Content-Type"] = "application/json; charset=UTF-8";

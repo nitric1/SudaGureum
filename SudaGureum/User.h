@@ -72,7 +72,13 @@ namespace SudaGureum
         void setServerConnection(const std::string &serverName, bool desired);
         void retryServerConnection(const std::string &serverName, const std::string &token);
         void addServer(std::string displayName, std::string host, const std::string &port, bool tls, std::string nickname);
-        void editServer(const std::string &serverName, std::string host, const std::string &port, bool tls, std::string nickname);
+        struct ConnectionSettings
+        {
+            std::string host, port;
+            bool tls;
+            std::string nickname;
+        };
+        bool editServer(const std::string &serverName, ConnectionSettings settings, std::optional<ConnectionSettings> original);
         struct MembershipInfo
         {
             enum State { Joining, Joined, Refused, Leaving, Archived, Stopped };

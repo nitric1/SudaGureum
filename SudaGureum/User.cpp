@@ -215,14 +215,13 @@ namespace SudaGureum
         if(!servers_.insert(std::move(profile)).second) throw std::runtime_error("Server profile key is already in use");
     }
 
-    void User::editServer(const std::string &serverName, std::string host, const std::string &port, bool tls, std::string nickname)
+    bool User::editServer(const std::string &serverName, ConnectionSettings settings, std::optional<ConnectionSettings> original)
     {
-        const auto number = validateIrcConnectionSettings(host, port, nickname);
-        auto completed = std::make_shared<std::promise<void>>();
+        auto completed = std::make_shared<std::promise<bool>>();
         auto phase = std::make_shared<std::atomic<int>>(0);
         auto result = completed->get_future();
-        ircClientPool_.dispatch([self = shared_from_this(), serverName, host = std::move(host), number, tls,
-            nicknames = std::vector<std::string>{std::move(nickname)}, completed, phase]() mutable
+        ircClientPool_.dispatch([self = shared_from_this(), serverName, settings = std::move(settings),
+            original = std::move(original), completed, phase]() mutable
         {
             int queued = 0;
             if(!phase->compare_exchange_strong(queued, 1)) return;
@@ -232,6 +231,25 @@ namespace SudaGureum
                 const auto server = self->servers_.find(serverName);
                 if(server == self->servers_.end() || server->name_ != serverName)
                     throw std::out_of_range("Server profile not found");
+                if(original)
+                {
+                    auto merge = [](auto &edited, const auto &before, const auto &current)
+                    {
+                        if(edited == before) edited = current;
+                        return edited == current || before == current;
+                    };
+                    if(!merge(settings.host, original->host, server->host_) ||
+                        !merge(settings.port, original->port, std::to_string(server->port_)) ||
+                        !merge(settings.tls, original->tls, server->ssl_) ||
+                        !merge(settings.nickname, original->nickname, server->nicknames_.front()))
+                    {
+                        completed->set_value(false);
+                        return;
+                    }
+                }
+                auto &[host, port, tls, nickname] = settings;
+                const auto number = validateIrcConnectionSettings(host, port, nickname);
+                std::vector<std::string> nicknames{std::move(nickname)};
                 // Prepare both copies before persistence; failed writes leave the live and next attempts unchanged.
                 auto nextHost = host;
                 auto nextNicknames = nicknames;
@@ -244,7 +262,7 @@ namespace SudaGureum
                 });
                 assert(modified);
                 if(client) client->configureNextConnection(std::move(nextHost), number, std::move(nextNicknames), tls);
-                completed->set_value();
+                completed->set_value(true);
             }
             catch(...) { completed->set_exception(std::current_exception()); }
         });
@@ -254,7 +272,7 @@ namespace SudaGureum
             if(phase->compare_exchange_strong(queued, 2))
                 throw std::runtime_error("IRC settings request timed out");
         }
-        result.get();
+        return result.get();
     }
 
     ChannelRecord User::joinServerChannel(const std::string &serverName, const std::string &channel, const std::string &key)

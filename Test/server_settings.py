@@ -63,6 +63,18 @@ def edit_profile(executable, directory):
             def post(fields):
                 return request("POST", "/server/edit", fields, cookie)
 
+            # Both forms were opened before either save, without an intervening browser poll.
+            original = dict(original_host="127.0.0.1", original_port=str(old.port), original_tls="0",
+                            original_nickname="OtherNick")
+            stale = dict(csrf=token, server=key, host="127.0.0.1", port=str(old.port), nickname="OtherNick", **original)
+            check(post(dict(stale, port=str(new.port)))[0] == 303, "First edit failed")
+            check(post(dict(stale, nickname="SecondNick"))[0] == 303, "Independent stale edit failed")
+            check(saved_endpoint(archive, key) == ("127.0.0.1", new.port, 0, "SecondNick"), "Stale edit reverted port")
+            check(post(dict(stale, nickname="ThirdNick", tls="1"))[0] == 409, "Conflicting stale edit accepted")
+            check(saved_endpoint(archive, key) == ("127.0.0.1", new.port, 0, "SecondNick"), "Partial conflict write")
+            check(post(dict(csrf=token, server=key, host="127.0.0.1", port=str(old.port),
+                            nickname="OtherNick"))[0] == 303, "Could not restore test settings")
+
             check(request("POST", "/server/edit", form)[0] == 401, "Signed-out edit accepted")
             for changes, expected in ((dict(csrf="wrong"), 403), (dict(server="unknown"), 404),
                                       (dict(port="bad"), 400), (dict(nickname="bad nick"), 400)):
