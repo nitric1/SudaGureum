@@ -45,6 +45,7 @@ namespace SudaGureum
     public:
         struct Server : UserServerInfo
         {
+            std::string label_; // Assigned when taking the account's server snapshot.
             std::weak_ptr<IrcClient> ircClient_;
             ChannelCatalog catalog_;
             IrcClient::ConnectionInfo connectionInfo_;

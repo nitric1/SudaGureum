@@ -58,9 +58,19 @@ namespace SudaGureum
     {
         std::lock_guard<std::mutex> lock(serversLock_);
         auto snapshot = servers_;
+        std::set<std::string> usedLabels, duplicates;
+        for(const auto &server : snapshot)
+            if(!usedLabels.insert(server.displayName_).second) duplicates.insert(server.displayName_);
         for(auto it = snapshot.begin(); it != snapshot.end(); ++it)
-            snapshot.modify(it, [](Server &server)
+            snapshot.modify(it, [&](Server &server)
             {
+                server.label_ = server.displayName_;
+                if(duplicates.contains(server.displayName_))
+                {
+                    server.label_ += std::format(" ({}:{})", server.host_, server.port_);
+                    // Profiles may even share an endpoint, or a user may have named another profile like this label.
+                    while(!usedLabels.insert(server.label_).second) server.label_ += " [" + server.name_ + "]";
+                }
                 if(auto client = server.ircClient_.lock()) server.connectionInfo_ = client->connectionInfo();
                 else server.connectionInfo_ = {server.desiredConnection_ ? IrcClient::ConnectionInfo::Connecting :
                     IrcClient::ConnectionInfo::Stopped, {}};

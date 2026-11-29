@@ -629,7 +629,7 @@ namespace SudaGureum
         snapshot.revision_ = ++unreadRevision_;
         count = std::min(count, size_t(100));
         if(count == 0 || (beforeId && *beforeId <= 0)) return snapshot;
-        SQLite::Statement query(db_, "SELECT message.idx, saved.idx, profile.displayName,"
+        SQLite::Statement query(db_, "SELECT message.idx, saved.idx, saved.serverName,"
             " saved.channel, message.nickname, message.message FROM Log message"
             " JOIN Channel saved ON saved.userId = message.userId AND saved.serverName = message.serverName"
             " AND saved.channel = message.channel"

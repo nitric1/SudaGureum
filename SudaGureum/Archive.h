@@ -35,7 +35,7 @@ namespace SudaGureum
     {
         int64_t id_;
         int64_t channelId_;
-        std::string displayName_;
+        std::string serverName_;
         std::string channel_;
         std::string nickname_;
         std::string message_;

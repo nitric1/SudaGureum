@@ -15,6 +15,7 @@ from channel_routing import response_json
 from channel_unread import acknowledge, row_id
 from multiple_servers import Network, add_profile, join_dev, send_message, unread
 from server_connections import checked_control
+from server_profiles import rename
 from stage1_integration import certificate, check
 from stage1_send import Peer, csrf
 from stage2_integration import eventually, ping
@@ -108,6 +109,25 @@ def mention_case(executable, directory, browser_channel):
             token = csrf(cookie)
             eventually(lambda: len(list_mentions(cookie)) == 55, "Unexpected offline mentions")
             checked_control(cookie, token, other, "stop")
+            check(rename(cookie, token, other, original)[0] == 303, "Could not reuse a display name")
+            labels = {first: f"{original} ({values['irc_host']}:{a.port})", second: f"{original} (127.0.0.1:{b.port})"}
+            check(all(label.startswith(labels[channel] + " / #dev") for channel, _, _, label in list_mentions(cookie)),
+                  "Duplicate profile names made mention links ambiguous")
+            for path in ("/unread-channels", "/channels"):
+                listing = page(cookie, path)
+                for label in labels.values():
+                    check(label in listing, ("Missing disambiguated label", path, label))
+            for cid, key in ((first, original), (second, other)):
+                label = f'<span data-server-label="{key}">{labels[cid]}</span>'
+                history = page(cookie, "/history?channel=" + cid)
+                check(f"<h2>{label} / #dev" in history and f"Send to #dev on {label}" in history,
+                      "History or composer lost the profile identity")
+            same_endpoint = dict(csrf=token, server=other, host=values["irc_host"], port=str(a.port), nickname="OtherNick")
+            check(request("POST", "/server/edit", same_endpoint, cookie)[0] == 303, "Could not share an endpoint")
+            profiles = response_json(cookie, "/unread")["server_names"]
+            check(len({s["label"] for s in profiles}) == 2 and all(s["name"] == original for s in profiles),
+                  "Matching endpoints lost their identity or changed the editable name")
+            check(rename(cookie, token, other, "Network B")[0] == 303, "Could not restore the unique display name")
             saved = list_mentions(cookie)
             expected = {row_id(archive, text) for text in
                         [partial, target_text, new_nick, "OtherNick: keep on B"] + [f"New[Nick]: page {i}" for i in range(51)]}

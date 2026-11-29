@@ -282,13 +282,14 @@ namespace SudaGureum
         }
       }
     }
-    const labels = new Map(names.map(server => [server.key, server.name]));
+    const profiles = new Map(names.map(server => [server.key, server]));
     for (const label of document.querySelectorAll('[data-server-label]')) {
-      const name = labels.get(label.dataset.serverLabel);
+      const profile = profiles.get(label.dataset.serverLabel);
+      const name = profile?.label ?? profile?.name;
       if (name !== undefined && label.textContent !== name) { beforeChange(); label.textContent = name; }
     }
     for (const input of serverList?.querySelectorAll('input[name="display_name"]') || []) {
-      const name = labels.get(input.form.elements.server.value);
+      const name = profiles.get(input.form.elements.server.value)?.name;
       if (name === undefined || input.defaultValue === name) continue;
       if (input.value === input.defaultValue) input.value = name;
       input.defaultValue = name;
@@ -907,7 +908,14 @@ namespace SudaGureum
 
         std::string serverLabelHtml(const User::Server &server)
         {
-            return "<span data-server-label=\"" + htmlText(server.name_) + "\">" + htmlText(server.displayName_) + "</span>";
+            return "<span data-server-label=\"" + htmlText(server.name_) + "\">" + htmlText(server.label_) + "</span>";
+        }
+
+        void writeServerLabel(rapidjson::Writer<rapidjson::StringBuffer> &json, const User::Server &server)
+        {
+            json.Key("key"); json.String(server.name_);
+            json.Key("name"); json.String(server.displayName_);
+            if(server.label_ != server.displayName_) { json.Key("label"); json.String(server.label_); }
         }
 
         std::string channelListRowHtml(const UserContext &context, const User::Server &server,
@@ -989,8 +997,7 @@ namespace SudaGureum
             for(const auto &server : servers)
             {
                 json.StartObject();
-                json.Key("key"); json.String(server.name_);
-                json.Key("name"); json.String(server.displayName_);
+                writeServerLabel(json, server);
                 json.EndObject();
             }
             json.EndArray();
@@ -1013,18 +1020,22 @@ namespace SudaGureum
                 else webResponse(response, 400, "<p>Invalid mention cursor.</p><p><a href=\"/mentions\">Unread mentions</a></p>");
                 return true;
             }
-            const auto snapshot = Users::instance().user(context.userId())->archive().unreadMentions(50,
+            const auto user = Users::instance().user(context.userId());
+            const auto snapshot = user->archive().unreadMentions(50,
                 before ? std::optional(before) : std::nullopt);
+            const auto servers = user->servers();
             std::string rows;
             for(const auto &mention : snapshot.mentions_)
             {
+                const auto server = servers.find(mention.serverName_);
+                if(server == servers.end()) continue;
                 const auto id = std::to_string(mention.id_);
                 const auto channel = std::to_string(mention.channelId_);
                 const auto action = ircActionText(mention.message_);
                 const auto preview = action ? "* " + htmlText(mention.nickname_) + htmlText(*action) :
                     htmlText(mention.nickname_) + ": " + htmlText(mention.message_);
                 rows += "<li data-message-id=\"" + id + "\" data-channel-id=\"" + channel + "\"><a href=\"/history?channel=" +
-                    channel + "&amp;message=" + id + "#message-" + id + "\">" + htmlText(mention.displayName_) + " / " +
+                    channel + "&amp;message=" + id + "#message-" + id + "\">" + htmlText(server->label_) + " / " +
                     htmlText(mention.channel_) + " — " + preview + "</a></li>";
             }
             const std::string older = snapshot.more_ ? "/mentions?before=" + std::to_string(snapshot.mentions_.back().id_) : "";
@@ -1134,8 +1145,7 @@ namespace SudaGureum
             for(const auto &server : servers)
             {
                 json.StartObject();
-                json.Key("key"); json.String(server.name_);
-                json.Key("name"); json.String(server.displayName_);
+                writeServerLabel(json, server);
                 json.Key("desired_connection"); json.Bool(server.desiredConnection_);
                 json.Key("connection_state"); json.String(serverConnectionState(server.connectionInfo_));
                 json.Key("connection_status"); json.String(serverConnectionStatus(server.connectionInfo_));
