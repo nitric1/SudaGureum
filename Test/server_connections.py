@@ -3,9 +3,11 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import os
 from pathlib import Path
 import socket
 import sqlite3
+import subprocess
 import tempfile
 import threading
 import uuid
@@ -52,7 +54,24 @@ def twice(sessions, server, action):
             future.result()
 
 
-def stop_resume(executable, directory, certs):
+def browser_controls(browser_channel, cookie, server, irc, key):
+    connections = len(irc.connections)
+    first_frame = len(irc.frames)
+    command = ["node", Path(__file__).with_suffix(".cjs"), browser_channel, server]
+    subprocess.run(command, env=dict(os.environ, SUDA_TEST_SESSION=cookie), check=True, timeout=60)
+    eventually(lambda: len(irc.connections) > connections and irc.connections[-1] in irc.closed,
+               "The browser's Stop did not close the resumed connection")
+    with irc.changed:
+        check(not irc.changed.wait_for(lambda: len(irc.connections) > connections + 1, timeout=3.6),
+              "Duplicate browser controls opened extra connections")
+        frames = [line for _, line in irc.frames[first_frame:]]
+        check(frames.count("NICK :Collector") == 1, "Duplicate registration from two tabs")
+        check(sorted(line for line in frames if line.startswith("JOIN ")) == sorted(["JOIN :#send", "JOIN #private :" + key]),
+              "The wire did not show exactly one JOIN for each desired channel")
+    print("PASS: duplicate Connect and Stop from two Chrome tabs produce one registration and one keyed resume")
+
+
+def stop_resume(executable, directory, certs, browser_channel=None):
     irc = ControlIrc()
     try:
         values = prepare(executable, directory, irc, certs, "#send")
@@ -136,6 +155,8 @@ def stop_resume(executable, directory, certs):
             with irc.changed:
                 check(not irc.changed.wait_for(lambda: len(irc.connections) > 3, timeout=3.6),
                       "Scheduled retry survived Stop")
+            if browser_channel:
+                browser_controls(browser_channel, cookie, server, irc, key)
     finally:
         irc.close()
     print("PASS: durable Stop, duplicate controls, queued sends, gaps, keyed resume and canceled registration/retry")
@@ -144,8 +165,9 @@ def stop_resume(executable, directory, certs):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
+    parser.add_argument("--browser-channel")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="sudagureum-connections-") as temp:
         directory = Path(temp)
         certificate(directory, "openssl")
-        stop_resume(args.executable.resolve(), directory, directory)
+        stop_resume(args.executable.resolve(), directory, directory, args.browser_channel)
