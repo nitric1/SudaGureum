@@ -2,7 +2,7 @@ const {chromium} = require('playwright');
 const {expect} = require('playwright/test');
 
 async function run() {
-    const [channel, a, b] = process.argv.slice(2);
+    const [channel, a, b, scenario] = process.argv.slice(2);
     const browser = await chromium.launch({channel});
     try {
         const context = await browser.newContext({ignoreHTTPSErrors: true});
@@ -20,6 +20,28 @@ async function run() {
         const aControl = row(control, a);
         const label = aView.locator('[data-connection-status]');
         const retry = aView.getByRole('button', {name: 'Retry', exact: true});
+        if (scenario === 'transitions') {
+            const diagnostic = aView.locator('[data-connection-diagnostic]');
+            const healthy = row(view, b);
+            await view.bringToFront();
+            for (const [status, next] of [['Connecting', 'connecting'], ['Connected', 'connected'],
+                                         ['Waiting to retry', 'waiting'], ['Needs attention', null]]) {
+                await expect(label).toHaveText(status, {timeout: 15000});
+                await expect(healthy.locator('[data-connection-status]')).toHaveText('Connected');
+                await expect(healthy.locator('[data-connection-diagnostic]')).toHaveText('');
+                if (status === 'Waiting to retry') {
+                    await expect(diagnostic).toContainText(/retrying automatically/i);
+                    await expect(retry).toBeVisible();
+                } else if (status === 'Needs attention') {
+                    await expect(diagnostic).toContainText(/TLS certificate verification failed/i);
+                    await expect(retry).toBeVisible();
+                } else {
+                    await expect(retry).toBeHidden();
+                }
+                if (next) console.log(next);
+            }
+            return;
+        }
         const failure = aView.locator('form[action="/server/retry"] [name="retry_token"]');
         const draft = aView.locator('form[action="/server/edit"] [name="nickname"]');
         await expect(label).toHaveText('Needs attention');

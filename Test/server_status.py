@@ -5,6 +5,8 @@ from contextlib import closing
 import os
 from pathlib import Path
 import queue
+import socket
+import ssl
 import subprocess
 import tempfile
 import time
@@ -21,7 +23,7 @@ from stage2_integration import eventually
 from stage3_auth import login, request, sign_out
 from stage3_history import prepare
 from stage3_setup import PASSWORD
-from stage5_collection import application
+from stage5_collection import RecoveryIrc, application
 from stage5_reconnect import expect_status, wait_https
 
 
@@ -121,6 +123,48 @@ def diagnostics(executable, directory, certs, browser_channel):
     print("PASS: registration, transient and terminal failures, private diagnostics, independent server and startup")
 
 
+def browser_transitions(executable, directory, certs, browser_channel):
+    directory.mkdir()
+    certificate(directory, "openssl")
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(directory / "cert.pem", directory / "key.pem")
+    handshakes = []
+    tls.set_servername_callback(lambda sock, name, context: handshakes.append(name))
+    with closing(RegistrationIrc()) as a, closing(Network()) as b, closing(RecoveryIrc(tls_context=tls)) as untrusted, \
+            socket.socket() as offline:
+        offline.bind(("127.0.0.1", 0))  # Reserve an endpoint that refuses connections until the browser sees Retry.
+        values = prepare(executable, directory, a, certs, "#send")
+        values.update(irc_ca_file=str(certs / "cert.pem"), irc_connect_timeout_sec="90")
+        key = values["irc_server_name"]
+        with application(executable, directory, values):
+            wait_https()
+            cookie = login(values)
+            token = csrf(cookie)
+            other = add_profile(cookie, token, b.port, Path(values["data_path"]) / "Archive.db")
+            checked_control(cookie, token, other, "connect")
+            b.wait_registered("OtherNick")
+            held = a.held.get(timeout=5)
+            command = ["node", Path(__file__).with_suffix(".cjs"), browser_channel, key, other, "transitions"]
+            env = dict(os.environ, SUDA_TEST_USER=values["user_id"], SUDA_TEST_PASSWORD=PASSWORD)
+            with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, text=True) as browser:
+                try:
+                    check(browser.stdout.readline().strip() == "connecting", "Browser missed delayed registration")
+                    a.welcome(held)
+                    a.wait("Collector", "JOIN :#send")
+                    check(browser.stdout.readline().strip() == "connected", "Browser missed registration")
+                    edit(cookie, token, key, offline.getsockname()[1], "Collector")
+                    held[0].shutdown(socket.SHUT_RDWR)
+                    check(browser.stdout.readline().strip() == "waiting", "Browser missed the transient failure")
+                    edit(cookie, token, key, untrusted.port, "Collector", tls=True)
+                    check(browser.wait(timeout=30) == 0, "Browser missed the certificate failure")
+                finally:
+                    if browser.poll() is None:
+                        browser.kill()
+            check(len(handshakes) == 1 and not untrusted.frames, "Expected one rejected TLS handshake before registration")
+            check(len(b.connections) == 1 and not b.closed, "The healthy server was interrupted")
+    print("PASS: browser follows delayed registration, retry and an untrusted certificate on the affected server")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -130,3 +174,5 @@ if __name__ == "__main__":
         root = Path(temp)
         certificate(root, "openssl")
         diagnostics(args.executable.resolve(), root, root, args.browser_channel)
+        if args.browser_channel:
+            browser_transitions(args.executable.resolve(), root / "transitions", root, args.browser_channel)
