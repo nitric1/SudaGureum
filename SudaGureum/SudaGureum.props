@@ -7,6 +7,9 @@
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile />
+    <Link>
+      <AdditionalDependencies>icu.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
   </ItemDefinitionGroup>
   <ItemGroup />
 </Project>

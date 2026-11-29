@@ -56,11 +56,14 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <icu.h>
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
+#include <unicode/uchar.h>
+#include <unicode/utf8.h>
 #endif
 
 #include <boost/algorithm/string.hpp>

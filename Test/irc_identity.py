@@ -45,8 +45,9 @@ def identity_case(executable, directory, certificates, mapping, accepted, reject
                 check(snapshot(values) == (0, []), "A different nickname began collection")
             irc.send(conn, f":{accepted}!test@localhost JOIN :{channel}\r\n".encode())
             wait_state(values, 1, 0)
-            before = [f"{accepted}: before-nick", f"prefix{accepted}", f"{accepted}-suffix",
-                      f"_{accepted}", f"{rejected}: not this nickname"]
+            matches = [f"{accepted}: before-nick", f"{accepted}：hello", f"“{accepted}”", f"hi\u00a0{accepted}"]
+            before = matches + [f"prefix{accepted}", f"{accepted}-suffix", f"_{accepted}",
+                                f"긴{accepted}", f"{accepted}\u0301", f"{rejected}: not this nickname"]
             for message in before:
                 receive(irc, conn, values, message)
             irc.send(conn, f":{accepted}!test@localhost NICK :Next[Bot]\\^\r\n"
@@ -69,7 +70,7 @@ def identity_case(executable, directory, certificates, mapping, accepted, reject
                   "Confirmed NICK lost or duplicated messages")
             with closing(sqlite3.connect(archive)) as db:
                 mentions = [text for text, in db.execute("SELECT message FROM Log WHERE mention=1 ORDER BY idx")]
-                check(mentions == [before[0], after[0]], (mapping, mentions))
+                check(mentions == matches + [after[0]], (mapping, mentions))
             check(len(irc.connections) == 1, "Nickname confirmation replaced the live connection")
     finally:
         irc.close()

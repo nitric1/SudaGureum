@@ -307,19 +307,27 @@ namespace SudaGureum
     {
         if(!attempt_ || !attempt_->registered_ || nickname_.empty()) return false;
         if(const auto action = ircActionText(message)) message = *action;
-        // RFC nickname characters, their case-folded equivalents and non-ASCII bytes stay in a token.
-        auto nicknameCharacter = [](unsigned char c)
+        auto nicknameCharacter = [](UChar32 c)
         {
-            return c >= 128 || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                (c >= '0' && c <= '9') || std::string_view("-[]\\`_^{}|~").find(c) != std::string_view::npos;
+            if(c < 0) return false;
+            if(c < 128 && std::string_view("-[]\\`_^{}|~").find(static_cast<char>(c)) != std::string_view::npos)
+                return true;
+            return (U_GET_GC_MASK(c) & (U_GC_L_MASK | U_GC_M_MASK | U_GC_N_MASK | U_GC_PC_MASK)) != 0;
         };
-        for(size_t begin = 0; begin < message.size();)
+        bool atBoundary = true;
+        for(size_t offset = 0; offset < message.size();)
         {
-            if(!nicknameCharacter(static_cast<unsigned char>(message[begin]))) { ++begin; continue; }
-            auto end = begin + 1;
-            while(end < message.size() && nicknameCharacter(static_cast<unsigned char>(message[end]))) ++end;
-            if(sameChannel(message.substr(begin, end - begin), nickname_)) return true;
-            begin = end;
+            if(atBoundary && sameChannel(message.substr(offset, nickname_.size()), nickname_))
+            {
+                auto end = offset + nickname_.size();
+                if(end == message.size()) return true;
+                UChar32 next;
+                U8_NEXT(message.data(), end, message.size(), next);
+                if(!nicknameCharacter(next)) return true;
+            }
+            UChar32 current;
+            U8_NEXT(message.data(), offset, message.size(), current);
+            atBoundary = !nicknameCharacter(current);
         }
         return false;
     }
