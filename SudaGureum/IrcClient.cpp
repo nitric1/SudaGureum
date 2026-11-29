@@ -1491,6 +1491,21 @@ namespace SudaGureum
         }
     }
 
+    void IrcClientPool::dispatch(std::function<void()> operation)
+    {
+        asio::post(ioc_, std::move(operation));
+    }
+
+    void IrcClientPool::disconnect(const std::shared_ptr<IrcClient> &client)
+    {
+        // A logical client also owns retries while no transport attempt exists.
+        client->quitReady_ = true;
+        client->retryTimer_.cancel();
+        client->forceClose();
+        std::lock_guard<std::mutex> lock(clientsLock_);
+        clients_.erase(client->connectionId_);
+    }
+
     void IrcClientPool::closed(const std::shared_ptr<IrcClient> &client)
     {
         std::lock_guard<std::mutex> lock(clientsLock_);

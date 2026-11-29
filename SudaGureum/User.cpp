@@ -28,7 +28,8 @@ namespace SudaGureum
             {
                 server.channels_.push_back(channel.channel_);
                 memberships_[{info.name_, channel.channel_}] =
-                    {channel.desiredMembership_ ? MembershipInfo::Joining : MembershipInfo::Archived, {}};
+                    {channel.desiredMembership_ ? (info.desiredConnection_ ? MembershipInfo::Joining : MembershipInfo::Stopped) :
+                        MembershipInfo::Archived, {}};
             }
             if(!servers_.insert(std::move(server)).second)
                 throw std::runtime_error("Saved IRC profiles have duplicate server keys");
@@ -61,6 +62,77 @@ namespace SudaGureum
         ArchiveDB::instance().renameServer(userId_, server->name_, displayName);
         const auto modified = servers_.modify(server, [&displayName](Server &profile) { profile.displayName_.swap(displayName); });
         assert(modified);
+    }
+
+    void User::setServerConnection(const std::string &serverName, bool desired)
+    {
+        auto completed = std::make_shared<std::promise<void>>();
+        auto phase = std::make_shared<std::atomic<int>>(0);
+        auto result = completed->get_future();
+        ircClientPool_.dispatch([self = shared_from_this(), serverName, desired, completed, phase]
+        {
+            int queued = 0;
+            if(!phase->compare_exchange_strong(queued, 1)) return;
+            try
+            {
+                Server profile;
+                {
+                    std::lock_guard<std::mutex> lock(self->serversLock_);
+                    const auto server = self->servers_.find(serverName);
+                    if(server == self->servers_.end() || server->name_ != serverName)
+                        throw std::out_of_range("Server profile not found");
+                    if(server->desiredConnection_ == desired && (desired ? !server->ircClient_.expired() : server->ircClient_.expired()))
+                    {
+                        completed->set_value();
+                        return;
+                    }
+                    // No connection or cancellation work starts until the saved intent succeeds.
+                    ArchiveDB::instance().setServerConnection(self->userId_, serverName, desired);
+                    self->servers_.modify(server, [desired](Server &value) { value.desiredConnection_ = desired; });
+                    profile = *server;
+                }
+                if(!desired)
+                {
+                    // Keep this client selected through disconnect so its outcomes and collection boundary settle once.
+                    if(auto client = profile.ircClient_.lock()) self->ircClientPool_.disconnect(client);
+                    {
+                        std::lock_guard<std::mutex> lock(self->collectionStateLock_);
+                        for(const auto &record : profile.catalog_.channels_)
+                        {
+                            self->sendAvailability_[{serverName, record.channel_}] = false;
+                            self->memberships_[{serverName, record.channel_}] =
+                                {record.desiredMembership_ ? MembershipInfo::Stopped : MembershipInfo::Archived, {}};
+                            self->markTopicStale(serverName, record.channel_);
+                        }
+                    }
+                    std::lock_guard<std::mutex> lock(self->serversLock_);
+                    self->servers_.modify(self->servers_.find(serverName), [](Server &value) { value.ircClient_.reset(); });
+                }
+                else
+                {
+                    {
+                        std::lock_guard<std::mutex> lock(self->collectionStateLock_);
+                        for(const auto &record : profile.catalog_.channels_)
+                            self->memberships_[{serverName, record.channel_}] =
+                                {record.desiredMembership_ ? MembershipInfo::Joining : MembershipInfo::Archived, {}};
+                    }
+                    auto client = self->ircClientPool_.connect(profile.host_, profile.port_, profile.encoding_,
+                        profile.nicknames_, profile.ssl_, profile.connectionOptions_,
+                        [self](IrcClient &irc) { self->onIrcClientCreate(irc); });
+                    std::lock_guard<std::mutex> lock(self->serversLock_);
+                    self->servers_.modify(self->servers_.find(serverName), [&client](Server &value) { value.ircClient_ = client; });
+                }
+                completed->set_value();
+            }
+            catch(...) { completed->set_exception(std::current_exception()); }
+        });
+        if(result.wait_for(std::chrono::seconds(5)) != std::future_status::ready)
+        {
+            int queued = 0;
+            if(phase->compare_exchange_strong(queued, 2))
+                throw std::runtime_error("IRC connection request timed out");
+        }
+        result.get();
     }
 
     ChannelRecord User::joinChannel(const std::string &channel, const std::string &key)
@@ -713,7 +785,8 @@ namespace SudaGureum
             markTopicStale(info->name_, channel);
             ++ membershipGenerations_[{info->name_, channel}];
             memberships_[{info->name_, channel}] = record.desiredMembership_ ?
-                MembershipInfo{MembershipInfo::Joining, "Waiting for the IRC connection."} :
+                (info->desiredConnection_ ? MembershipInfo{MembershipInfo::Joining, "Waiting for the IRC connection."} :
+                    MembershipInfo{MembershipInfo::Stopped, {}}) :
                 MembershipInfo{MembershipInfo::Archived, {}};
         }
     }

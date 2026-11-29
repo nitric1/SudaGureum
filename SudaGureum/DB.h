@@ -14,6 +14,7 @@ namespace SudaGureum
     public:
         UserServerInfoSet initializeServers(const std::string &userId, const UserServerInfo &seed);
         void renameServer(const std::string &userId, const std::string &serverName, const std::string &displayName);
+        void setServerConnection(const std::string &userId, const std::string &serverName, bool desired);
         ChannelCatalog loadChannels(const std::string &userId, const std::string &serverName);
         ChannelRecord selectChannel(const std::string &userId, const std::string &serverName, const std::string &channel,
             const std::string &key);

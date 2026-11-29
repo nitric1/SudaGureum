@@ -743,6 +743,7 @@ namespace SudaGureum
             case User::MembershipInfo::Refused: return "Join refused: " + info.reason_;
             case User::MembershipInfo::Leaving: return "Leaving";
             case User::MembershipInfo::Archived: return "Archived";
+            case User::MembershipInfo::Stopped: return "Server stopped";
             default: return info.reason_.empty() ? "Joining" : "Joining: " + info.reason_ + " Retrying automatically.";
             }
         }
@@ -871,7 +872,13 @@ namespace SudaGureum
                     "<input type=\"hidden\" name=\"server\" value=\"" + htmlText(server.name_) + "\">"
                     "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
                     "<p><label>Display name <input name=\"display_name\" value=\"" + htmlText(server.displayName_) + "\" required></label></p>"
-                    "<button type=\"submit\">Save name</button></form></li>";
+                    "<button type=\"submit\">Save name</button></form>";
+                for(const auto &action : {std::string("connect"), std::string("stop")})
+                    rows += "<form method=\"post\" action=\"/server/" + action + "\">"
+                        "<input type=\"hidden\" name=\"server\" value=\"" + htmlText(server.name_) + "\">"
+                        "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
+                        "<button type=\"submit\">" + (action == "connect" ? "Connect" : "Stop") + "</button></form>";
+                rows += "</li>";
             }
             return "<h2>Servers</h2><ul id=\"server-list\">" + rows +
                 "</ul><p><a href=\"/channels\">Channels</a></p><script src=\"/channels.js\" defer></script>";
@@ -1309,6 +1316,36 @@ namespace SudaGureum
                 { webResponse(response, 503, "<p>The server name could not be saved. Try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 return true;
             });
+        for(const auto &operation : {std::pair<std::string, bool>{"connect", true}, {"stop", false}})
+            server.registerResourceProcessor("/server/" + operation.first,
+                [desired = operation.second](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+                {
+                    if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                    UserContext context;
+                    if(!context.authorize(requestSession(request)))
+                    {
+                        webResponse(response, 401, "<p>Sign in to control a server connection.</p>"); return true;
+                    }
+                    if(!request.queries_.empty() || !onlyParameters(request.form_, {"server", "csrf"}) ||
+                        request.form_.count("server") != 1 || request.form_.count("csrf") != 1)
+                    {
+                        webResponse(response, 400, "<p>Provide one server.</p><p><a href=\"/servers\">Servers</a></p>"); return true;
+                    }
+                    if(request.form_.find("csrf")->second != context.csrfToken())
+                    {
+                        webResponse(response, 403, "<p>The server form has expired. Refresh and try again.</p>"); return true;
+                    }
+                    try
+                    {
+                        Users::instance().user(context.userId())->setServerConnection(request.form_.find("server")->second, desired);
+                        redirect(response, "/servers");
+                    }
+                    catch(const std::out_of_range &)
+                    { webResponse(response, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                    catch(const std::exception &)
+                    { webResponse(response, 503, "<p>The connection choice could not be applied. Refresh and try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                    return true;
+                });
         server.registerResourceProcessor("/channels",
             [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {

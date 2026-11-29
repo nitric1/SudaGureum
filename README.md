@@ -35,6 +35,7 @@ Integration tests require Python 3, OpenSSL on PATH, and an unused HTTPS port 44
 python -B Test/stage1_integration.py <executable>
 python -B Test/archive_startup.py <executable>
 python -B Test/server_profiles.py <executable>
+python -B Test/server_connections.py <executable>
 python -B Test/channel_list.py <executable>
 python -B Test/channel_routing.py <executable>
 python -B Test/channel_join.py <executable>

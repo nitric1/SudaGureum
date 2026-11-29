@@ -308,6 +308,8 @@ namespace SudaGureum
         std::weak_ptr<IrcClient> connect(const std::string &host, uint16_t port, std::string encoding,
             std::vector<std::string> nicknames, bool ssl, const IrcClient::ConnectionOptions &options,
             std::function<void (IrcClient &)> constructCb);
+        void dispatch(std::function<void()> operation);
+        void disconnect(const std::shared_ptr<IrcClient> &client); // Called on the IRC worker.
         void closeAll();
 
     private:
