@@ -25,7 +25,7 @@ The configured `data_path` contains `User.db` for the web account and `Archive.d
 
 Use the Servers page to add an IRC server, connect it and join channels. Each new server starts stopped. Changes to the host, port, TLS setting or nickname take effect on the next connection attempt. To apply them immediately, stop and reconnect the server. You can read saved history while its server is stopped.
 
-The Servers page shows the state and failure reason for each connection. Temporary outages retry automatically. A certificate verification failure or a refused nickname requires attention to that profile.
+The Servers page shows the state and failure reason for each connection. Temporary outages retry automatically. For a certificate verification failure or a refused nickname, correct the affected profile or its trust settings and select Retry. You can also select Retry during a temporary outage to reconnect immediately.
 
 For unattended rejoin, `Archive.db` stores channel keys as readable text in the `ChannelKey` table. Restrict access to the data directory and its backups.
 
@@ -43,6 +43,7 @@ python -B Test/server_connections.py <executable>
 python -B Test/multiple_servers.py <executable>
 python -B Test/server_settings.py <executable>
 python -B Test/server_status.py <executable>
+python -B Test/server_retry.py <executable>
 python -B Test/channel_list.py <executable>
 python -B Test/channel_routing.py <executable>
 python -B Test/channel_join.py <executable>
@@ -94,6 +95,7 @@ python -B Test/stage3_browser.py <executable>
 python -B Test/channel_routing.py <executable> --browser-channel chrome
 python -B Test/multiple_servers.py <executable> --browser-channel chrome
 python -B Test/server_status.py <executable> --browser-channel chrome
+python -B Test/server_retry.py <executable> --browser-channel chrome
 python -B Test/channel_join.py <executable> --browser-channel chrome
 python -B Test/keyed_join.py <executable> --browser-channel chrome
 python -B Test/channel_part.py <executable> --browser-channel chrome

@@ -69,6 +69,7 @@ namespace SudaGureum
         ServerSet servers() const;
         void renameServer(const std::string &serverName, std::string displayName);
         void setServerConnection(const std::string &serverName, bool desired);
+        void retryServerConnection(const std::string &serverName, const std::string &token);
         void addServer(std::string displayName, std::string host, const std::string &port, bool tls, std::string nickname);
         void editServer(const std::string &serverName, std::string host, const std::string &port, bool tls, std::string nickname);
         struct MembershipInfo

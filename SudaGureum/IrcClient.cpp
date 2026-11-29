@@ -234,18 +234,45 @@ namespace SudaGureum
         return connectionInfo_;
     }
 
-    void IrcClient::updateConnection(ConnectionInfo::State state, std::string diagnostic)
+    void IrcClient::updateConnection(ConnectionInfo::State state, std::string diagnostic, std::string retryToken)
     {
         std::lock_guard<std::mutex> lock(connectionInfoLock_);
-        connectionInfo_ = {state, std::move(diagnostic)};
+        connectionInfo_ = {state, std::move(diagnostic), std::move(retryToken)};
     }
 
     void IrcClient::failConnection(bool attention, std::string diagnostic)
     {
-        needsAttention_ = attention;
-        Log::instance().warn("IrcClient[{}]: {}", connectionId_, diagnostic);
-        updateConnection(attention ? ConnectionInfo::NeedsAttention : ConnectionInfo::WaitingToRetry, std::move(diagnostic));
+        publishConnectionFailure(attention, std::move(diagnostic));
         forceClose();
+    }
+
+    void IrcClient::publishConnectionFailure(bool attention, std::string diagnostic)
+    {
+        needsAttention_ = attention;
+        ++retryGeneration_;
+        retryTimer_.cancel();
+        std::array<uint8_t, 16> bytes;
+        std::string token = std::format("{}-{}-", connectionId_, retryGeneration_);
+        if(fillSecureRandomBytes(bytes))
+            for(const auto byte : bytes) token += std::format("{:02x}", byte);
+        else
+            token += std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+        Log::instance().warn("IrcClient[{}]: {}", connectionId_, diagnostic);
+        updateConnection(attention ? ConnectionInfo::NeedsAttention : ConnectionInfo::WaitingToRetry,
+            std::move(diagnostic), std::move(token));
+    }
+
+    void IrcClient::retryConnection(const std::string &token)
+    {
+        if(quitReady_ || !closed_ || token.empty()) return;
+        const auto info = connectionInfo();
+        if((info.state_ != ConnectionInfo::WaitingToRetry && info.state_ != ConnectionInfo::NeedsAttention) ||
+            info.retryToken_ != token) return;
+        ++retryGeneration_;
+        retryTimer_.cancel();
+        // An explicit retry also picks up corrected CA contents and system trust roots.
+        tlsContext_.reset();
+        startAttempt();
     }
 
     bool IrcClient::sameChannel(std::string_view lhs, std::string_view rhs) const
@@ -527,13 +554,6 @@ namespace SudaGureum
     void IrcClient::connect(const std::string &host, uint16_t port, std::string encoding,
         std::vector<std::string> nicknames, bool ssl, const ConnectionOptions &options)
     {
-        if(nicknames.empty() || nicknames[0].empty())
-        {
-            needsAttention_ = true;
-            updateConnection(ConnectionInfo::NeedsAttention, "No preferred nickname is configured.");
-            return;
-        }
-
         encoding_ = std::move(encoding);
         connectionOptions_ = options;
         configureNextConnection(host, port, std::move(nicknames), ssl);
@@ -569,6 +589,11 @@ namespace SudaGureum
         try
         {
             host_ = nextHost_; port_ = nextPort_; nicknameCandidates_ = nextNicknames_;
+            if(nicknameCandidates_.empty() || nicknameCandidates_.front().empty())
+            {
+                failConnection(true, "No preferred nickname is configured.");
+                return;
+            }
             // Trust settings are unchanged by profile edits, so keep a prepared TLS context across retries.
             if(nextSsl_ && !tlsContext_) tlsContext_ = TcpSslSocket::clientContext(connectionOptions_.caFile_);
             preparingTls = false;
@@ -802,6 +827,7 @@ namespace SudaGureum
         if(quitReady_)
             return;
         quitReady_ = true;
+        ++retryGeneration_;
         updateConnection(ConnectionInfo::Stopped);
         retryTimer_.cancel();
         cancelJoinRequests();
@@ -827,7 +853,7 @@ namespace SudaGureum
             return;
         if(quitReady_) updateConnection(ConnectionInfo::Stopped);
         else if(const auto state = connectionInfo().state_; state == ConnectionInfo::Connecting || state == ConnectionInfo::Connected)
-            updateConnection(ConnectionInfo::WaitingToRetry, "The IRC connection was interrupted. Retrying automatically.");
+            publishConnectionFailure(false, "The IRC connection was interrupted. Retrying automatically.");
         closed_ = true;
         connected_ = false;
         responseTimer_.cancel();
@@ -1566,6 +1592,7 @@ namespace SudaGureum
     {
         // A logical client also owns retries while no transport attempt exists.
         client->quitReady_ = true;
+        ++client->retryGeneration_;
         client->updateConnection(IrcClient::ConnectionInfo::Stopped);
         client->retryTimer_.cancel();
         client->forceClose();
@@ -1587,9 +1614,10 @@ namespace SudaGureum
             if(client->needsAttention_) return;
             // Retain one logical client; only its inactive attempt is replaced after the delay.
             client->retryTimer_.expires_after(std::chrono::seconds(3));
-            client->retryTimer_.async_wait([this, client](const std::error_code &ec)
+            const auto generation = ++client->retryGeneration_;
+            client->retryTimer_.async_wait([this, client, generation](const std::error_code &ec)
             {
-                if(ec || stopping_ || client->quitReady_) return;
+                if(ec || stopping_ || client->quitReady_ || generation != client->retryGeneration_) return;
                 client->startAttempt();
             });
         }

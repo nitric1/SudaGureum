@@ -160,6 +160,39 @@ namespace SudaGureum
         return requestChannelJoin(original->name_, std::nullopt, channel, key);
     }
 
+    void User::retryServerConnection(const std::string &serverName, const std::string &token)
+    {
+        auto completed = std::make_shared<std::promise<void>>();
+        auto phase = std::make_shared<std::atomic<int>>(0);
+        auto result = completed->get_future();
+        ircClientPool_.dispatch([self = shared_from_this(), serverName, token, completed, phase]
+        {
+            int queued = 0;
+            if(!phase->compare_exchange_strong(queued, 1)) return;
+            try
+            {
+                std::shared_ptr<IrcClient> client;
+                {
+                    std::lock_guard<std::mutex> lock(self->serversLock_);
+                    const auto server = self->servers_.find(serverName);
+                    if(server == self->servers_.end() || server->name_ != serverName)
+                        throw std::out_of_range("Server profile not found");
+                    if(server->desiredConnection_) client = server->ircClient_.lock();
+                }
+                if(client) client->retryConnection(token);
+                completed->set_value();
+            }
+            catch(...) { completed->set_exception(std::current_exception()); }
+        });
+        if(result.wait_for(std::chrono::seconds(5)) != std::future_status::ready)
+        {
+            int queued = 0;
+            if(phase->compare_exchange_strong(queued, 2))
+                throw std::runtime_error("IRC retry request timed out");
+        }
+        result.get();
+    }
+
     void User::addServer(std::string displayName, std::string host, const std::string &port, bool tls, std::string nickname)
     {
         validateServerDisplayName(displayName);

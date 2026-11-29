@@ -26,8 +26,10 @@ namespace SudaGureum
             enum State { Stopped, Connecting, Connected, WaitingToRetry, NeedsAttention };
             State state_ = Stopped;
             std::string diagnostic_;
+            std::string retryToken_;
         };
         ConnectionInfo connectionInfo() const;
+        void retryConnection(const std::string &token); // Called on the IRC worker.
 
         struct Participant
         {
@@ -229,8 +231,9 @@ namespace SudaGureum
         void connect(const std::string &host, uint16_t port, std::string encoding,
             std::vector<std::string> nicknames, bool ssl, const ConnectionOptions &options);
         void startAttempt();
-        void updateConnection(ConnectionInfo::State state, std::string diagnostic = {});
+        void updateConnection(ConnectionInfo::State state, std::string diagnostic = {}, std::string retryToken = {});
         void failConnection(bool attention, std::string diagnostic);
+        void publishConnectionFailure(bool attention, std::string diagnostic);
         void tryNextNickname();
         ChannelMap::iterator findChannel(std::string_view channel);
         std::shared_ptr<JoinRequest> findJoinRequest(std::string_view channel) const;
@@ -276,6 +279,7 @@ namespace SudaGureum
         mutable std::mutex connectionInfoLock_;
         ConnectionInfo connectionInfo_;
         bool needsAttention_ = false;
+        uint64_t retryGeneration_ = 0;
 
         std::string encoding_;
 

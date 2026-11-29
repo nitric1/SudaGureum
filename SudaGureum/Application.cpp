@@ -265,6 +265,11 @@ namespace SudaGureum
           const text = server.desired_connection ? 'Connect on startup' : 'Stopped';
           if (choice.textContent !== text) choice.textContent = text;
         }
+        const retry = row.querySelector('[data-server-retry]');
+        if (retry && server.retry_token !== undefined) {
+          retry.hidden = !server.desired_connection || !server.retry_token;
+          if (retry.elements.retry_token.value !== server.retry_token) retry.elements.retry_token.value = server.retry_token;
+        }
       }
     }
     const labels = new Map(names.map(server => [server.key, server.name]));
@@ -911,6 +916,7 @@ namespace SudaGureum
                 json.Key("connection_state"); json.String(serverConnectionState(server.connectionInfo_));
                 json.Key("connection_status"); json.String(serverConnectionStatus(server.connectionInfo_));
                 json.Key("connection_diagnostic"); json.String(server.connectionInfo_.diagnostic_);
+                json.Key("retry_token"); json.String(server.connectionInfo_.retryToken_);
                 if(static_cast<uint64_t>(knownServers) != servers.size())
                 {
                     json.Key("row_html"); json.String(serverListRowHtml(server, context));
@@ -972,6 +978,12 @@ namespace SudaGureum
                         "<input type=\"hidden\" name=\"server\" value=\"" + htmlText(server.name_) + "\">"
                         "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
                         "<button type=\"submit\">" + (action == "connect" ? "Connect" : "Stop") + "</button></form>";
+                rows += "<form method=\"post\" action=\"/server/retry\" data-server-retry" +
+                    std::string(server.desiredConnection_ && !server.connectionInfo_.retryToken_.empty() ? "" : " hidden") + ">"
+                    "<input type=\"hidden\" name=\"server\" value=\"" + htmlText(server.name_) + "\">"
+                    "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
+                    "<input type=\"hidden\" name=\"retry_token\" value=\"" + htmlText(server.connectionInfo_.retryToken_) + "\">"
+                    "<button type=\"submit\">Retry</button></form>";
                 rows += "<form method=\"post\" action=\"/server/edit\">"
                     "<input type=\"hidden\" name=\"server\" value=\"" + htmlText(server.name_) + "\">"
                     "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">" +
@@ -1515,6 +1527,38 @@ namespace SudaGureum
                     { webResponse(response, 503, "<p>The connection choice could not be applied. Refresh and try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
                     return true;
                 });
+        server.registerResourceProcessor("/server/retry",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                UserContext context;
+                if(!context.authorize(requestSession(request)))
+                {
+                    webResponse(response, 401, "<p>Sign in to retry a server connection.</p>"); return true;
+                }
+                if(!request.queries_.empty() || !onlyParameters(request.form_, {"server", "csrf", "retry_token"}) ||
+                    request.form_.count("server") != 1 || request.form_.count("csrf") != 1 ||
+                    request.form_.count("retry_token") != 1 || request.form_.find("retry_token")->second.empty() ||
+                    request.form_.find("retry_token")->second.size() > 256)
+                {
+                    webResponse(response, 400, "<p>Provide one server and retry token.</p><p><a href=\"/servers\">Servers</a></p>"); return true;
+                }
+                if(request.form_.find("csrf")->second != context.csrfToken())
+                {
+                    webResponse(response, 403, "<p>The server form has expired. Refresh and try again.</p>"); return true;
+                }
+                try
+                {
+                    Users::instance().user(context.userId())->retryServerConnection(request.form_.find("server")->second,
+                        request.form_.find("retry_token")->second);
+                    redirect(response, "/servers");
+                }
+                catch(const std::out_of_range &)
+                { webResponse(response, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                catch(const std::exception &)
+                { webResponse(response, 503, "<p>The retry could not be applied. Refresh and try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                return true;
+            });
         server.registerResourceProcessor("/channels",
             [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
