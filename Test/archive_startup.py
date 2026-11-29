@@ -3,6 +3,7 @@
 import argparse
 from contextlib import closing
 from pathlib import Path
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -17,8 +18,9 @@ from stage3_history import history, prepare
 
 def check_rejection(executable, directory, rejected, irc, expected, *, setup=False):
     def database_contents():
-        files = (rejected.with_name("User.db"), rejected.with_name("Archive.db"))
-        return {path: path.read_bytes() if path.exists() else None for path in files}
+        return {path.name: path.read_bytes() for name in ("User.db", "Archive.db")
+                for suffix in ("", "-wal", "-shm", "-journal")
+                if (path := rejected.with_name(name + suffix)).exists()}
 
     original = database_contents()
     connections = len(irc.connections)
@@ -72,6 +74,55 @@ def check_account_rejection(executable, directory, archive, irc):
     saved_archive.rename(archive)
 
 
+def check_wal_rejection(executable, directory, values, irc):
+    data = Path(values["data_path"])
+    for name, table in (("User.db", "User"), ("Archive.db", "Log")):
+        path = data / name
+        if name == "Archive.db":
+            # Checking the valid account first must not leave sidecars when the archive is rejected.
+            with closing(sqlite3.connect(data / "User.db")) as db:
+                db.execute("PRAGMA journal_mode=WAL")
+        backup = directory / ("saved-" + name)
+        shutil.copyfile(path, backup)
+        change = f"ALTER TABLE {table} ADD COLUMN obsolete TEXT"
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute(change)
+        wal = data / (name + "-wal")
+        shm = data / (name + "-shm")
+        check(not wal.exists() and not shm.exists(), "Expected a checkpointed WAL database")
+        check_rejection(executable, directory, path, irc, (table,))
+        if name == "User.db":
+            check_rejection(executable, directory, path, irc, (table,), setup=True)
+
+        # A copied, uncheckpointed WAL can contain the only evidence of a schema change.
+        shutil.copyfile(backup, path)
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute(change)
+            main_bytes, wal_bytes = path.read_bytes(), wal.read_bytes()
+            check_rejection(executable, directory, path, irc, (table,))
+        path.write_bytes(main_bytes)
+        wal.write_bytes(wal_bytes)
+        check(not shm.exists(), "Unexpected shared-memory index in orphan WAL fixture")
+        check_rejection(executable, directory, path, irc, (table,))
+        wal.unlink()
+        shutil.copyfile(backup, path)
+
+    # A valid schema may also exist only in committed WAL frames.
+    path = data / "Archive.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("DROP INDEX LogIndex")
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        db.execute("CREATE INDEX LogIndex ON Log(userId,serverName,channel,logTime DESC)")
+        main_bytes, wal_bytes = path.read_bytes(), Path(str(path) + "-wal").read_bytes()
+    path.write_bytes(main_bytes)
+    Path(str(path) + "-wal").write_bytes(wal_bytes)
+    with web_server(executable, directory, irc, values):
+        history(login(values), [])
+
+
 def run(executable, directory, openssl):
     certificate(directory, openssl)
     irc = MappingIrc()
@@ -82,6 +133,7 @@ def run(executable, directory, openssl):
         with web_server(executable, directory, irc, values):
             history(login(values), [])
         check_account_rejection(executable, directory, archive, irc)
+        check_wal_rejection(executable, directory, values, irc)
         with closing(sqlite3.connect(archive.with_name("User.db"))) as db:
             db.executescript('DROP INDEX UserIndex; CREATE INDEX "UserIndex" ON [User] (`userId` ASC)')
         with closing(sqlite3.connect(archive)) as db:

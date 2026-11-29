@@ -289,6 +289,110 @@ namespace SudaGureum
 #endif
         }
 
+        int readSchemaVersion(SQLite::Database db, void (*create)(SQLite::Database &))
+        {
+            SQLite::Transaction transaction(db);
+            checkSchema(db, create);
+            return db.execAndGet("PRAGMA schema_version").getInt();
+        }
+
+        std::string databaseUri(const std::filesystem::path &path)
+        {
+            const auto name = path.generic_u8string();
+            std::string uri = name.starts_with(u8"//") ? "file://" : "file:";
+            for(const auto c : name)
+                if(c == '%' || c == '?' || c == '#') uri += std::format("%{:02X}", static_cast<unsigned>(c));
+                else uri += static_cast<char>(c);
+            return uri;
+        }
+
+        int readOrphanWal(sqlite3_file *file, const std::filesystem::path &path, const std::filesystem::path &wal,
+            void (*create)(SQLite::Database &))
+        {
+            // No shared-memory index survived. Let SQLite rebuild it for private copies of the two files.
+            std::array<uint8_t, 16> bytes;
+            if(!fillSecureRandomBytes(bytes)) throw std::runtime_error("cannot generate schema check directory name");
+            std::string name = "sudagureum-schema-";
+            for(const auto byte : bytes) name += std::format("{:02x}", byte);
+            const auto directory = std::filesystem::temp_directory_path() / name;
+#ifdef _WIN32
+            if(!std::filesystem::create_directory(directory)) throw std::runtime_error("cannot create schema check directory");
+#else
+            if(mkdir(directory.c_str(), S_IRWXU) != 0)
+                throw std::system_error(errno, std::generic_category(), "cannot create schema check directory");
+#endif
+            Finally cleanup([&directory] { std::error_code ec; std::filesystem::remove_all(directory, ec); });
+            const auto copy = directory / path.filename();
+            // Closing a separate OS descriptor for the main file could release our POSIX locks.
+            sqlite3_int64 size = 0;
+            auto rc = file->pMethods->xFileSize(file, &size);
+            if(rc != SQLITE_OK) throw SQLite::Exception("cannot size database snapshot", rc);
+            std::ofstream output;
+            output.exceptions(std::ios::failbit | std::ios::badbit);
+            output.open(copy, std::ios::binary);
+            std::array<char, 65536> buffer;
+            for(sqlite3_int64 offset = 0; offset < size;)
+            {
+                const int count = static_cast<int>(std::min<sqlite3_int64>(size - offset, buffer.size()));
+                rc = file->pMethods->xRead(file, buffer.data(), count, offset);
+                if(rc != SQLITE_OK) throw SQLite::Exception("cannot read database snapshot", rc);
+                output.write(buffer.data(), count);
+                offset += count;
+            }
+            output.close();
+            std::filesystem::copy_file(wal, directory / wal.filename());
+            return readSchemaVersion(SQLite::Database(copy, SQLITE_OPEN_READONLY, 5000), create);
+        }
+
+        int checkExistingDatabase(const std::filesystem::path &path, void (*create)(SQLite::Database &))
+        {
+            SQLite::Database guard(path, SQLITE_OPEN_READONLY, 5000);
+            sqlite3_file *file = nullptr;
+            auto rc = sqlite3_file_control(guard.getHandle(), "main", SQLITE_FCNTL_FILE_POINTER, &file);
+            if(rc != SQLITE_OK) throw SQLite::Exception(guard.getHandle(), rc);
+            // Hold SQLite's main-file lock without starting a pager transaction that might create sidecars.
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while((rc = file->pMethods->xLock(file, SQLITE_LOCK_SHARED)) == SQLITE_BUSY &&
+                std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            if(rc != SQLITE_OK) throw SQLite::Exception("cannot lock database for schema check", rc);
+            Finally unlock([file] { file->pMethods->xUnlock(file, SQLITE_LOCK_NONE); });
+            char versions[2]{};
+            rc = file->pMethods->xRead(file, versions, sizeof(versions), 18);
+            if(rc != SQLITE_OK && rc != SQLITE_IOERR_SHORT_READ) throw SQLite::Exception("cannot read database header", rc);
+            auto wal = path, shm = path;
+            wal += "-wal";
+            shm += "-shm";
+            if(versions[0] != 2 && versions[1] != 2 && !std::filesystem::exists(wal))
+                return readSchemaVersion(SQLite::Database(path, SQLITE_OPEN_READONLY, 5000), create);
+
+            const auto uri = databaseUri(path);
+            auto checkedUri = [&](const char *option) {
+                return readSchemaVersion(SQLite::Database(uri + option, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, 5000), create);
+            };
+            // While our shared lock is held, SQLite cannot retire a newly created WAL or shm.
+            // If another connection starts WAL processing mid-check, take a fresh snapshot using its index.
+            if(!std::filesystem::exists(wal))
+            {
+                try
+                {
+                    const auto version = checkedUri("?immutable=1");
+                    if(!std::filesystem::exists(wal)) return version;
+                }
+                catch(const std::exception &) { if(!std::filesystem::exists(wal)) throw; }
+            }
+            if(!std::filesystem::exists(shm))
+            {
+                try
+                {
+                    const auto version = readOrphanWal(file, path, wal, create);
+                    if(!std::filesystem::exists(shm)) return version;
+                }
+                catch(const std::exception &) { if(!std::filesystem::exists(shm)) throw; }
+            }
+            return checkedUri("?readonly_shm=1");
+        }
+
         SQLite::Database openArchiveDatabase()
         {
             const auto path = databasePath("Archive");
@@ -316,16 +420,13 @@ namespace SudaGureum
                     return db;
                 }
 
-                SQLite::Database reader(archive, SQLITE_OPEN_READONLY, 5000);
-                SQLite::Transaction readTransaction(reader);
-                checkSchema(reader, createArchiveSchema);
-                const auto schemaVersion = reader.execAndGet("PRAGMA schema_version").getInt();
+                const auto schemaVersion = checkExistingDatabase(archive, createArchiveSchema);
                 SQLite::Database db(archive, SQLITE_OPEN_READWRITE, 5000);
-                readTransaction.commit();
-                // Recheck the schema under the write lock without blocking a writer behind our read lock.
+                // Validate the live handle under its write lock before using it.
                 db.exec("BEGIN IMMEDIATE");
                 if(db.execAndGet("PRAGMA schema_version").getInt() != schemaVersion)
                     throw std::runtime_error("archive schema changed during startup; try again");
+                checkSchema(db, createArchiveSchema);
                 db.exec("COMMIT");
                 return db;
             }
@@ -1191,10 +1292,7 @@ namespace SudaGureum
         withUserDatabaseError(path, [&path]()
         {
             if(!std::filesystem::exists(path)) return;
-            SQLite::Database db(path, SQLITE_OPEN_READONLY, 5000);
-            SQLite::Transaction transaction(db);
-            checkSchema(db, createUserSchema);
-            transaction.commit();
+            checkExistingDatabase(path, createUserSchema);
         });
     }
 
