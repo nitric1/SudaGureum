@@ -9,11 +9,13 @@ import ssl
 import tempfile
 import uuid
 
-from channel_join import joined_id
+from channel_join import available, joined_id
 from channel_list import channel_rows
 from channel_part import PartIrc, part, state
 from channel_routing import check_messages, response_json, submit_to
 from channel_unread import acknowledge
+from multiple_servers import Network, add_profile, join_dev
+from server_connections import checked_control
 from stage1_integration import certificate, check
 from stage1_send import csrf
 from stage2_integration import eventually, ping
@@ -90,6 +92,47 @@ def configured_profile(executable, directory):
 
 def rename(cookie, token, key, display_name):
     return request("POST", "/server/rename", {"server": key, "display_name": display_name, "csrf": token}, cookie)
+
+
+def restart_both_stopped(executable, directory, certs):
+    with closing(PartIrc()) as a, closing(Network()) as b:
+        values = prepare(executable, directory, a, certs, "#send")
+        archive = Path(values["data_path"]) / "Archive.db"
+        first = values["irc_server_name"]
+        with web_server(executable, directory, a, values) as conn:
+            check(len(a.connections) == 1 and a.targets("JOIN") == ["#send"], "Expected a single seeded JOIN")
+            initial = str(channel_rows(archive, values)[0][0])
+            cookie = login(values)
+            token = csrf(cookie)
+            second = add_profile(cookie, token, b.port, archive)
+            checked_control(cookie, token, second, "connect")
+            b.wait_registered("OtherNick")
+            kept = join_dev(cookie, token, first, "saved-key")
+            state(cookie, kept, "Joined")
+            check(rename(cookie, token, first, "Renamed A")[0] == 303, "Rename failed")
+            check(part(cookie, token, initial)[0] == 303, "Could not leave the seed channel")
+            eventually(lambda: a.targets("PART") == ["#send"], "Missing seed PART")
+            a.confirm_part(conn, "#send")
+            state(cookie, initial, "Archived")
+            for server in (first, second):
+                checked_control(cookie, token, server, "stop")
+        with a.changed:
+            a.frames.clear()
+        with application(executable, directory, values):
+            wait_https()
+            cookie = login(values)
+            token = csrf(cookie)
+            check_server_list(cookie, "Renamed A")
+            check_server_list(cookie, "Network B")
+            check(len(a.connections) == len(b.connections) == 1, "A stopped profile reconnected on startup")
+            state(cookie, initial, "Archived")
+            check(not available(cookie, kept), "Stopped profile was writable")
+            checked_control(cookie, token, first, "connect")
+            state(cookie, kept, "Joined")
+            ping(a, a.connections[-1], "Collector", "after-rejoin")
+            check(a.targets("JOIN") == ["#dev"] and len(b.connections) == 1, "Reconnect reapplied the seed or woke B")
+            state(cookie, initial, "Archived")
+    print("PASS: two stopped profiles survive restart and connecting the renamed first profile preserves Leave")
 
 
 def rename_profile(executable, directory, certificates):
@@ -177,3 +220,6 @@ if __name__ == "__main__":
         rename_directory = directory / "rename"
         rename_directory.mkdir()
         rename_profile(args.executable.resolve(), rename_directory, directory)
+        stopped_directory = directory / "both-stopped"
+        stopped_directory.mkdir()
+        restart_both_stopped(args.executable.resolve(), stopped_directory, directory)
