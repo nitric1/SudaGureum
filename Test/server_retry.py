@@ -13,11 +13,13 @@ import tempfile
 import time
 
 from channel_part import state
-from multiple_servers import Network, add_profile, join_dev
+from channel_routing import response_json
+from multiple_servers import Network, add_profile, join_dev, send_message
 from server_connections import checked_control
 from server_status import RegistrationIrc, edit
 from stage1_integration import certificate, check
-from stage1_send import csrf
+from stage1_send import Peer, csrf
+from stage2_integration import eventually
 from stage3_auth import login, request, sign_out
 from stage3_history import prepare
 from stage3_setup import PASSWORD
@@ -92,33 +94,55 @@ def retry_profile(executable, directory, certs, browser_channel):
                   and len(a.connections) == 3, "Retry duplicated a connection or lost a keyed membership")
 
             a.hold = True
-            a.connections[-1].shutdown(socket.SHUT_RDWR)
-            waiting = expect_status(cookie, key, "waiting_to_retry")["retry_token"]
-            submit_retry(cookie, token, key, waiting)
-            held = a.held.get(timeout=2)
-            expect_status(cookie, key, "connecting")
-            checked_control(cookie, token, key, "stop")
+            with closing(Peer(b, "#dev")) as peer:
+                gap_updates = "/updates?after=0&revision=0&channel="
+                earlier_gaps = {gap["id"] for gap in response_json(cookie, gap_updates + private)["gaps"]}
+                a.connections[-1].shutdown(socket.SHUT_RDWR)
+                waiting = expect_status(cookie, key, "waiting_to_retry")["retry_token"]
+                submit_retry(cookie, token, key, waiting)
+                held = a.held.get(timeout=2)
+                expect_status(cookie, key, "connecting")
+                outcome = send_message(cookie, token, channel_b, "outgoing on healthy B")
+                peer.send("incoming on healthy B")
+                eventually(lambda: any("outgoing on healthy B" in line for line in peer.transcript)
+                           and response_json(cookie, outcome)["state"] == "sent"
+                           and "incoming on healthy B" in request(path=f"/history?channel={channel_b}", cookie=cookie)[2],
+                           "B did not exchange messages during A's retry")
+                check(any(gap["id"] not in earlier_gaps for gap in response_json(cookie, gap_updates + private)["gaps"])
+                      and not response_json(cookie, gap_updates + channel_b)["gaps"], "A's interruption was not isolated")
+                checked_control(cookie, token, key, "stop")
             expect_status(cookie, key, "stopped")
             with suppress(OSError):
                 a.welcome(held)
             submit_retry(cookie, token, key, waiting)
             time.sleep(3.4)
-            check(len(a.connections) == 4 and len(b.connections) == 1, "A delayed retry or Stop disturbed a connection")
+            check(len(a.connections) == 4 and len(b.connections) == 2, "A delayed retry or Stop disturbed a connection")
             expect_status(cookie, other, "connected")
+        a.hold = False
+        with a.changed:
+            a.frames.clear()
         with application(executable, directory, values):
             wait_https()
             cookie = login(values)
             expect_status(cookie, key, "stopped")
             expect_status(cookie, other, "connected")
             state(cookie, channel_b, "Joined")
-            check(len(a.connections) == 4 and len(b.connections) == 2, "Restart replayed a canceled choice")
+            check(len(a.connections) == 4 and len(b.connections) == 3, "Restart replayed a canceled choice")
             token = csrf(cookie)
-            edit(cookie, token, key, a.port, "DeniedNick")
             checked_control(cookie, token, key, "connect")
-            fresh = expect_status(cookie, key, "needs_attention")["retry_token"]
+            state(cookie, private, "Joined")
+            a.wait("RestoredNick", "JOIN #dev :" + a.secret)
+            edit(cookie, token, key, a.port, "DeniedNick")
+            a.connections[-1].shutdown(socket.SHUT_RDWR)
+            fresh = expect_status(cookie, key, "needs_attention", "nick")["retry_token"]
             submit_retry(cookie, token, key, denied)
-            check(expect_status(cookie, key, "needs_attention")["retry_token"] == fresh and len(a.connections) == 5,
+            check(expect_status(cookie, key, "needs_attention")["retry_token"] == fresh and len(a.connections) == 6,
                   "A Retry from an earlier process applied to a new failure")
+            edit(cookie, token, key, a.port, "CorrectedNick")
+            submit_retry(cookie, token, key, fresh)
+            state(cookie, private, "Joined")
+            a.wait("CorrectedNick", "JOIN #dev :" + a.secret)
+            expect_status(cookie, other, "connected")
     print("PASS: concurrent, stale and canceled retries, corrected nickname and exactly one keyed rejoin")
 
 
