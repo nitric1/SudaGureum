@@ -967,6 +967,7 @@ namespace SudaGureum
             args.message_,
         };
         logLine.incoming_ = !args.ownIdentity_;
+        logLine.mention_ = !args.ownIdentity_ && args.mention_;
 
         try
         {

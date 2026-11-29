@@ -25,6 +25,8 @@ namespace SudaGureum
             const std::deque<CollectionTransition> &pending);
         std::map<std::string, std::string> channelKeys(const std::string &userId, const std::string &serverName);
         UnreadSnapshot unreadCounts(const std::string &userId);
+        MentionSnapshot unreadMentions(const std::string &userId, size_t count,
+            std::optional<int64_t> beforeId = std::nullopt);
         std::optional<UnreadSnapshot> acknowledgeRead(const std::string &userId, const std::string &serverName,
             int64_t channelId, int64_t displayedId);
         std::vector<LogLine> fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
@@ -33,6 +35,8 @@ namespace SudaGureum
             std::chrono::system_clock::time_point end, size_t count, bool includeEnd, bool messagesOnly = false);
         std::vector<LogLine> fetchMessages(const std::string &userId, const std::string &serverName, const std::string &channel,
             size_t count, std::optional<int64_t> beforeId = std::nullopt, std::optional<int64_t> afterId = std::nullopt);
+        std::optional<std::vector<LogLine>> fetchMessageContext(const std::string &userId, const std::string &serverName,
+            const std::string &channel, int64_t messageId, size_t beforeCount, size_t afterCount);
         SubmissionChanges submissionChanges(const std::string &userId, const std::string &serverName,
             const std::string &channel, int64_t after, size_t count);
         std::optional<int64_t> insertLog(const std::string &userId, const std::string &serverName, const std::string &channel,
@@ -57,6 +61,9 @@ namespace SudaGureum
 
     private:
         std::vector<LogLine> fetchLogs(SQLite::Statement &query);
+        std::vector<LogLine> fetchMessagesInTransaction(const std::string &userId, const std::string &serverName,
+            const std::string &channel, size_t count, std::optional<int64_t> beforeId,
+            std::optional<int64_t> afterId, std::optional<int64_t> messageId = std::nullopt); // Caller holds lock_.
         std::vector<ChannelUnread> readUnreadCounts(const std::string &userId, const std::optional<std::string> &serverName,
             std::optional<int64_t> channelId = std::nullopt); // Caller holds lock_.
         void updateCollectionInTransaction(const std::string &userId, const std::string &serverName,

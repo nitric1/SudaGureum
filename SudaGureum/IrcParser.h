@@ -2,6 +2,9 @@
 
 namespace SudaGureum
 {
+    // The recognized ACTION suffix retains a supplied leading space; malformed CTCP has no value.
+    std::optional<std::string_view> ircActionText(std::string_view text);
+
     struct IrcMessage
     {
         std::string prefix_;

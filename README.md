@@ -52,6 +52,7 @@ python -B Test/channel_part.py <executable>
 python -B Test/channel_topic.py <executable>
 python -B Test/channel_unread.py <executable>
 python -B Test/unread_channels.py <executable>
+python -B Test/mentions.py <executable>
 python -B Test/stage3_setup.py <executable>
 python -B Test/stage3_auth.py <executable>
 python -B Test/stage3_history.py <executable>
@@ -103,6 +104,7 @@ python -B Test/channel_part.py <executable> --browser-channel chrome
 python -B Test/channel_topic.py <executable> --browser-channel chrome
 python -B Test/channel_unread.py <executable> --browser-channel chrome
 python -B Test/unread_channels.py <executable> --browser-channel chrome
+python -B Test/mentions.py <executable> --browser-channel chrome
 ```
 
 ## Plans

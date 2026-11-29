@@ -303,6 +303,27 @@ namespace SudaGureum
         });
     }
 
+    bool IrcClient::mentionsNickname(std::string_view message) const
+    {
+        if(!attempt_ || !attempt_->registered_ || nickname_.empty()) return false;
+        if(const auto action = ircActionText(message)) message = *action;
+        // RFC nickname characters, their case-folded equivalents and non-ASCII bytes stay in a token.
+        auto nicknameCharacter = [](unsigned char c)
+        {
+            return c >= 128 || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                (c >= '0' && c <= '9') || std::string_view("-[]\\`_^{}|~").find(c) != std::string_view::npos;
+        };
+        for(size_t begin = 0; begin < message.size();)
+        {
+            if(!nicknameCharacter(static_cast<unsigned char>(message[begin]))) { ++begin; continue; }
+            auto end = begin + 1;
+            while(end < message.size() && nicknameCharacter(static_cast<unsigned char>(message[end]))) ++end;
+            if(sameChannel(message.substr(begin, end - begin), nickname_)) return true;
+            begin = end;
+        }
+        return false;
+    }
+
     // self
     bool IrcClient::validJoinTarget(const std::string &channel, const std::string &key, bool restoring) const
     {
@@ -1325,7 +1346,8 @@ namespace SudaGureum
             {
                 const bool own = isMyPrefix(message.prefix_);
                 onChannelMessage(ChannelMessageArgs{shared_from_this(),
-                    message.params_[0], getNicknameFromPrefix(message.prefix_), message.params_[1], attempt_->echoScope_, own});
+                    message.params_[0], getNicknameFromPrefix(message.prefix_), message.params_[1], attempt_->echoScope_, own,
+                    !own && mentionsNickname(message.params_[1])});
             }
         }
         else if(message.command_ == "TOPIC")

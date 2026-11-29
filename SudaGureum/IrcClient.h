@@ -164,6 +164,7 @@ namespace SudaGureum
             std::string message_;
             std::string attempt_;
             bool ownIdentity_ = false;
+            bool mention_ = false;
         };
 
         struct PersonalMessageArgs
@@ -253,6 +254,7 @@ namespace SudaGureum
         void close();
         void forceClose();
         bool isMyPrefix(const std::string &prefix) const;
+        bool mentionsNickname(std::string_view message) const;
         bool isChannel(const std::string &str) const;
         Participant parseParticipant(const std::string &nicknameWithPrefix) const;
 

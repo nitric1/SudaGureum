@@ -40,6 +40,11 @@ namespace SudaGureum
         return ArchiveDB::instance().unreadCounts(userId_);
     }
 
+    MentionSnapshot Archive::unreadMentions(size_t lines, std::optional<int64_t> beforeId)
+    {
+        return ArchiveDB::instance().unreadMentions(userId_, lines, beforeId);
+    }
+
     std::optional<UnreadSnapshot> Archive::acknowledgeRead(const std::string &serverName, int64_t channelId, int64_t displayedId)
     {
         return ArchiveDB::instance().acknowledgeRead(userId_, serverName, channelId, displayedId);
@@ -86,6 +91,12 @@ namespace SudaGureum
         int64_t afterId, size_t lines)
     {
         return ArchiveDB::instance().fetchMessages(userId_, serverName, channel, lines, std::nullopt, afterId);
+    }
+
+    std::optional<std::vector<LogLine>> Archive::readMessageContext(const std::string &serverName, const std::string &channel,
+        int64_t messageId, size_t beforeLines, size_t afterLines)
+    {
+        return ArchiveDB::instance().fetchMessageContext(userId_, serverName, channel, messageId, beforeLines, afterLines);
     }
 
     SubmissionChanges Archive::submissionChanges(const std::string &serverName, const std::string &channel,

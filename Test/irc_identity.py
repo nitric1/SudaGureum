@@ -1,8 +1,10 @@
 """Verify server-assigned nicknames and CASEMAPPING across self JOIN, NICK and PART."""
 
 import argparse
+from contextlib import closing
 from pathlib import Path
 import socket
+import sqlite3
 import tempfile
 
 from stage1_integration import LocalIrc, check
@@ -43,7 +45,10 @@ def identity_case(executable, directory, certificates, mapping, accepted, reject
                 check(snapshot(values) == (0, []), "A different nickname began collection")
             irc.send(conn, f":{accepted}!test@localhost JOIN :{channel}\r\n".encode())
             wait_state(values, 1, 0)
-            receive(irc, conn, values, "before-nick")
+            before = [f"{accepted}: before-nick", f"prefix{accepted}", f"{accepted}-suffix",
+                      f"_{accepted}", f"{rejected}: not this nickname"]
+            for message in before:
+                receive(irc, conn, values, message)
             irc.send(conn, f":{accepted}!test@localhost NICK :Next[Bot]\\^\r\n"
                      f":{accepted}!test@localhost PART {channel} :old identity\r\n".encode())
             ping(irc, conn, "Collector", "after-nick")
@@ -51,14 +56,20 @@ def identity_case(executable, directory, certificates, mapping, accepted, reject
             irc.send(conn, f":{renamed}!test@localhost PART {channel} :membership lost\r\n".encode())
             gap = wait_state(values, 2, 1)[0]
             receive(irc, conn, values, "while-parted")
-            check([row[7] for row in rows(Path(values["data_path"]) / "Archive.db")] == ["before-nick"],
+            archive = Path(values["data_path"]) / "Archive.db"
+            check([row[7] for row in rows(archive)] == before,
                   "Renamed self PART did not stop collection")
             irc.send(conn, f":{renamed}!test@localhost JOIN :{channel}\r\n".encode())
             closed = wait_state(values, 1, 1)[0]
             check(closed[:3] == gap[:3] and closed[3] is not None, "Renamed self JOIN did not close its gap")
-            receive(irc, conn, values, "after-nick")
-            check([row[7] for row in rows(Path(values["data_path"]) / "Archive.db")] == ["before-nick", "after-nick"],
+            after = [f"({renamed}) after-nick", f"{accepted} after rename"]
+            for message in after:
+                receive(irc, conn, values, message)
+            check([row[7] for row in rows(archive)] == before + after,
                   "Confirmed NICK lost or duplicated messages")
+            with closing(sqlite3.connect(archive)) as db:
+                mentions = [text for text, in db.execute("SELECT message FROM Log WHERE mention=1 ORDER BY idx")]
+                check(mentions == [before[0], after[0]], (mapping, mentions))
             check(len(irc.connections) == 1, "Nickname confirmation replaced the live connection")
     finally:
         irc.close()

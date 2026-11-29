@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 import tempfile
 
-from archive_schema import archive_0_2_schema, archive_0_3_schema, current_archive_schema
+from archive_schema import archive_0_2_schema, archive_0_3_schema, archive_before_mentions, current_archive_schema
 from stage1_integration import certificate, check
 from stage2_integration import MappingIrc
 from stage3_auth import login, web_server
@@ -102,6 +102,11 @@ def run(executable, directory, openssl):
 
         schema = current_archive_schema()
         with closing(sqlite3.connect(archive)) as db:
+            db.executescript(archive_before_mentions())
+        check_rejection(executable, directory, archive, irc, ("Log.mention", "move"))
+        archive.rename(directory / "before-mentions.db")
+
+        with closing(sqlite3.connect(archive)) as db:
             db.executescript(schema)
             db.execute("DROP TABLE ChannelKey")
         check_rejection(executable, directory, archive, irc, ("ChannelKey", "move"))
@@ -109,6 +114,7 @@ def run(executable, directory, openssl):
 
         with closing(sqlite3.connect(archive)) as db:
             db.executescript(schema)
+            db.execute("DROP INDEX UnreadMentionId")
             db.execute("ALTER TABLE Log DROP COLUMN incoming")
         check_rejection(executable, directory, archive, irc, ("Log", "move"))
         archive.rename(directory / "before-message-direction.db")
@@ -127,6 +133,7 @@ def run(executable, directory, openssl):
         archive.rename(directory / "missing-column.db")
 
         for statement, name in (("DROP INDEX OpenCollectionGap", "CollectionGap"),
+                                ("DROP INDEX UnreadMentionId", "UnreadMentionId"),
                                 ("DROP TRIGGER SubmissionUpdated", "SubmissionUpdated")):
             with closing(sqlite3.connect(archive)) as db:
                 db.executescript(schema)

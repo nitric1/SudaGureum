@@ -7,6 +7,7 @@
 #include "Default.h"
 #include "DB.h"
 #include "IrcClient.h"
+#include "IrcParser.h"
 #include "Log.h"
 #include "SCrypt.h"
 #include "Session.h"
@@ -151,6 +152,11 @@ namespace SudaGureum
                 parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size();
         }
 
+        bool positiveBoundary(const HttpRequest::Queries &parameters, const std::string &name, int64_t &id)
+        {
+            return knownBoundary(parameters, name, id) && (id > 0 || !parameters.contains(name));
+        }
+
         struct Conversation
         {
             User::Server server_;
@@ -228,10 +234,11 @@ namespace SudaGureum
   const unreadOnly = !!document.getElementById('unread-list');
   const list = document.getElementById(unreadOnly ? 'unread-list' : 'channel-list');
   const serverList = document.getElementById('server-list');
-  if (!list && !serverList) return;
-  const scope = (list || serverList).dataset.unreadScope;
+  const mentions = document.getElementById('mention-list');
+  if (!list && !serverList && !mentions) return;
+  const scope = (list || serverList || mentions).dataset.unreadScope;
   const compareIds = (a, b) => a.length - b.length || a.localeCompare(b);
-  let revision = list?.dataset.unreadRevision || '0';
+  let revision = (list || mentions)?.dataset.unreadRevision || '0';
   let fullRevision = revision;
   const channelRevisions = new Map();
   let knownThrough = '0', stopped = false, timer = null, active = null, polling = false, urgent = false, failures = 0;
@@ -287,8 +294,39 @@ namespace SudaGureum
       input.defaultValue = name;
     }
   };
+  const applyMentions = result => {
+    if (result.rows_html !== undefined) {
+      // A full page predating a read acknowledgement can contain mentions it already cleared.
+      if (compareIds(result.unread_revision, revision) < 0) return;
+      const template = document.createElement('template');
+      template.innerHTML = result.rows_html;
+      const incoming = Array.from(template.content.children);
+      const existing = new Map(Array.from(mentions.children, row => [row.dataset.messageId, row]));
+      const present = new Set(incoming.map(row => row.dataset.messageId));
+      for (const [id, row] of existing) if (!present.has(id)) row.remove();
+      for (const [index, row] of incoming.entries()) {
+        const old = existing.get(row.dataset.messageId);
+        if (!old) mentions.insertBefore(row, mentions.children[index] || null);
+        else if (old.firstElementChild.textContent !== row.firstElementChild.textContent)
+          old.firstElementChild.textContent = row.firstElementChild.textContent;
+      }
+      const older = document.getElementById('older-mentions');
+      older.hidden = !result.older;
+      if (result.older) older.href = result.older;
+      else older.removeAttribute('href');
+    } else {
+      // Read positions only advance. Even a late acknowledgement still applies through its own message ID.
+      for (const row of Array.from(mentions.children))
+        if (row.dataset.channelId === result.channel && compareIds(row.dataset.messageId, result.read_position) <= 0)
+          row.remove();
+      requestPoll();
+    }
+    if (compareIds(result.unread_revision, revision) > 0) revision = result.unread_revision;
+    document.getElementById('mentions-empty').hidden = mentions.children.length !== 0;
+  };
   const apply = result => {
     if (stopped || result.unread_scope !== scope) return;
+    if (mentions) { applyMentions(result); return; }
     const history = document.getElementById('history-messages');
     let changed = false, oldTop = null;
     const beforeChange = () => {
@@ -379,7 +417,8 @@ namespace SudaGureum
     const deadline = setTimeout(() => active.abort(), 15000);
     let delay = 1500;
     try {
-      const target = unreadOnly ? '/unread-channels/updates' : '/unread?' + new URLSearchParams({known_through: knownThrough,
+      const target = mentions ? '/mentions/updates' + window.location.search :
+        unreadOnly ? '/unread-channels/updates' : '/unread?' + new URLSearchParams({known_through: knownThrough,
         known_servers: (serverList || document.getElementById('server-joins'))?.children.length || 0});
       const response = await fetch(target,
         {cache: 'no-store', signal: active.signal});
@@ -744,20 +783,9 @@ namespace SudaGureum
 
         std::string historyMessageHtml(const LogLine &message)
         {
-            std::string_view text = message.message_;
-            if(!text.starts_with('\x01')) return htmlText(text);
-            text.remove_prefix(1);
-            // Accept a missing closing delimiter for truncated/split CTCP messages.
-            if(text.ends_with('\x01')) text.remove_suffix(1);
-            const auto space = text.find(' ');
-            if(text.find('\x01') != std::string_view::npos ||
-                !boost::iequals(text.substr(0, space), "ACTION"))
-                return htmlText(message.message_);
-
-            std::string action = "* " + message.nickname_;
-            if(space != std::string_view::npos)
-                action += " " + std::string(text.substr(space + 1));
-            return "<em>" + htmlText(action) + "</em>";
+            if(const auto action = ircActionText(message.message_))
+                return "<em>* " + htmlText(message.nickname_) + htmlText(*action) + "</em>";
+            return htmlText(message.message_);
         }
 
         std::string historyRowHtml(const LogLine &message)
@@ -768,7 +796,7 @@ namespace SudaGureum
                     htmlText(*message.sendState_ == Submission::Unknown ? "Send outcome unknown" :
                         *message.sendState_ == Submission::Failed ? "Send failed: " + message.sendError_ :
                         message.sendError_.empty() ? "Written to IRC; delivery is not confirmed." : message.sendError_) + "</p>";
-            return "<tr data-archive-id=\"" + std::to_string(message.id_) + "\"><td>" +
+            return "<tr id=\"message-" + std::to_string(message.id_) + "\" data-archive-id=\"" + std::to_string(message.id_) + "\"><td>" +
                 std::format("{:%F %T}", std::chrono::floor<std::chrono::seconds>(message.time_)) +
                 "</td><td>" + htmlText(message.nickname_) + "</td><td><pre>" + historyMessageHtml(message) + "</pre>" + outcome + "</td></tr>";
         }
@@ -930,7 +958,7 @@ namespace SudaGureum
             std::string rows;
             const auto snapshot = user.archive().unreadCounts();
             for(const auto &row : unreadListRows(user.servers(), snapshot)) rows += row.html_;
-            return "<p><a href=\"/servers\">Servers</a> / <a href=\"/channels\">Channels</a></p>"
+            return "<p><a href=\"/servers\">Servers</a> / <a href=\"/channels\">Channels</a> / <a href=\"/mentions\">Unread mentions</a></p>"
                 "<section aria-label=\"Unread channels\"><h2>Unread channels</h2><ul id=\"unread-list\" data-unread-revision=\"" +
                 std::to_string(snapshot.revision_) + "\" data-unread-scope=\"" + htmlText(context.unreadScope()) + "\">" +
                 rows + "</ul><p id=\"unread-empty\"" + (rows.empty() ? std::string{} : " hidden") +
@@ -963,6 +991,71 @@ namespace SudaGureum
                 json.EndObject();
             }
             json.EndArray();
+        }
+
+        bool mentionList(const HttpRequest &request, HttpResponse &response, bool updates)
+        {
+            if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+            UserContext context;
+            if(!context.authorize(requestSession(request)))
+            {
+                if(updates) submissionResponse(response, 401, std::nullopt, "Sign in to continue.");
+                else redirect(response, "/login");
+                return true;
+            }
+            int64_t before = 0;
+            if(!onlyParameters(request.queries_, {"before"}) || !positiveBoundary(request.queries_, "before", before))
+            {
+                if(updates) submissionResponse(response, 400, std::nullopt, "Invalid mention cursor.");
+                else webResponse(response, 400, "<p>Invalid mention cursor.</p><p><a href=\"/mentions\">Unread mentions</a></p>");
+                return true;
+            }
+            const auto snapshot = Users::instance().user(context.userId())->archive().unreadMentions(50,
+                before ? std::optional(before) : std::nullopt);
+            std::string rows;
+            for(const auto &mention : snapshot.mentions_)
+            {
+                const auto id = std::to_string(mention.id_);
+                const auto channel = std::to_string(mention.channelId_);
+                const auto action = ircActionText(mention.message_);
+                const auto preview = action ? "* " + htmlText(mention.nickname_) + htmlText(*action) :
+                    htmlText(mention.nickname_) + ": " + htmlText(mention.message_);
+                rows += "<li data-message-id=\"" + id + "\" data-channel-id=\"" + channel + "\"><a href=\"/history?channel=" +
+                    channel + "&amp;message=" + id + "#message-" + id + "\">" + htmlText(mention.displayName_) + " / " +
+                    htmlText(mention.channel_) + " — " + preview + "</a></li>";
+            }
+            const std::string older = snapshot.more_ ? "/mentions?before=" + std::to_string(snapshot.mentions_.back().id_) : "";
+            if(updates)
+            {
+                rapidjson::StringBuffer buffer;
+                rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+                json.StartObject();
+                json.Key("unread_scope"); json.String(context.unreadScope());
+                json.Key("unread_revision"); json.String(std::to_string(snapshot.revision_));
+                json.Key("rows_html"); json.String(rows);
+                json.Key("older"); json.String(older);
+                json.EndObject();
+                webResponse(response, 200, "");
+                response.headers_["Content-Type"] = "application/json; charset=UTF-8";
+                response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
+            }
+            else
+            {
+                webResponse(response, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>"
+                    "<p><a href=\"/servers\">Servers</a> / <a href=\"/channels\">Channels</a> / "
+                    "<a href=\"/unread-channels\">Unread channels</a></p><h2>Unread mentions</h2>" +
+                    (before ? std::string("<p><a href=\"/mentions\">Latest mentions</a></p>") : "") +
+                    "<ul id=\"mention-list\" data-unread-scope=\"" + htmlText(context.unreadScope()) +
+                    "\" data-unread-revision=\"" + std::to_string(snapshot.revision_) + "\">" + rows +
+                    "</ul><p id=\"mentions-empty\"" + (rows.empty() ? "" : " hidden") +
+                    ">No unread mentions on this page.</p><p><a id=\"older-mentions\"" +
+                    (older.empty() ? " hidden" : " href=\"" + older + "\"") + ">Older mentions</a></p>"
+                    "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>"
+                    "<script src=\"/channels.js\" defer></script>");
+                response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self';"
+                    " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+            }
+            return true;
         }
 
         void writeUnreadSnapshot(rapidjson::Writer<rapidjson::StringBuffer> &json, User &user,
@@ -1064,7 +1157,7 @@ namespace SudaGureum
                 }
                 joins += serverJoinHtml(server, context);
             }
-            return "<p><a href=\"/servers\">Servers</a> / <a href=\"/unread-channels\">Unread channels</a></p>"
+            return "<p><a href=\"/servers\">Servers</a> / <a href=\"/unread-channels\">Unread channels</a> / <a href=\"/mentions\">Unread mentions</a></p>"
                 "<section aria-label=\"Channels\"><h2>Channels</h2><ul id=\"channel-list\" data-unread-revision=\"" +
                 std::to_string(snapshot.revision_) + "\" data-unread-scope=\"" + htmlText(context.unreadScope()) + "\">" +
                 rows + "</ul><div id=\"server-joins\">" + joins + "</div>" +
@@ -1127,7 +1220,7 @@ namespace SudaGureum
                 "<p><label>Display name <input name=\"display_name\" required></label></p>" + serverConnectionFieldsHtml() +
                 "<button type=\"submit\">Add server</button></form>"
                 "<p>The new server starts stopped. Connect it, then choose a channel to join.</p>"
-                "<p><a href=\"/channels\">Channels</a> / <a href=\"/unread-channels\">Unread channels</a></p>"
+                "<p><a href=\"/channels\">Channels</a> / <a href=\"/unread-channels\">Unread channels</a> / <a href=\"/mentions\">Unread mentions</a></p>"
                 "<script src=\"/channels.js\" defer></script>";
         }
 
@@ -1152,35 +1245,41 @@ namespace SudaGureum
             const auto &channel = record.channel_;
             const auto selector = request.queries_.contains("channel") ? std::optional(record.id_) : std::nullopt;
             const auto latestUrl = historyUrl(selector);
-            std::optional<int64_t> beforeId;
-            if(!onlyParameters(request.queries_, {"channel", "before"}))
+            int64_t beforeId = 0, messageId = 0;
+            if(!onlyParameters(request.queries_, {"channel", "before", "message"}) ||
+                !positiveBoundary(request.queries_, "before", beforeId) || !positiveBoundary(request.queries_, "message", messageId) ||
+                (messageId && (!selector || beforeId)))
             {
                 webResponse(response, 400, "<p>This history link is invalid.</p><p><a href=\"" +
                     htmlText(latestUrl) + "\">Refresh to latest</a></p>"); return;
             }
-            if(auto boundary = request.queries_.find("before"); boundary != request.queries_.end())
-            {
-                int64_t id = 0;
-                const auto &text = boundary->second;
-                const auto parsed = std::from_chars(text.data(), text.data() + text.size(), id);
-                if(text.empty() || !std::ranges::all_of(text, [](char c) { return c >= '0' && c <= '9'; }) ||
-                    parsed.ec != std::errc() || parsed.ptr != text.data() + text.size() || id <= 0)
-                {
-                    webResponse(response, 400, "<p>This history link is invalid.</p><p><a href=\"" +
-                        htmlText(latestUrl) + "\">Refresh to latest</a></p>"); return;
-                }
-                beforeId = id;
-            }
             // Capture revisions before the rendered reads so concurrent changes remain eligible for the first poll.
             const auto initialRevision = user->archive().submissionChanges(server.name_, channel, 0, 0).revision_;
-            const auto latest = beforeId ? user->archive().readRecentMessages(server.name_, channel, 1) : std::vector<LogLine>{};
+            const bool earlier = beforeId || messageId;
+            const auto latest = earlier ? user->archive().readRecentMessages(server.name_, channel, 1) : std::vector<LogLine>{};
             // One extra matching row determines whether an earlier page exists.
             constexpr size_t pageSize = 100;
-            auto messages = beforeId ? user->archive().readEarlierMessages(server.name_, channel, *beforeId, pageSize + 1) :
-                user->archive().readRecentMessages(server.name_, channel, pageSize + 1);
-            const bool hasEarlier = messages.size() > pageSize;
+            std::vector<LogLine> messages;
+            bool hasEarlier;
+            if(messageId)
+            {
+                auto passage = user->archive().readMessageContext(server.name_, channel, messageId, pageSize / 2, pageSize / 2);
+                if(!passage)
+                {
+                    webResponse(response, 404, "<p>Message not found in this channel.</p><p><a href=\"" +
+                        htmlText(latestUrl) + "\">Refresh to latest</a></p>"); return;
+                }
+                messages = std::move(*passage);
+                hasEarlier = messages.size() > pageSize / 2 && messages[pageSize / 2].id_ == messageId;
+            }
+            else
+            {
+                messages = beforeId ? user->archive().readEarlierMessages(server.name_, channel, beforeId, pageSize + 1) :
+                    user->archive().readRecentMessages(server.name_, channel, pageSize + 1);
+                hasEarlier = messages.size() > pageSize;
+            }
             if(hasEarlier) messages.erase(messages.begin());
-            const auto cursor = beforeId ? (latest.empty() ? 0 : latest.back().id_) : (messages.empty() ? 0 : messages.back().id_);
+            const auto cursor = earlier ? (latest.empty() ? 0 : latest.back().id_) : (messages.empty() ? 0 : messages.back().id_);
             std::string body = "<p>Signed in as " + htmlText(context.userId()) + "</p><h2>" +
                 serverLabelHtml(server) + " / " + htmlText(channel) + "</h2>"
                 "<p><a href=\"" + htmlText(latestUrl) + "\">Refresh to latest</a></p>"
@@ -1214,8 +1313,8 @@ namespace SudaGureum
             if(messages.empty())
                 body += beforeId ? "<p id=\"history-empty\">No earlier messages.</p>" : "<p id=\"history-empty\">No messages have been received in this channel yet.</p>";
             std::string historyTable = "<table id=\"history-messages\" data-cursor=\"" + std::to_string(cursor) +
-                "\" data-revision=\"" + std::to_string(initialRevision) + "\" data-earlier=\"" + (beforeId ? "true" : "false") +
-                "\"><caption>" + (beforeId ? "Earlier messages" : "Recent messages") + " (up to 100 on initial load)</caption>"
+                "\" data-revision=\"" + std::to_string(initialRevision) + "\" data-earlier=\"" + (earlier ? "true" : "false") +
+                "\"><caption>" + (messageId ? "Message in context" : beforeId ? "Earlier messages" : "Recent messages") + " (up to 100 on initial load)</caption>"
                 "<thead><tr><th>Received (UTC)</th><th>Nickname</th><th>Message</th></tr></thead><tbody>";
             for(const auto &message : messages) historyTable += historyRowHtml(message);
             historyTable += "</tbody></table>";
@@ -1705,6 +1804,10 @@ namespace SudaGureum
                     " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
                 return true;
             });
+        server.registerResourceProcessor("/mentions",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response) { return mentionList(request, response, false); });
+        server.registerResourceProcessor("/mentions/updates",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response) { return mentionList(request, response, true); });
         server.registerResourceProcessor("/unread-channels",
             [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
@@ -2154,7 +2257,8 @@ namespace SudaGureum
                     response.headers_["Content-Type"] = "text/css; charset=UTF-8";
                     const std::string css = "#new-messages { position: fixed; right: 1rem; bottom: 1rem; z-index: 1;"
                         " padding: .75rem 1rem; border: 2px solid currentColor; border-radius: .25rem;"
-                        " background: white; color: black; box-shadow: 0 .15rem .5rem #888; }";
+                        " background: white; color: black; box-shadow: 0 .15rem .5rem #888; }"
+                        " tr:target { outline: 2px solid currentColor; outline-offset: -2px; }";
                     response.body_.assign(css.begin(), css.end());
                 }
                 return true;

@@ -31,6 +31,23 @@ namespace SudaGureum
         std::vector<ChannelUnread> channels_;
     };
 
+    struct Mention
+    {
+        int64_t id_;
+        int64_t channelId_;
+        std::string displayName_;
+        std::string channel_;
+        std::string nickname_;
+        std::string message_;
+    };
+
+    struct MentionSnapshot
+    {
+        uint64_t revision_ = 0;
+        bool more_ = false;
+        std::vector<Mention> mentions_;
+    };
+
     struct Submission
     {
         enum State { Pending, Sent, Failed, Unknown, AwaitingFeedback };
@@ -113,6 +130,7 @@ namespace SudaGureum
         std::string sendError_;
         std::string submissionId_;
         bool incoming_ = true;
+        bool mention_ = false;
     };
 
     class Archive
@@ -127,6 +145,7 @@ namespace SudaGureum
             const std::deque<CollectionTransition> &pending);
         std::map<std::string, std::string> channelKeys(const std::string &serverName);
         UnreadSnapshot unreadCounts();
+        MentionSnapshot unreadMentions(size_t lines, std::optional<int64_t> beforeId = std::nullopt);
         std::optional<UnreadSnapshot> acknowledgeRead(const std::string &serverName, int64_t channelId, int64_t displayedId);
         std::vector<LogLine> read(const std::string &serverName, const std::string &channel,
             std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end);
@@ -137,6 +156,8 @@ namespace SudaGureum
             int64_t beforeId, size_t lines);
         std::vector<LogLine> readLaterMessages(const std::string &serverName, const std::string &channel,
             int64_t afterId, size_t lines);
+        std::optional<std::vector<LogLine>> readMessageContext(const std::string &serverName, const std::string &channel,
+            int64_t messageId, size_t beforeLines, size_t afterLines);
         SubmissionChanges submissionChanges(const std::string &serverName, const std::string &channel,
             int64_t after, size_t lines);
         std::optional<int64_t> insert(const std::string &serverName, const std::string &channel, const LogLine &logLine);

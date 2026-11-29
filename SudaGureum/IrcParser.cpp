@@ -6,6 +6,18 @@
 
 namespace SudaGureum
 {
+    std::optional<std::string_view> ircActionText(std::string_view text)
+    {
+        if(!text.starts_with('\x01')) return std::nullopt;
+        text.remove_prefix(1);
+        // Accept a missing closing delimiter for truncated/split CTCP messages.
+        if(text.ends_with('\x01')) text.remove_suffix(1);
+        const auto space = text.find(' ');
+        if(text.find('\x01') != std::string_view::npos || !boost::iequals(text.substr(0, space), "ACTION"))
+            return std::nullopt;
+        return space == std::string_view::npos ? std::string_view{} : text.substr(space);
+    }
+
     IrcMessage::IrcMessage()
     {
     }

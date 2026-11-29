@@ -17,6 +17,13 @@ def archive_0_3_schema():
 
 
 def current_archive_schema():
+    return archive_before_mentions() + """
+        ALTER TABLE Log ADD COLUMN mention INTEGER NOT NULL DEFAULT 0;
+        CREATE UNIQUE INDEX UnreadMentionId ON Log (userId, idx) WHERE mention = 1 AND incoming = 1 AND logType = 5;
+    """
+
+
+def archive_before_mentions():
     return archive_0_2_schema() + """
         CREATE TABLE ChannelServer (
             userId TEXT NOT NULL, serverName TEXT NOT NULL, initialChannel TEXT NOT NULL,

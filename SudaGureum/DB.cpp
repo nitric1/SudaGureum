@@ -80,13 +80,15 @@ namespace SudaGureum
                 "    nickname TEXT,"
                 "    logType INTEGER NOT NULL,"
                 "    message TEXT,"
-                "    incoming INTEGER NOT NULL DEFAULT 1"
+                "    incoming INTEGER NOT NULL DEFAULT 1,"
+                "    mention INTEGER NOT NULL DEFAULT 0"
                 ")"
                 );
             db.exec(
                 "CREATE INDEX LogIndex ON Log (userId, serverName, channel, logTime DESC)"
                 );
             db.exec("CREATE INDEX ChannelMessageId ON Log (userId, serverName, channel, logType, idx)");
+            db.exec("CREATE UNIQUE INDEX UnreadMentionId ON Log (userId, idx) WHERE mention = 1 AND incoming = 1 AND logType = 5");
             db.exec("CREATE TABLE CollectionState ("
                 "userId TEXT NOT NULL, serverName TEXT NOT NULL, channel TEXT NOT NULL,"
                 "state INTEGER NOT NULL, lastActivityTime INTEGER NOT NULL,"
@@ -766,6 +768,37 @@ namespace SudaGureum
         return {++unreadRevision_, readUnreadCounts(userId, std::nullopt)};
     }
 
+    MentionSnapshot ArchiveDB::unreadMentions(const std::string &userId, size_t count, std::optional<int64_t> beforeId)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        MentionSnapshot snapshot;
+        snapshot.revision_ = ++unreadRevision_;
+        count = std::min(count, size_t(100));
+        if(count == 0 || (beforeId && *beforeId <= 0)) return snapshot;
+        SQLite::Statement query(db_, "SELECT message.idx, saved.idx, profile.displayName,"
+            " saved.channel, message.nickname, message.message FROM Log message"
+            " JOIN Channel saved ON saved.userId = message.userId AND saved.serverName = message.serverName"
+            " AND saved.channel = message.channel"
+            " JOIN ChannelServer profile ON profile.userId = saved.userId AND profile.serverName = saved.serverName"
+            " WHERE message.userId = ? AND message.mention = 1 AND message.incoming = 1 AND message.logType = 5"
+            " AND message.idx > saved.readPosition"
+            " AND NOT EXISTS (SELECT 1 FROM OutgoingSubmission outgoing WHERE outgoing.userId = message.userId"
+            " AND outgoing.serverName = message.serverName AND outgoing.channel = message.channel AND outgoing.archiveId = message.idx)" +
+            std::string(beforeId ? " AND message.idx < ?" : "") + " ORDER BY message.idx DESC LIMIT ?");
+        query.bind(1, userId);
+        int next = 2;
+        if(beforeId) query.bind(next++, *beforeId);
+        query.bind(next, static_cast<int64_t>(count + 1));
+        while(query.executeStep())
+        {
+            if(snapshot.mentions_.size() == count) { snapshot.more_ = true; break; }
+            snapshot.mentions_.push_back({query.getColumn(0).getInt64(), query.getColumn(1).getInt64(),
+                query.getColumn(2).getString(), query.getColumn(3).getString(), query.getColumn(4).getString(),
+                query.getColumn(5).getString()});
+        }
+        return snapshot;
+    }
+
     std::optional<UnreadSnapshot> ArchiveDB::acknowledgeRead(const std::string &userId, const std::string &serverName,
         int64_t channelId, int64_t displayedId)
     {
@@ -795,7 +828,7 @@ namespace SudaGureum
         time_t endEpoch = std::chrono::system_clock::to_time_t(end);
 
         SQLite::Statement query(db_,
-            "SELECT idx, userId, serverName, channel, logTime, nickname, logType, message FROM Log"
+            "SELECT idx, userId, serverName, channel, logTime, nickname, logType, message, incoming, mention FROM Log"
             " WHERE userId = @userId AND serverName = @serverName AND channel = @channel"
             " AND logTime >= @logTimeBegin AND logTime < @logTimeEnd"
             " ORDER BY idx ASC"
@@ -980,7 +1013,7 @@ namespace SudaGureum
         time_t endEpoch = std::chrono::system_clock::to_time_t(end);
 
         SQLite::Statement query(db_,
-            "SELECT idx, userId, serverName, channel, logTime, nickname, logType, message FROM Log"
+            "SELECT idx, userId, serverName, channel, logTime, nickname, logType, message, incoming, mention FROM Log"
             " WHERE userId = @userId AND serverName = @serverName AND channel = @channel"
             " AND logTime < @logTimeEnd"
             " AND (@messagesOnly = 0 OR logType = @messageType)"
@@ -1006,16 +1039,42 @@ namespace SudaGureum
         const std::string &channel, size_t count, std::optional<int64_t> beforeId, std::optional<int64_t> afterId)
     {
         std::lock_guard<std::mutex> lock(lock_);
+        return fetchMessagesInTransaction(userId, serverName, channel, count, beforeId, afterId);
+    }
+
+    std::optional<std::vector<LogLine>> ArchiveDB::fetchMessageContext(const std::string &userId, const std::string &serverName,
+        const std::string &channel, int64_t messageId, size_t beforeCount, size_t afterCount)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        if(messageId <= 0) return std::nullopt;
+        SQLite::Transaction transaction(db_);
+        auto target = fetchMessagesInTransaction(userId, serverName, channel, 1, std::nullopt, std::nullopt, messageId);
+        if(target.empty()) return std::nullopt;
+        auto context = fetchMessagesInTransaction(userId, serverName, channel, std::min(beforeCount, size_t(100)),
+            messageId, std::nullopt);
+        context.push_back(std::move(target.front()));
+        auto following = fetchMessagesInTransaction(userId, serverName, channel, std::min(afterCount, size_t(100)),
+            std::nullopt, messageId);
+        for(auto &line : following) context.push_back(std::move(line));
+        transaction.commit();
+        return context;
+    }
+
+    std::vector<LogLine> ArchiveDB::fetchMessagesInTransaction(const std::string &userId, const std::string &serverName,
+        const std::string &channel, size_t count, std::optional<int64_t> beforeId, std::optional<int64_t> afterId,
+        std::optional<int64_t> messageId)
+    {
         if(count == 0 || (beforeId && *beforeId <= 0))
             return {};
 
         SQLite::Statement query(db_,
             "SELECT Log.idx, Log.userId, Log.serverName, Log.channel, Log.logTime, Log.nickname, Log.logType, Log.message,"
-            " outgoing.submissionId, outgoing.state AS sendState, outgoing.error AS sendError FROM Log"
+            " outgoing.submissionId, outgoing.state AS sendState, outgoing.error AS sendError, Log.incoming, Log.mention FROM Log"
             " LEFT JOIN OutgoingSubmission outgoing ON outgoing.userId = Log.userId AND outgoing.serverName = Log.serverName"
             " AND outgoing.channel = Log.channel AND outgoing.archiveId = Log.idx"
             " WHERE Log.userId = @userId AND Log.serverName = @serverName AND Log.channel = @channel"
-            " AND Log.logType = @messageType" + std::string(beforeId ? " AND Log.idx < @beforeId" : "") +
+            " AND Log.logType = @messageType" + std::string(messageId ? " AND Log.idx = @messageId" : "") +
+            std::string(beforeId ? " AND Log.idx < @beforeId" : "") +
             std::string(afterId ? " AND Log.idx > @afterId ORDER BY Log.idx ASC" : " ORDER BY Log.idx DESC") + " LIMIT @count");
         query.bind("@userId", userId);
         query.bind("@serverName", serverName);
@@ -1024,6 +1083,7 @@ namespace SudaGureum
         query.bind("@count", static_cast<int64_t>(count));
         if(beforeId) query.bind("@beforeId", *beforeId);
         if(afterId) query.bind("@afterId", *afterId);
+        if(messageId) query.bind("@messageId", *messageId);
         std::vector<LogLine> logs;
         while(query.executeStep())
         {
@@ -1036,6 +1096,8 @@ namespace SudaGureum
                 line.sendState_ = static_cast<Submission::State>(query.getColumn(9).getInt());
                 line.sendError_ = query.getColumn(10).getString();
             }
+            line.incoming_ = query.getColumn(11).getInt() != 0;
+            line.mention_ = query.getColumn(12).getInt() != 0;
             logs.push_back(std::move(line));
         }
         if(!afterId) std::reverse(logs.begin(), logs.end());
@@ -1086,6 +1148,8 @@ namespace SudaGureum
                 query.getColumn("message"),
                 query.getColumn("idx").getInt64(),
             });
+            logs.back().incoming_ = query.getColumn("incoming").getInt() != 0;
+            logs.back().mention_ = query.getColumn("mention").getInt() != 0;
         }
 
         return logs;
@@ -1106,8 +1170,8 @@ namespace SudaGureum
     {
         time_t epoch = std::chrono::system_clock::to_time_t(logLine.time_);
         SQLite::Statement query(db_,
-            "INSERT INTO Log (userId, serverName, channel, logTime, nickname, logType, message, incoming)"
-            " VALUES (@userId, @serverName, @channel, @logTime, @nickname, @logType, @message, @incoming)"
+            "INSERT INTO Log (userId, serverName, channel, logTime, nickname, logType, message, incoming, mention)"
+            " VALUES (@userId, @serverName, @channel, @logTime, @nickname, @logType, @message, @incoming, @mention)"
             );
 
         query.bind("@userId", userId);
@@ -1118,6 +1182,7 @@ namespace SudaGureum
         query.bind("@logType", logLine.logType_);
         query.bind("@message", logLine.message_);
         query.bind("@incoming", logLine.incoming_ ? 1 : 0);
+        query.bind("@mention", logLine.incoming_ && logLine.logType_ == LogLine::PRIVMSG && logLine.mention_ ? 1 : 0);
 
         const bool inserted = query.exec() > 0;
         const auto id = db_.getLastInsertRowid();
