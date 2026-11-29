@@ -108,6 +108,10 @@ def two_servers(executable, directory, certs, browser_channel):
             eventually(lambda: not response_json(cookie, pending)["feedback_pending"], "Missing feedback on A")
             checked_control(cookie, token, other, "connect")
             b.wait_registered("OtherNick")
+            check(request("POST", "/join", dict(csrf=token, name="#ambiguous"), cookie)[0] == 400,
+                  "Two connected profiles accepted an untargeted JOIN")
+            check(not any("#ambiguous" in line for network in (a, b) for _, line in network.frames),
+                  "An untargeted JOIN reached IRC")
             second = join_dev(cookie, token, other, key_b)
             state(cookie, second, "Joined")
             check(first != second, "Same-name channels shared an ID")

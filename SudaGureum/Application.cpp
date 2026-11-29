@@ -1930,10 +1930,21 @@ namespace SudaGureum
                     auto user = Users::instance().user(context.userId());
                     const auto key = request.form_.find("key");
                     const auto target = request.form_.find("server");
-                    const auto channel = target == request.form_.end() ? user->joinChannel(request.form_.find("name")->second,
-                        key == request.form_.end() ? std::string{} : key->second) :
-                        user->joinServerChannel(target->second, request.form_.find("name")->second,
-                            key == request.form_.end() ? std::string{} : key->second);
+                    std::string serverName;
+                    if(target == request.form_.end())
+                    {
+                        const auto profiles = user->servers();
+                        if(profiles.size() != 1)
+                        {
+                            webResponse(response, 400, "<p>Choose an IRC server to join this channel.</p>"
+                                "<p><a href=\"/channels\">Channels</a></p>");
+                            return true;
+                        }
+                        serverName = profiles.begin()->name_;
+                    }
+                    else serverName = target->second;
+                    const auto channel = user->joinServerChannel(serverName, request.form_.find("name")->second,
+                        key == request.form_.end() ? std::string{} : key->second);
                     redirect(response, historyUrl(channel.id_).c_str());
                 }
                 catch(const std::out_of_range &)

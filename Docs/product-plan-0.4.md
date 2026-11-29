@@ -25,6 +25,8 @@ Before opening an IRC connection or the HTTPS listener, check each existing appl
 
 Server profiles, connection diagnostics, unread and mention views, and all channel and connection controls require a valid web session. Channel keys stay out of web responses, diagnostics and history.
 
+A new channel JOIN may omit its target only when the account has exactly one saved server. With multiple saved servers, select the target explicitly, even if only one is connected.
+
 ## Acceptance criteria
 
 Use two independent local IRC servers, a peer on each, and two browser tabs signed in to the same account.

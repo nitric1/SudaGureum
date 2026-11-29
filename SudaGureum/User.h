@@ -78,7 +78,6 @@ namespace SudaGureum
             State state_ = Joining;
             std::string reason_;
         };
-        ChannelRecord joinChannel(const std::string &channel, const std::string &key = {});
         ChannelRecord joinServerChannel(const std::string &serverName, const std::string &channel, const std::string &key = {});
         ChannelRecord rejoinChannel(const std::string &serverName, int64_t channelId, const std::string &key = {});
         ChannelRecord partChannel(const std::string &serverName, int64_t channelId);

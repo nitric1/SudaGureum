@@ -9,7 +9,7 @@ import ssl
 import tempfile
 import uuid
 
-from channel_join import join, joined_id
+from channel_join import joined_id
 from channel_list import channel_rows
 from channel_part import PartIrc, part, state
 from channel_routing import check_messages, response_json, submit_to
@@ -156,7 +156,9 @@ def rename_profile(executable, directory, certificates):
                 check(escape(name) in page, "Renamed server missing after restart")
             check_messages(cookie, f"/history?channel={other}", ["aaa history"])
             check(channel_rows(archive, values) == [(first, "#send", 1, read_id)], "Rename reset read progress")
-            joined_id(join(cookie, csrf(cookie), "#new"))
+            form = dict(csrf=csrf(cookie), name="#new")
+            check(request("POST", "/join", form, cookie)[0] == 400, "An offline second profile allowed an ambiguous JOIN")
+            joined_id(request("POST", "/join", dict(form, server=key), cookie))
             irc.wait("Collector", "JOIN :#new")
     finally:
         irc.close()

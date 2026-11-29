@@ -152,14 +152,6 @@ namespace SudaGureum
         result.get();
     }
 
-    ChannelRecord User::joinChannel(const std::string &channel, const std::string &key)
-    {
-        const auto snapshot = servers();
-        const auto original = std::ranges::find(snapshot, true, &Server::originalProfile_);
-        if(original == snapshot.end()) throw std::runtime_error("The original IRC server is unavailable");
-        return requestChannelJoin(original->name_, std::nullopt, channel, key);
-    }
-
     void User::retryServerConnection(const std::string &serverName, const std::string &token)
     {
         auto completed = std::make_shared<std::promise<void>>();
