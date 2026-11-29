@@ -137,7 +137,7 @@ namespace SudaGureum
             using std::runtime_error::runtime_error;
         };
 
-        std::vector<std::string> schemaTokens(std::string_view sql, bool preserveIdentifierQuotes = false)
+        std::vector<std::string> schemaTokens(std::string_view sql)
         {
             // Tokenize stored expressions without preparing or executing database-supplied SQL.
             std::vector<std::string> tokens;
@@ -179,7 +179,7 @@ namespace SudaGureum
                     }
                     if(!closed) throw SchemaError("unterminated schema quotation");
                     tokens.push_back(c == '\'' ? "'" + value + "'" :
-                        preserveIdentifierQuotes ? "\"" + foldedName(std::move(value)) + "\"" : foldedName(std::move(value)));
+                        "\"" + foldedName(std::move(value)) + "\"");
                     continue;
                 }
                 const auto begin = i++;
@@ -189,209 +189,63 @@ namespace SudaGureum
             return tokens;
         }
 
-        std::string columnDefault(const std::string &expression)
-        {
-            auto tokens = schemaTokens(expression, true);
-            std::erase_if(tokens, [](const auto &token) { return token == "(" || token == ")"; });
-            if(tokens.empty() || tokens == std::vector<std::string>{"null"}) return "null";
-            if(tokens == std::vector<std::string>{"''"} || tokens == std::vector<std::string>{"\"\""}) return "empty text";
-            return "other:" + expression;
-        }
-
-        std::string columnAffinity(std::string type)
-        {
-            type = foldedName(std::move(type));
-            if(type.find("int") != std::string::npos) return "integer";
-            for(const auto name : {"char", "clob", "text"})
-                if(type.find(name) != std::string::npos) return "text";
-            if(type.empty() || type.find("blob") != std::string::npos) return "blob";
-            for(const auto name : {"real", "floa", "doub"})
-                if(type.find(name) != std::string::npos) return "real";
-            return "numeric";
-        }
-
-        struct SchemaColumn
+        struct SchemaObject
         {
             std::string type;
-            bool notNull;
-            std::string defaultValue;
-            int primaryKey;
-            int hidden;
-            bool autoIncrement;
-            std::string collation;
+            std::string table;
+            std::vector<std::string> definition;
         };
 
-        std::map<std::string, SchemaColumn> schemaColumns(SQLite::Database &db, const std::string &table)
+        auto schemaObjects(SQLite::Database &db)
         {
-            std::map<std::string, SchemaColumn> columns;
-            SQLite::Statement query(db, "SELECT name, type, \"notnull\", dflt_value, pk, hidden FROM pragma_table_xinfo(?)");
-            query.bind(1, table);
+            std::map<std::string, SchemaObject> objects;
+            // Internal objects such as sqlite_sequence and ANALYZE statistics belong to SQLite.
+            SQLite::Statement query(db, "SELECT name, type, tbl_name, sql FROM main.sqlite_schema"
+                " WHERE name NOT GLOB 'sqlite_*'");
             while(query.executeStep())
-            {
-                const auto name = query.getColumn(0).getString();
-                const char *collation = nullptr;
-                int autoIncrement = 0;
-                const auto status = sqlite3_table_column_metadata(db.getHandle(), "main", table.c_str(), name.c_str(),
-                    nullptr, &collation, nullptr, nullptr, &autoIncrement);
-                if(status != SQLITE_OK) throw SQLite::Exception(db.getHandle(), status);
-                const auto collationName = foldedName(collation ? collation : "BINARY");
-                columns.emplace(foldedName(name), SchemaColumn{
-                    foldedName(query.getColumn(1).getString()), query.getColumn(2).getInt() != 0,
-                    columnDefault(query.isColumnNull(3) ? "NULL" : query.getColumn(3).getString()),
-                    query.getColumn(4).getInt(), query.getColumn(5).getInt(), autoIncrement != 0, collationName});
-            }
-            return columns;
+                objects.emplace(foldedName(query.getColumn(0).getString()), SchemaObject{
+                    query.getColumn(1).getString(), query.getColumn(2).getString(), schemaTokens(query.getColumn(3).getString())});
+            return objects;
         }
 
-        struct SchemaUniqueIndex
-        {
-            std::string name;
-            bool partial;
-            std::vector<std::string> predicate;
-            // Compare key columns, their collations and sort order, independently of the index name.
-            std::vector<std::string> key;
-        };
-
-        std::vector<SchemaUniqueIndex> schemaUniqueIndexes(SQLite::Database &db, const std::string &table)
-        {
-            std::vector<SchemaUniqueIndex> indexes;
-            SQLite::Statement query(db, "SELECT name, partial FROM pragma_index_list(?) WHERE \"unique\" = 1");
-            query.bind(1, table);
-            while(query.executeStep())
-            {
-                SchemaUniqueIndex index{query.getColumn(0).getString(), query.getColumn(1).getInt() != 0, {}, {}};
-                SQLite::Statement keys(db, "SELECT name, coll, desc FROM pragma_index_xinfo(?) WHERE key = 1 ORDER BY seqno");
-                keys.bind(1, index.name);
-                while(keys.executeStep())
-                    index.key.push_back(foldedName(keys.getColumn(0).getString()) + ":" +
-                        foldedName(keys.getColumn(1).getString()) + ":" + std::to_string(keys.getColumn(2).getInt()));
-                if(index.partial)
-                {
-                    SQLite::Statement definition(db, "SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = ?");
-                    definition.bind(1, index.name);
-                    if(!definition.executeStep()) throw SchemaError("missing index definition " + index.name);
-                    const auto tokens = schemaTokens(definition.getColumn(0).getString());
-                    const auto where = std::ranges::find(tokens, "where");
-                    if(where == tokens.end()) throw SchemaError("missing index predicate " + index.name);
-                    index.predicate.assign(where + 1, tokens.end());
-                    std::erase_if(index.predicate, [](const auto &token) { return token == "(" || token == ")" || token == ";"; });
-                }
-                indexes.push_back(std::move(index));
-            }
-            return indexes;
-        }
-
-        void checkSchemaTable(SQLite::Database &db, SQLite::Database &expected, const std::string &table)
-        {
-            SQLite::Statement definition(db, "SELECT type, sql FROM sqlite_schema WHERE name = ? COLLATE NOCASE");
-            definition.bind(1, table);
-            if(!definition.executeStep() || definition.getColumn(0).getString() != "table")
-                throw SchemaError("missing required table " + table);
-            const auto tableTokens = schemaTokens(definition.getColumn(1).getString(), true);
-            for(const auto constraint : {"check", "references", "foreign"})
-                if(std::ranges::find(tableTokens, constraint) != tableTokens.end())
-                    throw SchemaError("unsupported " + std::string(constraint) + " constraint on " + table);
-            for(size_t i = 0; i + 2 < tableTokens.size(); ++i)
-                if(tableTokens[i] == "on" && tableTokens[i + 1] == "conflict" && tableTokens[i + 2] != "abort")
-                    throw SchemaError("unsupported ON CONFLICT policy on " + table);
-            SQLite::Statement layout(db, "SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = ? COLLATE NOCASE");
-            layout.bind(1, table);
-            if(!layout.executeStep() || layout.getColumn(0).getInt() != 0)
-                throw SchemaError("required rowid layout is missing on " + table);
-
-            const auto columns = schemaColumns(db, table);
-            const auto required = schemaColumns(expected, table);
-            for(const auto &[name, column] : required)
-            {
-                const auto found = columns.find(name);
-                if(found == columns.end()) throw SchemaError("missing required column " + table + "." + name);
-                const auto &actual = found->second;
-                const bool rowId = column.primaryKey == 1 && column.type == "integer";
-                if(columnAffinity(actual.type) != columnAffinity(column.type) || (!rowId && actual.notNull != column.notNull) ||
-                    actual.defaultValue != column.defaultValue || actual.primaryKey != column.primaryKey || actual.hidden != 0 ||
-                    actual.autoIncrement != column.autoIncrement || actual.collation != column.collation ||
-                    (rowId && actual.type != "integer"))
-                    throw SchemaError("incompatible type, nullability, default, primary key, AUTOINCREMENT or collation for " + table + "." + name);
-            }
-            for(const auto &[name, column] : columns)
-                if(!required.contains(name) && (column.primaryKey || column.hidden || (column.notNull && column.defaultValue == "null")))
-                    throw SchemaError("additional required column " + table + "." + name);
-
-            const auto indexes = schemaUniqueIndexes(db, table);
-            const auto requiredIndexes = schemaUniqueIndexes(expected, table);
-            auto matches = [](const auto &left, const auto &right) { return left.partial == right.partial &&
-                left.key == right.key && left.predicate == right.predicate; };
-            for(const auto &index : requiredIndexes)
-                if(std::ranges::none_of(indexes, [&index, &matches](const auto &actual) { return matches(actual, index); }))
-                    throw SchemaError("missing or incompatible unique constraint " + index.name + " on " + table);
-            for(const auto &index : indexes)
-                if(std::ranges::none_of(requiredIndexes, [&index, &matches](const auto &requiredIndex) { return matches(index, requiredIndex); }))
-                    throw SchemaError("additional unique constraint " + index.name + " on " + table);
-        }
-
-        std::map<std::string, std::vector<std::string>> archiveTriggers(SQLite::Database &db)
-        {
-            std::map<std::string, std::vector<std::string>> triggers;
-            SQLite::Statement query(db, "SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name COLLATE NOCASE IN"
-                " ('ChannelServer', 'Channel', 'ChannelKey', 'Log', 'CollectionState', 'CollectionGap', 'OutgoingSubmission', 'OutgoingEcho', 'SubmissionChange')");
-            while(query.executeStep())
-            {
-                auto tokens = schemaTokens(query.getColumn(1).getString());
-                if(tokens.size() >= 2 && tokens[0] == "create" && tokens[1] == "trigger")
-                {
-                    tokens.erase(tokens.begin(), tokens.begin() + 2);
-                    if(tokens.size() >= 3 && tokens[0] == "if" && tokens[1] == "not" && tokens[2] == "exists")
-                        tokens.erase(tokens.begin(), tokens.begin() + 3);
-                    if(!tokens.empty()) tokens.erase(tokens.begin()); // The trigger name does not affect its behavior.
-                }
-                if(!tokens.empty() && tokens.back() == ";") tokens.pop_back();
-                triggers.emplace(query.getColumn(0).getString(), std::move(tokens));
-            }
-            return triggers;
-        }
-
-        void checkArchiveTriggers(SQLite::Database &db, SQLite::Database &expected)
-        {
-            auto triggers = archiveTriggers(db);
-            const auto required = archiveTriggers(expected);
-            for(const auto &[name, tokens] : required)
-            {
-                const auto match = std::ranges::find_if(triggers, [&tokens](const auto &trigger) { return trigger.second == tokens; });
-                if(match == triggers.end())
-                    throw SchemaError("missing or incompatible trigger " + name);
-                triggers.erase(match);
-            }
-            if(!triggers.empty()) throw SchemaError("additional unsupported trigger " + triggers.begin()->first);
-        }
-
-        void checkArchiveSchema(SQLite::Database &db)
+        void checkSchema(SQLite::Database &db, void (*create)(SQLite::Database &))
         {
             SQLite::Database expected(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
-            createArchiveSchema(expected);
-            for(const auto table : {"ChannelServer", "Channel", "ChannelKey", "Log", "CollectionState", "CollectionGap", "OutgoingSubmission", "OutgoingEcho", "SubmissionChange"})
-                checkSchemaTable(db, expected, table);
-            checkArchiveTriggers(db, expected);
-        }
-
-        void checkUserSchema(SQLite::Database &db)
-        {
-            SQLite::Database expected(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
-            createUserSchema(expected);
-            for(const auto table : {"User", "UserServer"})
-                checkSchemaTable(db, expected, table);
-
-            SQLite::Statement index(db, "SELECT name FROM pragma_index_list('User')"
-                " WHERE name = 'UserIndex' COLLATE NOCASE AND \"unique\" = 0 AND partial = 0");
-            if(!index.executeStep()) throw SchemaError("missing or incompatible required index UserIndex on User");
-            SQLite::Statement key(db, "SELECT name, coll, desc FROM pragma_index_xinfo(?) WHERE key = 1 ORDER BY seqno");
-            key.bind(1, index.getColumn(0).getString());
-            if(!key.executeStep() || foldedName(key.getColumn(0).getString()) != "userid" ||
-                foldedName(key.getColumn(1).getString()) != "binary" || key.getColumn(2).getInt() != 0 || key.executeStep())
-                throw SchemaError("incompatible required index UserIndex on User");
-
-            SQLite::Statement trigger(db, "SELECT name FROM sqlite_schema WHERE type = 'trigger'"
-                " AND tbl_name COLLATE NOCASE IN ('User', 'UserServer') LIMIT 1");
-            if(trigger.executeStep()) throw SchemaError("additional unsupported trigger " + trigger.getColumn(0).getString());
+            create(expected);
+            auto actual = schemaObjects(db);
+            // Check tables first so a missing column is diagnosed before any index that uses it.
+            SQLite::Statement order(expected, "SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'"
+                " ORDER BY type != 'table', rowid");
+            const auto required = schemaObjects(expected);
+            while(order.executeStep())
+            {
+                const auto name = order.getColumn(0).getString();
+                const auto key = foldedName(name);
+                const auto &object = required.at(key);
+                auto found = actual.find(key);
+                if(found == actual.end())
+                    throw SchemaError("missing " + object.type + " " + name + " on " + object.table);
+                if(found->second.definition != object.definition)
+                {
+                    if(object.type == "table" && found->second.type == "table")
+                    {
+                        SQLite::Statement columns(expected, "SELECT name FROM pragma_table_xinfo(?) ORDER BY cid");
+                        columns.bind(1, name);
+                        SQLite::Statement hasColumn(db, "SELECT 1 FROM pragma_table_xinfo(?) WHERE name = ? COLLATE NOCASE");
+                        while(columns.executeStep())
+                        {
+                            const auto column = columns.getColumn(0).getString();
+                            hasColumn.bind(1, name);
+                            hasColumn.bind(2, column);
+                            if(!hasColumn.executeStep()) throw SchemaError("missing required column " + name + "." + column);
+                            hasColumn.reset();
+                        }
+                    }
+                    throw SchemaError("incompatible " + object.type + " " + name + " on " + object.table);
+                }
+                actual.erase(found);
+            }
+            if(!actual.empty()) throw SchemaError("unexpected " + actual.begin()->second.type + " " + actual.begin()->first);
         }
 
         bool createDatabaseFile(const std::filesystem::path &path)
@@ -441,7 +295,7 @@ namespace SudaGureum
 
                 SQLite::Database reader(archive, SQLITE_OPEN_READONLY, 5000);
                 SQLite::Transaction readTransaction(reader);
-                checkArchiveSchema(reader);
+                checkSchema(reader, createArchiveSchema);
                 const auto schemaVersion = reader.execAndGet("PRAGMA schema_version").getInt();
                 SQLite::Database db(archive, SQLITE_OPEN_READWRITE, 5000);
                 readTransaction.commit();
@@ -550,7 +404,7 @@ namespace SudaGureum
                 if(!std::filesystem::exists(account)) createUserDatabaseFile(account);
                 SQLite::Database db(account, SQLITE_OPEN_READWRITE, 5000);
                 SQLite::Transaction transaction(db);
-                checkUserSchema(db); // Validate the handle used by callers, even after an earlier startup check.
+                checkSchema(db, createUserSchema); // Validate the handle used by callers, even after an earlier startup check.
                 transaction.commit();
                 return db;
             });
@@ -1316,7 +1170,7 @@ namespace SudaGureum
             if(!std::filesystem::exists(path)) return;
             SQLite::Database db(path, SQLITE_OPEN_READONLY, 5000);
             SQLite::Transaction transaction(db);
-            checkUserSchema(db);
+            checkSchema(db, createUserSchema);
             transaction.commit();
         });
     }

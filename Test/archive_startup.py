@@ -53,6 +53,8 @@ def check_account_rejection(executable, directory, archive, irc):
     check_rejection(executable, directory, account, irc, ("passwordHash",))
 
     for sql, expected in (("DROP TABLE UserServer", "UserServer"),
+                          ("ALTER TABLE User ADD COLUMN optionalNote TEXT", "User"),
+                          ("CREATE TABLE Extra(value TEXT)", "Extra"),
                           ("DROP INDEX UserIndex", "UserIndex"),
                           ("DROP INDEX UserIndex; CREATE INDEX UserIndex ON User(passwordHash)", "UserIndex")):
         account.write_bytes(compatible_account)
@@ -133,11 +135,15 @@ def run(executable, directory, openssl):
         archive.rename(directory / "missing-column.db")
 
         for statement, name in (("DROP INDEX OpenCollectionGap", "CollectionGap"),
+                                ("DROP INDEX ChannelMessageId", "ChannelMessageId"),
+                                ("DROP INDEX LogIndex; CREATE INDEX LogIndex ON Log(userId)", "LogIndex"),
+                                ("CREATE VIEW ExtraView AS SELECT idx FROM Log", "ExtraView"),
+                                ("CREATE INDEX ExtraIndex ON Log(channel)", "ExtraIndex"),
                                 ("DROP INDEX UnreadMentionId", "UnreadMentionId"),
                                 ("DROP TRIGGER SubmissionUpdated", "SubmissionUpdated")):
             with closing(sqlite3.connect(archive)) as db:
                 db.executescript(schema)
-                db.execute(statement)
+                db.executescript(statement)
             check_rejection(executable, directory, archive, irc, (name, "move"))
             archive.rename(directory / f"missing-{name}.db")
 
