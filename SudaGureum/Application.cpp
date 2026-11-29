@@ -843,6 +843,36 @@ namespace SudaGureum
                 joinFormHtml(context, server.name_, &channel, membership.state_ == User::MembershipInfo::Refused) + "</li>";
         }
 
+        std::string unreadListRowHtml(const User::Server &server, const ChannelRecord &channel, int64_t unread)
+        {
+            const auto id = std::to_string(channel.id_);
+            const auto count = std::to_string(unread);
+            return "<li data-channel-id=\"" + id + "\"><a href=\"" + historyUrl(channel.id_) + "\">" +
+                serverLabelHtml(server) + " / <span data-channel-name>" + htmlText(channel.channel_) + "</span></a>"
+                " <span data-unread-channel=\"" + id + "\" data-count=\"" + count + "\">Unread: " + count + "</span></li>";
+        }
+
+        std::string unreadListHtml(User &user)
+        {
+            std::string rows;
+            const auto snapshot = user.archive().unreadCounts();
+            std::unordered_map<int64_t, int64_t> counts;
+            for(const auto &unread : snapshot.channels_)
+                if(unread.count_ > 0) counts.emplace(unread.channelId_, unread.count_);
+            for(const auto &server : user.servers())
+            {
+                for(const auto &channel : server.catalog_.channels_)
+                {
+                    const auto count = counts.find(channel.id_);
+                    if(count != counts.end()) rows += unreadListRowHtml(server, channel, count->second);
+                }
+            }
+            return "<p><a href=\"/servers\">Servers</a> / <a href=\"/channels\">Channels</a></p>"
+                "<section aria-label=\"Unread channels\"><h2>Unread channels</h2><ul id=\"unread-list\" data-unread-revision=\"" +
+                std::to_string(snapshot.revision_) + "\">" + rows + "</ul><p id=\"unread-empty\"" +
+                (rows.empty() ? std::string{} : " hidden") + ">No unread channels.</p></section>";
+        }
+
         void writeUnreadSnapshot(rapidjson::Writer<rapidjson::StringBuffer> &json, User &user,
             const UserContext &context, const UnreadSnapshot &snapshot, int64_t knownThrough)
         {
@@ -941,7 +971,8 @@ namespace SudaGureum
                 }
                 joins += serverJoinHtml(server, context);
             }
-            return "<p><a href=\"/servers\">Servers</a></p><section aria-label=\"Channels\"><h2>Channels</h2><ul id=\"channel-list\" data-unread-revision=\"" +
+            return "<p><a href=\"/servers\">Servers</a> / <a href=\"/unread-channels\">Unread channels</a></p>"
+                "<section aria-label=\"Channels\"><h2>Channels</h2><ul id=\"channel-list\" data-unread-revision=\"" +
                 std::to_string(snapshot.revision_) + "\">" + rows + "</ul><div id=\"server-joins\">" + joins + "</div>" +
                 "</section><script src=\"/channels.js\" defer></script>";
         }
@@ -1002,7 +1033,8 @@ namespace SudaGureum
                 "<p><label>Display name <input name=\"display_name\" required></label></p>" + serverConnectionFieldsHtml() +
                 "<button type=\"submit\">Add server</button></form>"
                 "<p>The new server starts stopped. Connect it, then choose a channel to join.</p>"
-                "<p><a href=\"/channels\">Channels</a></p><script src=\"/channels.js\" defer></script>";
+                "<p><a href=\"/channels\">Channels</a> / <a href=\"/unread-channels\">Unread channels</a></p>"
+                "<script src=\"/channels.js\" defer></script>";
         }
 
         void channelHistory(const UserContext &context, const HttpRequest &request, HttpResponse &response)
@@ -1577,6 +1609,24 @@ namespace SudaGureum
                     channelListHtml(*user, context) + "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>");
                 response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self';"
                     " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+                return true;
+            });
+        server.registerResourceProcessor("/unread-channels",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                UserContext context;
+                if(!context.authorize(requestSession(request)))
+                {
+                    redirect(response, "/login"); return true;
+                }
+                if(!request.queries_.empty())
+                {
+                    webResponse(response, 400, "<p>This unread channel list link is invalid.</p>"); return true;
+                }
+                auto user = Users::instance().user(context.userId());
+                webResponse(response, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>" +
+                    unreadListHtml(*user) + "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>");
                 return true;
             });
         server.registerResourceProcessor("/channels.js",
