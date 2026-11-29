@@ -59,3 +59,9 @@ link_directories(${Boost_LIBRARY_DIR} ${OpenSSL_LIBRARY_DIR} ${SQLite3_LIBRARY_D
 
 add_executable(SudaGureum ${SOURCES})
 target_link_libraries(SudaGureum ${Boost_LIBRARIES} ${OpenSSL_LIBRARIES} ${SQLite3_LIBRARIES} ZLIB::ZLIB)
+if(WIN32)
+    target_link_libraries(SudaGureum icu)
+else()
+    find_package(ICU REQUIRED COMPONENTS uc)
+    target_link_libraries(SudaGureum ICU::uc)
+endif()
