@@ -1,11 +1,13 @@
 """Exercise the configured IRC profile through the signed-in web interface and IRC."""
 
 import argparse
-from contextlib import closing
+from contextlib import closing, ExitStack
 from html import escape
+import os
 from pathlib import Path
 import sqlite3
 import ssl
+import subprocess
 import tempfile
 import uuid
 
@@ -22,6 +24,7 @@ from stage2_integration import eventually, ping
 from stage2_outcomes import FeedbackIrc
 from stage3_auth import login, request, sign_out, web_server
 from stage3_history import prepare
+from stage3_setup import PASSWORD
 from stage5_collection import application
 from stage5_reconnect import wait_https
 
@@ -208,10 +211,37 @@ def rename_profile(executable, directory, certificates):
     print("PASS: rename isolation, saved bookmark and read position, delayed send outcome and original-profile routing")
 
 
+def browser_restart(executable, directory, certs, browser_channel):
+    with closing(Network()) as irc, ExitStack() as server:
+        values = prepare(executable, directory, irc, certs, "#send")
+        archive = Path(values["data_path"]) / "Archive.db"
+        server.enter_context(web_server(executable, directory, irc, values))
+        channel = channel_rows(archive, values)[0][0]
+        irc.hold_feedback = True
+        command = ["node", Path(__file__).with_suffix(".cjs"), browser_channel, str(channel)]
+        env = dict(os.environ, SUDA_TEST_USER=values["user_id"], SUDA_TEST_PASSWORD=PASSWORD)
+        with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as browser:
+            try:
+                check(browser.stdout.readline().strip() == "release feedback", "Browser did not finish renaming")
+                irc.release(irc.feedback.get(timeout=5))
+                print("ok", file=browser.stdin, flush=True)
+                check(browser.stdout.readline().strip() == "restart", "Browser did not observe the settled send")
+                check(len(irc.connections) == 1 and irc.wire_messages() == [("Collector", "PRIVMSG #send :send before rename")],
+                      "Rename reconnected or duplicated a send")
+                server.close()
+                server.enter_context(web_server(executable, directory, irc, values))
+                print("ok", file=browser.stdin, flush=True)
+                check(browser.wait(timeout=30) == 0 and not irc.wire_messages(), "Restart lost browser state or replayed a send")
+            finally:
+                if browser.poll() is None:
+                    browser.kill()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     parser.add_argument("--openssl", default="openssl")
+    parser.add_argument("--browser-channel")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="sudagureum-server-profiles-") as temporary:
         directory = Path(temporary)
@@ -223,3 +253,7 @@ if __name__ == "__main__":
         stopped_directory = directory / "both-stopped"
         stopped_directory.mkdir()
         restart_both_stopped(args.executable.resolve(), stopped_directory, directory)
+        if args.browser_channel:
+            browser_dir = directory / "browser-restart"
+            browser_dir.mkdir()
+            browser_restart(args.executable.resolve(), browser_dir, directory, args.browser_channel)
