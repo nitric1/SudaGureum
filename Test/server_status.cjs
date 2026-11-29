@@ -38,6 +38,15 @@ async function run() {
         await expect(failure).not.toHaveValue(previousFailure);
         await expect(row(view, b).locator('[data-connection-status]')).toHaveText('Connected');
         await expect(draft).toHaveValue('unsaved draft');
+        await view.goto('https://localhost:44444/channels');
+        const member = view.locator('#channel-list li').filter({has: view.getByRole('link', {name: 'Network B / #dev', exact: true})})
+            .locator('[data-membership-channel]');
+        await expect(member).toHaveText('Joined');
+        for (const [action, expected] of [['Stop', 'Server stopped'], ['Connect', 'Joined']]) {
+            await row(control, b).getByRole('button', {name: action, exact: true}).click();
+            await view.bringToFront();
+            await expect(member).toHaveText(expected, {timeout: 10000});
+        }
         console.log('PASS: two tabs update the affected profile status and preserve unsaved settings');
     } finally {
         await browser.close();

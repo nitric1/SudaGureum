@@ -360,6 +360,14 @@ namespace SudaGureum
       if (count && count.dataset.count !== state.unread) {
         beforeChange(); count.dataset.count = state.unread; count.textContent = 'Unread: ' + state.unread;
       }
+      if (row && state.membership_status !== undefined) {
+        const status = row.querySelector('[data-membership-channel]');
+        const retry = row.querySelector('[data-join-channel]');
+        if (status.textContent !== state.membership_status) {
+          beforeChange(); status.textContent = state.membership_status;
+        }
+        if (retry.hidden === state.join_retry) { beforeChange(); retry.hidden = !state.join_retry; }
+      }
     }
     if (current && complete) {
       if (unreadOnly) {
@@ -709,10 +717,6 @@ namespace SudaGureum
       const collectionStatus = document.getElementById('collection-status');
       if (collectionStatus.textContent !== result.collection_status) collectionStatus.textContent = result.collection_status;
       document.getElementById('membership-status').textContent = result.membership_status;
-      for (const status of document.querySelectorAll('[data-membership-channel="' + channel + '"]'))
-        status.textContent = result.membership_status;
-      for (const retry of document.querySelectorAll('[data-join-channel="' + channel + '"]'))
-        retry.hidden = !result.join_retry;
       const leave = document.getElementById('leave-channel');
       if (leave) {
         leave.hidden = !result.can_leave;
@@ -906,12 +910,11 @@ namespace SudaGureum
             return "<span data-server-label=\"" + htmlText(server.name_) + "\">" + htmlText(server.displayName_) + "</span>";
         }
 
-        std::string channelListRowHtml(User &user, const UserContext &context, const User::Server &server,
-            const ChannelRecord &channel, int64_t unread)
+        std::string channelListRowHtml(const UserContext &context, const User::Server &server,
+            const ChannelRecord &channel, int64_t unread, const User::MembershipInfo &membership)
         {
             const auto id = std::to_string(channel.id_);
             const auto count = std::to_string(unread);
-            const auto membership = user.membershipInfo(server.name_, channel.channel_);
             return "<li data-channel-id=\"" + id + "\"><a href=\"" + historyUrl(channel.id_) + "\">" +
                 serverLabelHtml(server) + " / " + htmlText(channel.channel_) + "</a>"
                 " <span data-unread-channel=\"" + id + "\" data-count=\"" + count + "\">Unread: " + count + "</span>"
@@ -1062,6 +1065,10 @@ namespace SudaGureum
             const UserContext &context, const UnreadSnapshot &snapshot, int64_t knownThrough)
         {
             const auto servers = user.servers();
+            std::unordered_map<int64_t, std::pair<const User::Server *, const ChannelRecord *>> catalog;
+            for(const auto &server : servers)
+                for(const auto &channel : server.catalog_.channels_)
+                    catalog.emplace(channel.id_, std::pair(&server, &channel));
             json.Key("unread_scope"); json.String(context.unreadScope());
             json.Key("unread_revision"); json.String(std::to_string(snapshot.revision_));
             json.Key("channels"); json.StartArray();
@@ -1071,14 +1078,15 @@ namespace SudaGureum
                 json.Key("channel"); json.String(std::to_string(unread.channelId_));
                 json.Key("read_position"); json.String(std::to_string(unread.readPosition_));
                 json.Key("unread"); json.String(std::to_string(unread.count_));
-                if(unread.channelId_ > knownThrough)
+                if(auto found = catalog.find(unread.channelId_); found != catalog.end())
                 {
-                    for(const auto &server : servers)
+                    const auto [server, channel] = found->second;
+                    const auto membership = user.membershipInfo(server->name_, channel->channel_);
+                    json.Key("membership_status"); json.String(membershipStatusText(membership));
+                    json.Key("join_retry"); json.Bool(membership.state_ == User::MembershipInfo::Refused);
+                    if(unread.channelId_ > knownThrough)
                     {
-                        const auto channel = std::ranges::find(server.catalog_.channels_, unread.channelId_, &ChannelRecord::id_);
-                        if(channel == server.catalog_.channels_.end()) continue;
-                        json.Key("row_html"); json.String(channelListRowHtml(user, context, server, *channel, unread.count_));
-                        break;
+                        json.Key("row_html"); json.String(channelListRowHtml(context, *server, *channel, unread.count_, membership));
                     }
                 }
                 json.EndObject();
@@ -1153,7 +1161,8 @@ namespace SudaGureum
                 for(const auto &channel : server.catalog_.channels_)
                 {
                     const auto unread = std::ranges::find(snapshot.channels_, channel.id_, &ChannelUnread::channelId_);
-                    rows += channelListRowHtml(user, context, server, channel, unread == snapshot.channels_.end() ? 0 : unread->count_);
+                    rows += channelListRowHtml(context, server, channel, unread == snapshot.channels_.end() ? 0 : unread->count_,
+                        user.membershipInfo(server.name_, channel.channel_));
                 }
                 joins += serverJoinHtml(server, context);
             }
