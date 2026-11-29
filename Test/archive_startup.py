@@ -55,6 +55,7 @@ def check_account_rejection(executable, directory, archive, irc):
     for sql, expected in (("DROP TABLE UserServer", "UserServer"),
                           ("ALTER TABLE User ADD COLUMN optionalNote TEXT", "User"),
                           ("CREATE TABLE Extra(value TEXT)", "Extra"),
+                          ("CREATE TRIGGER User AFTER INSERT ON User BEGIN SELECT 1; END", "unexpected trigger user"),
                           ("DROP INDEX UserIndex", "UserIndex"),
                           ("DROP INDEX UserIndex; CREATE INDEX UserIndex ON User(passwordHash)", "UserIndex")):
         account.write_bytes(compatible_account)

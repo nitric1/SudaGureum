@@ -198,12 +198,12 @@ namespace SudaGureum
 
         auto schemaObjects(SQLite::Database &db)
         {
-            std::map<std::string, SchemaObject> objects;
+            std::map<std::pair<std::string, std::string>, SchemaObject> objects;
             // Internal objects such as sqlite_sequence and ANALYZE statistics belong to SQLite.
             SQLite::Statement query(db, "SELECT name, type, tbl_name, sql FROM main.sqlite_schema"
                 " WHERE name NOT GLOB 'sqlite_*'");
             while(query.executeStep())
-                objects.emplace(foldedName(query.getColumn(0).getString()), SchemaObject{
+                objects.emplace(std::pair(query.getColumn(1).getString(), foldedName(query.getColumn(0).getString())), SchemaObject{
                     query.getColumn(1).getString(), query.getColumn(2).getString(), schemaTokens(query.getColumn(3).getString())});
             return objects;
         }
@@ -214,13 +214,13 @@ namespace SudaGureum
             create(expected);
             auto actual = schemaObjects(db);
             // Check tables first so a missing column is diagnosed before any index that uses it.
-            SQLite::Statement order(expected, "SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'"
+            SQLite::Statement order(expected, "SELECT name, type FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'"
                 " ORDER BY type != 'table', rowid");
             const auto required = schemaObjects(expected);
             while(order.executeStep())
             {
                 const auto name = order.getColumn(0).getString();
-                const auto key = foldedName(name);
+                const auto key = std::pair(order.getColumn(1).getString(), foldedName(name));
                 const auto &object = required.at(key);
                 auto found = actual.find(key);
                 if(found == actual.end())
@@ -245,7 +245,7 @@ namespace SudaGureum
                 }
                 actual.erase(found);
             }
-            if(!actual.empty()) throw SchemaError("unexpected " + actual.begin()->second.type + " " + actual.begin()->first);
+            if(!actual.empty()) throw SchemaError("unexpected " + actual.begin()->first.first + " " + actual.begin()->first.second);
         }
 
         bool createDatabaseFile(const std::filesystem::path &path)
