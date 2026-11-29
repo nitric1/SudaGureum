@@ -2,16 +2,15 @@ const {chromium} = require('playwright');
 const {expect} = require('playwright/test');
 
 async function run() {
-    const [channel, first, second] = process.argv.slice(2);
+    const [channel, first, second, server, replacementPort] = process.argv.slice(2);
+    const origin = 'https://localhost:44444';
     const browser = await chromium.launch({channel});
     try {
         const context = await browser.newContext({ignoreHTTPSErrors: true});
         const page = await context.newPage();
-        await page.goto('https://localhost:44444/channels');
-        await page.getByLabel('User ID').fill(process.env.SUDA_TEST_USER);
-        await page.getByLabel('Password').fill(process.env.SUDA_TEST_PASSWORD);
-        await page.getByRole('button', {name: 'Sign in'}).click();
-        await page.goto('https://localhost:44444/servers');
+        const [name, value] = process.env.SUDA_TEST_SESSION.split('=');
+        await context.addCookies([{name, value, url: origin, secure: true, httpOnly: true}]);
+        await page.goto(origin + '/servers');
         const listTab = await context.newPage();
         await listTab.goto(page.url());
         const add = page.locator('form[action="/server/add"]');
@@ -31,11 +30,11 @@ async function run() {
         await expect(settings.locator('[name="nickname"]')).toHaveValue('EditedNick');
         await listTab.reload();
         await expect(settings.locator('[name="nickname"]')).toHaveValue('EditedNick');
-        await listTab.close();
-        await page.goto('https://localhost:44444/history?channel=' + first);
+        await page.goto(origin + '/history?channel=' + first);
         const select = id => page.locator('#channel-list a[href="/history?channel=' + id + '"]').click();
         await page.locator('#draft').fill('draft for A');
         await select(second);
+        const bookmark = page.url();
         await expect(page.locator('#draft')).toHaveValue('');
         await expect(page.locator('tbody')).toContainText('only on B');
         await page.locator('#draft').fill('browser send on B');
@@ -44,12 +43,13 @@ async function run() {
         const sent = new Promise(resolve => { accepted = resolve; });
         await page.route('**/send', async route => {
             const response = await route.fetch();
-            accepted(response.status());
+            accepted({status: response.status(), id: new URLSearchParams(route.request().postData()).get('id')});
             await hold;
             await route.fulfill({response}).catch(() => {});
         });
         await page.locator('#send').click();
-        expect([200, 202]).toContain(await sent);
+        const submission = await sent;
+        expect([200, 202]).toContain(submission.status);
         try {
             await select(first);
             await expect(page.locator('#draft')).toHaveValue('draft for A');
@@ -59,7 +59,58 @@ async function run() {
         await expect(page.locator('tbody')).not.toContainText('browser send on B');
         await select(second);
         await expect(page.locator('tbody')).toContainText('browser send on B');
-        console.log('PASS: Chrome keeps drafts and delayed send responses with the selected server and channel');
+        const outcome = async () => (await context.request.get(origin + '/submission?channel=' + second + '&id=' + submission.id)).json();
+        const readPosition = async () => {
+            const response = await context.request.get(origin + '/unread');
+            return (await response.json()).channels.find(row => row.channel === second).read_position;
+        };
+        await expect.poll(async () => (await outcome()).state).toBe('sent');
+        const archiveId = (await outcome()).archive_id;
+        expect(archiveId).toMatch(/^[1-9][0-9]*$/);
+        await expect.poll(readPosition).toBe(archiveId);
+        await select(first);
+        const profile = listTab.locator('li[data-server-key="' + server + '"]');
+        const rename = profile.locator('form[action="/server/rename"]');
+        await rename.locator('[name="display_name"]').fill('Renamed B');
+        await rename.getByRole('button').click();
+        const endpoint = profile.locator('form[action="/server/edit"]');
+        await endpoint.locator('[name="host"]').fill('localhost');
+        await endpoint.locator('[name="port"]').fill(replacementPort);
+        await endpoint.getByRole('button').click();
+        await profile.getByRole('button', {name: 'Stop', exact: true}).click();
+        await profile.getByRole('button', {name: 'Connect', exact: true}).click();
+        await expect(profile.locator('[data-connection-status]')).toHaveText('Connected', {timeout: 10000});
+        await expect(page.locator('#draft')).toHaveValue('draft for A');
+        expect(await readPosition()).toBe(archiveId);
+        await page.goto(bookmark);
+        await expect(page.getByRole('heading', {name: 'Renamed B / #dev', exact: true})).toBeVisible();
+        await expect(page.locator('tbody')).toContainText('browser send on B');
+        await expect(page.locator('tbody')).not.toContainText('only on A');
+        expect(await outcome()).toMatchObject({state: 'sent', archive_id: archiveId});
+
+        const token = await page.locator('input[name="csrf"]').first().inputValue();
+        await listTab.locator('form[action="/logout"] button').click();
+        // Replay the cookie and token the still-open reader possessed at sign-out.
+        const headers = {Cookie: name + '=' + value};
+        for (const path of ['/servers', new URL(bookmark).pathname + new URL(bookmark).search, '/mentions']) {
+            const denied = await page.request.get(origin + path, {headers, maxRedirects: 0});
+            expect(denied.status()).toBe(303);
+            expect(denied.headers().location).toBe('/login');
+        }
+        for (const path of ['/unread', '/mentions/updates']) {
+            expect((await page.request.get(origin + path, {headers})).status()).toBe(401);
+        }
+        const form = {csrf: token, server, channel: second};
+        for (const [path, fields] of [
+            ['/server/edit', {host: 'localhost', port: replacementPort, nickname: 'OtherNick'}],
+            ['/server/connect', {}], ['/server/stop', {}], ['/part', {}],
+            ['/send', {id: submission.id, text: 'browser send on B'}], ['/read', {displayed: archiveId}],
+        ]) {
+            expect((await page.request.post(origin + path, {headers, form: {...form, ...fields}, maxRedirects: 0})).status()).toBe(401);
+        }
+        await page.goto(bookmark);
+        await expect(page.getByRole('button', {name: 'Sign in'})).toBeVisible();
+        console.log('PASS: two tabs preserve drafts, send outcome and bookmark across a profile edit and revoke session access on logout');
     } finally {
         await browser.close();
     }

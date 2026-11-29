@@ -22,7 +22,6 @@ from stage1_send import Peer, SendingIrc, csrf
 from stage2_integration import eventually, ping
 from stage3_auth import login, request, sign_out, web_server
 from stage3_history import prepare
-from stage3_setup import PASSWORD
 from stage5_collection import application
 from stage5_reconnect import wait_https
 
@@ -138,15 +137,35 @@ def two_servers(executable, directory, certs, browser_channel):
             check(acknowledge(cookie, token, first, row_id(archive, "only on A"))[0] == 200, "Could not mark A read")
             check(unread(cookie)[second]["unread"] == "1", "Reading A acknowledged B")
             if browser_channel:
-                env = dict(os.environ, SUDA_TEST_USER=values["user_id"], SUDA_TEST_PASSWORD=PASSWORD)
-                subprocess.run(["node", Path(__file__).with_suffix(".cjs"), browser_channel, first, second],
-                               env=env, check=True, timeout=60)
+                replacement = stack.enter_context(closing(Network()))
+                subprocess.run(["node", Path(__file__).with_suffix(".cjs"), browser_channel, first, second,
+                                other, str(replacement.port)], env=dict(os.environ, SUDA_TEST_SESSION=cookie),
+                               check=True, timeout=90)
+                eventually(lambda: sum("browser send on B" in line for line in peer_b.transcript) == 1,
+                           "The original B peer did not receive exactly one browser send")
+                check(not any("browser send on B" in line for line in peer_a.transcript),
+                      "The browser send on B reached A")
+                b = replacement
+                b.wait("OtherNick", f"JOIN #dev :{key_b}")
+                peer_b = stack.enter_context(closing(Peer(b, "#dev")))
+                check(request(path="/unread", cookie=cookie)[0] == 401, "Browser logout left its session valid")
+                peer_a.send("signed out on A")
+                peer_b.send("signed out on B")
+                for network, nickname in ((a, "Collector"), (b, "OtherNick")):
+                    ping(network, network.connections[0], nickname, "signed-out-collection")
+                cookie = login(values)
+                token = csrf(cookie)
+                for channel, own, other_text in ((first, "signed out on A", "signed out on B"),
+                                                 (second, "signed out on B", "signed out on A")):
+                    history = request(path="/history?channel=" + channel, cookie=cookie)[2]
+                    check(own in history and other_text not in history, "Signed-out collection crossed networks")
 
             b.hold_feedback = True
             pending = send_message(cookie, token, second, "from B during stop")
             held = b.feedback.get(timeout=5)
             check(request(path=pending.replace("channel=" + second, "channel=" + first), cookie=cookie)[0] == 404,
                   "A could read B's submission")
+            b_gaps = response_json(cookie, updates(second))["gaps"]
             checked_control(cookie, token, original, "stop")
             check(response_json(cookie, pending)["feedback_pending"], "Stopping A settled B's live send")
             b.release(held)
@@ -158,7 +177,7 @@ def two_servers(executable, directory, certs, browser_channel):
             for channel, missing in ((first, "only on B"), (second, "only on A")):
                 page = request(path="/history?channel=" + channel, cookie=cookie)[2]
                 check(missing not in page and key_a not in page and key_b not in page, "Misrouted history or key")
-            check(response_json(cookie, updates(first))["gaps"] and not response_json(cookie, updates(second))["gaps"],
+            check(response_json(cookie, updates(first))["gaps"] and response_json(cookie, updates(second))["gaps"] == b_gaps,
                   "Stopping A misplaced a gap")
         a_connections = len(a.connections)
         with b.changed:
