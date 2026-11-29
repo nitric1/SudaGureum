@@ -138,7 +138,11 @@ def mention_case(executable, directory, browser_channel):
             check(target_row[0] == first and all(text in target_row[3] for text in (original, "#dev", "Peer", target_text)),
                   "A mention was mislabeled")
             check(any(channel == second and "Network B" in label for channel, _, _, label in saved), "Missing B label")
-            check(all(link.endswith(f"&message={mid}#message-{mid}") for _, mid, link, _ in saved), "Wrong anchors")
+            b_mention = row_id(archive, "OtherNick: keep on B")
+            for channel, mid, link, _ in saved:
+                owner = second if mid == b_mention else first
+                check(channel == owner and link == f"/history?channel={owner}&message={mid}#message-{mid}",
+                      "Mention link did not identify its original conversation and message")
             context = page(cookie, target_row[2].split("#")[0])
             check(f'id="message-{target}"' in context and "context before" in context and "context after" in context
                   and "context line 104" not in context and target_text not in context, "Anchor lost its context or escaping")
@@ -158,7 +162,8 @@ def mention_case(executable, directory, browser_channel):
                   "A partial read cleared newer mentions in the same channel")
             if browser_channel:
                 env = dict(os.environ, SUDA_TEST_USER=values["user_id"], SUDA_TEST_PASSWORD=PASSWORD)
-                command = ["node", Path(__file__).with_suffix(".cjs"), browser_channel, first, second, target]
+                command = ["node", Path(__file__).with_suffix(".cjs"), browser_channel, first, second, target,
+                           row_id(archive, new_nick), b_mention]
                 state(cookie, first, "Joined")
                 with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, env=env) as browser:
                     try:

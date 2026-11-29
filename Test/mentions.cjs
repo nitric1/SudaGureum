@@ -4,7 +4,7 @@ const {expect} = require('playwright/test');
 const {holdResponse} = require('./hold_response.cjs');
 
 async function run() {
-    const [browserChannel, first, second, target] = process.argv.slice(2);
+    const [browserChannel, first, second, target, renamed, bMention] = process.argv.slice(2);
     const origin = 'https://localhost:44444';
     const browser = await chromium.launch({channel: browserChannel});
     try {
@@ -18,10 +18,23 @@ async function run() {
         console.log('ready for live mention');
         await expect(list.locator('#mention-list li').first()).toContainText('Collector: live after restart');
         const reader = await context.newPage();
+        async function openMention(channel, id, text) {
+            const entry = reader.locator('li[data-message-id="' + id + '"]');
+            await expect(entry).toHaveAttribute('data-channel-id', channel);
+            await entry.getByRole('link').click();
+            await expect(reader).toHaveURL(origin + '/history?channel=' + channel + '&message=' + id + '#message-' + id);
+            await expect(reader.locator('tr:target')).toHaveAttribute('id', 'message-' + id);
+            await expect(reader.locator('tr:target')).toContainText(text);
+        }
+        await reader.goto(list.url());
+        await openMention(second, bMention, 'OtherNick: keep on B');
+        await expect(reader.locator('#membership-status')).toHaveText('Server stopped');
         await reader.goto(list.url());
         await reader.getByRole('link', {name: 'Older mentions'}).click();
-        await reader.getByRole('link', {name: /<old & offline>/}).click();
-        await expect(reader.locator('tr:target')).toHaveAttribute('id', 'message-' + target);
+        await openMention(first, renamed, 'hello, new{nick}!');
+        await reader.goto(list.url());
+        await reader.getByRole('link', {name: 'Older mentions'}).click();
+        await openMention(first, target, 'COLLECTOR: <old & offline>');
         await expect(reader.locator('tr:target')).toBeInViewport();
         await expect(reader.locator('tbody')).toContainText('context before');
         await expect(reader.locator('tbody')).toContainText('context after');
