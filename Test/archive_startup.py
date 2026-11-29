@@ -81,6 +81,13 @@ def run(executable, directory, openssl):
         with web_server(executable, directory, irc, values):
             history(login(values), [])
         check_account_rejection(executable, directory, archive, irc)
+        with closing(sqlite3.connect(archive.with_name("User.db"))) as db:
+            db.executescript('DROP INDEX UserIndex; CREATE INDEX "UserIndex" ON [User] (`userId`)')
+        with closing(sqlite3.connect(archive)) as db:
+            db.executescript('DROP INDEX LogIndex; CREATE INDEX [LogIndex] ON "Log"'
+                             ' (`userId`, "serverName", [channel], "logTime" DESC)')
+        with web_server(executable, directory, irc, values):
+            history(login(values), [])
         archive.rename(directory / "fresh.db")
 
         old_schema = archive_0_2_schema()

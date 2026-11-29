@@ -137,7 +137,7 @@ namespace SudaGureum
             using std::runtime_error::runtime_error;
         };
 
-        std::vector<std::string> schemaTokens(std::string_view sql)
+        std::vector<std::string> schemaTokens(std::string_view sql, const std::set<std::string> &identifiers)
         {
             // Tokenize stored expressions without preparing or executing database-supplied SQL.
             std::vector<std::string> tokens;
@@ -178,8 +178,13 @@ namespace SudaGureum
                         value += sql[i++];
                     }
                     if(!closed) throw SchemaError("unterminated schema quotation");
-                    tokens.push_back(c == '\'' ? "'" + value + "'" :
-                        "\"" + foldedName(std::move(value)) + "\"");
+                    if(c == '\'') tokens.push_back("'" + value + "'");
+                    else
+                    {
+                        value = foldedName(std::move(value));
+                        // Preserve the distinction between SQL expressions such as NULL and quoted text.
+                        tokens.push_back(identifiers.contains(value) ? value : "\"" + value + "\"");
+                    }
                     continue;
                 }
                 const auto begin = i++;
@@ -196,7 +201,7 @@ namespace SudaGureum
             std::vector<std::string> definition;
         };
 
-        auto schemaObjects(SQLite::Database &db)
+        auto schemaObjects(SQLite::Database &db, const std::set<std::string> &identifiers)
         {
             std::map<std::pair<std::string, std::string>, SchemaObject> objects;
             // Internal objects such as sqlite_sequence and ANALYZE statistics belong to SQLite.
@@ -204,7 +209,7 @@ namespace SudaGureum
                 " WHERE name NOT GLOB 'sqlite_*'");
             while(query.executeStep())
                 objects.emplace(std::pair(query.getColumn(1).getString(), foldedName(query.getColumn(0).getString())), SchemaObject{
-                    query.getColumn(1).getString(), query.getColumn(2).getString(), schemaTokens(query.getColumn(3).getString())});
+                    query.getColumn(1).getString(), query.getColumn(2).getString(), schemaTokens(query.getColumn(3).getString(), identifiers)});
             return objects;
         }
 
@@ -212,11 +217,15 @@ namespace SudaGureum
         {
             SQLite::Database expected(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
             create(expected);
-            auto actual = schemaObjects(db);
+            std::set<std::string> identifiers{"new"}; // NEW qualifies columns in the submission triggers.
+            SQLite::Statement names(expected, "SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'"
+                " UNION ALL SELECT col.name FROM sqlite_schema s, pragma_table_xinfo(s.name) col WHERE s.type='table'");
+            while(names.executeStep()) identifiers.insert(foldedName(names.getColumn(0).getString()));
+            auto actual = schemaObjects(db, identifiers);
             // Check tables first so a missing column is diagnosed before any index that uses it.
             SQLite::Statement order(expected, "SELECT name, type FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'"
                 " ORDER BY type != 'table', rowid");
-            const auto required = schemaObjects(expected);
+            const auto required = schemaObjects(expected, identifiers);
             while(order.executeStep())
             {
                 const auto name = order.getColumn(0).getString();
