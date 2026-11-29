@@ -7,6 +7,8 @@ namespace SudaGureum
     class SocketBase
     {
     public:
+        enum class ConnectFailure { Transport, TlsHandshake, Certificate };
+        virtual ConnectFailure connectFailure() const { return ConnectFailure::Transport; }
         virtual void asyncHandshakeAsServer(std::function<void (const std::error_code &)> handler) = 0;
         virtual void asyncReadSome(const asio::mutable_buffer &buffer,
             std::function<void (const std::error_code &, size_t)> handler) = 0;
@@ -65,6 +67,7 @@ namespace SudaGureum
             std::function<void (const std::error_code &, asio::ip::tcp::endpoint)> handler);
         virtual std::error_code close();
         virtual std::error_code abort();
+        virtual ConnectFailure connectFailure() const;
 
     public:
         asio::ssl::stream<asio::ip::tcp::socket>::lowest_layer_type &socket();
@@ -72,6 +75,8 @@ namespace SudaGureum
     private:
         std::shared_ptr<asio::ssl::context> ctx_;
         asio::ssl::stream<asio::ip::tcp::socket> stream_;
+        ConnectFailure connectFailure_ = ConnectFailure::Transport;
+        bool certificateRejected_ = false;
     };
 
     class BufferedWriterSocketBase : public SocketBase

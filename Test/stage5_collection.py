@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import socket
 import sqlite3
+import ssl
 import subprocess
 import tempfile
 import threading
@@ -35,7 +36,11 @@ class RecoveryIrc(MappingIrc):
             try:
                 conn, _ = listener.accept()
                 if self.context:
-                    conn = self.context.wrap_socket(conn, server_side=True)
+                    try:
+                        conn = self.context.wrap_socket(conn, server_side=True)
+                    except (ssl.SSLError, ConnectionError):
+                        conn.close()
+                        continue
                 self.connections.append(conn)
                 threading.Thread(target=self.read, args=(conn,), daemon=True).start()
             except OSError:

@@ -57,7 +57,15 @@ namespace SudaGureum
     User::ServerSet User::servers() const
     {
         std::lock_guard<std::mutex> lock(serversLock_);
-        return servers_;
+        auto snapshot = servers_;
+        for(auto it = snapshot.begin(); it != snapshot.end(); ++it)
+            snapshot.modify(it, [](Server &server)
+            {
+                if(auto client = server.ircClient_.lock()) server.connectionInfo_ = client->connectionInfo();
+                else server.connectionInfo_ = {server.desiredConnection_ ? IrcClient::ConnectionInfo::Connecting :
+                    IrcClient::ConnectionInfo::Stopped, {}};
+            });
+        return snapshot;
     }
 
     void User::renameServer(const std::string &serverName, std::string displayName)
@@ -440,20 +448,16 @@ namespace SudaGureum
         {
             Log::instance().error("Submission recovery failed for user '{}': {}", userId_, error.what());
         }
-        auto modifier = [this](Server &info)
+        for(const auto &info : servers())
         {
             for(const auto &channel : info.channels_)
                 updateCollection(info, channel, std::nullopt);
-            if(!info.desiredConnection_) return;
-            info.ircClient_ = ircClientPool_.connect(info.host_, info.port_, info.encoding_,
+            if(!info.desiredConnection_) continue;
+            const auto client = ircClientPool_.connect(info.host_, info.port_, info.encoding_,
                 info.nicknames_, info.ssl_, info.connectionOptions_,
                 std::bind(&User::onIrcClientCreate, this, std::placeholders::_1));
-        };
-
-        std::lock_guard<std::mutex> lock(serversLock_);
-        for(auto it = servers_.begin(); it != servers_.end(); ++ it)
-        {
-            auto res = servers_.modify(it, modifier);
+            std::lock_guard<std::mutex> lock(serversLock_);
+            const auto res = servers_.modify(servers_.find(info.name_), [&client](Server &server) { server.ircClient_ = client; });
             assert(res);
         }
     }

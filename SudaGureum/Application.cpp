@@ -250,6 +250,22 @@ namespace SudaGureum
         const template = document.createElement('template'); template.innerHTML = server.join_html;
         beforeChange(); joins.append(template.content.firstElementChild);
       }
+      const row = Array.from(serverList?.children || []).find(item => item.dataset.serverKey === server.key);
+      if (row) {
+        const status = row.querySelector('[data-connection-status]');
+        const diagnostic = row.querySelector('[data-connection-diagnostic]');
+        const choice = row.querySelector('[data-connection-choice]');
+        if (status && server.connection_state !== undefined) {
+          if (status.dataset.state !== server.connection_state) status.dataset.state = server.connection_state;
+          if (status.textContent !== server.connection_status) status.textContent = server.connection_status;
+        }
+        if (diagnostic && server.connection_diagnostic !== undefined && diagnostic.textContent !== server.connection_diagnostic)
+          diagnostic.textContent = server.connection_diagnostic;
+        if (choice && server.desired_connection !== undefined) {
+          const text = server.desired_connection ? 'Connect on startup' : 'Stopped';
+          if (choice.textContent !== text) choice.textContent = text;
+        }
+      }
     }
     const labels = new Map(names.map(server => [server.key, server.name]));
     for (const label of document.querySelectorAll('[data-server-label]')) {
@@ -857,6 +873,30 @@ namespace SudaGureum
 
         std::string serverListRowHtml(const User::Server &server, const UserContext &context);
 
+        const char *serverConnectionState(const IrcClient::ConnectionInfo &info)
+        {
+            switch(info.state_)
+            {
+            case IrcClient::ConnectionInfo::Stopped: return "stopped";
+            case IrcClient::ConnectionInfo::Connecting: return "connecting";
+            case IrcClient::ConnectionInfo::Connected: return "connected";
+            case IrcClient::ConnectionInfo::WaitingToRetry: return "waiting_to_retry";
+            default: return "needs_attention";
+            }
+        }
+
+        const char *serverConnectionStatus(const IrcClient::ConnectionInfo &info)
+        {
+            switch(info.state_)
+            {
+            case IrcClient::ConnectionInfo::Stopped: return "Stopped";
+            case IrcClient::ConnectionInfo::Connecting: return "Connecting";
+            case IrcClient::ConnectionInfo::Connected: return "Connected";
+            case IrcClient::ConnectionInfo::WaitingToRetry: return "Waiting to retry";
+            default: return "Needs attention";
+            }
+        }
+
         void writeServerNames(rapidjson::Writer<rapidjson::StringBuffer> &json, const User &user,
             const UserContext &context, int64_t knownServers)
         {
@@ -867,6 +907,10 @@ namespace SudaGureum
                 json.StartObject();
                 json.Key("key"); json.String(server.name_);
                 json.Key("name"); json.String(server.displayName_);
+                json.Key("desired_connection"); json.Bool(server.desiredConnection_);
+                json.Key("connection_state"); json.String(serverConnectionState(server.connectionInfo_));
+                json.Key("connection_status"); json.String(serverConnectionStatus(server.connectionInfo_));
+                json.Key("connection_diagnostic"); json.String(server.connectionInfo_.diagnostic_);
                 if(static_cast<uint64_t>(knownServers) != servers.size())
                 {
                     json.Key("row_html"); json.String(serverListRowHtml(server, context));
@@ -913,8 +957,11 @@ namespace SudaGureum
                     "</h3><p>" + htmlText(server.host_) + ":" + std::to_string(server.port_) +
                     (server.ssl_ ? " (TLS)" : " (plain TCP)") + "</p><p>Preferred nickname: " +
                     htmlText(server.nicknames_.front()) + "</p><p>" +
-                    (server.desiredConnection_ ? "Connect on startup" : "Stopped") +
-                    (server.originalProfile_ ? " · Original server" : "") + "</p>"
+                    "<span data-connection-choice>" + (server.desiredConnection_ ? "Connect on startup" : "Stopped") +
+                    "</span>" + (server.originalProfile_ ? " · Original server" : "") + "</p>"
+                    "<p data-connection-status data-state=\"" + serverConnectionState(server.connectionInfo_) +
+                    "\" role=\"status\">" + serverConnectionStatus(server.connectionInfo_) + "</p>"
+                    "<p data-connection-diagnostic>" + htmlText(server.connectionInfo_.diagnostic_) + "</p>"
                     "<form method=\"post\" action=\"/server/rename\">"
                     "<input type=\"hidden\" name=\"server\" value=\"" + htmlText(server.name_) + "\">"
                     "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"

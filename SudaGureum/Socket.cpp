@@ -76,7 +76,13 @@ namespace SudaGureum
     TcpSslSocket::TcpSslSocket(asio::io_context &ioc, std::shared_ptr<asio::ssl::context> context, const std::string &host)
         : TcpSslSocket(ioc, std::move(context))
     {
-        stream_.set_verify_callback(asio::ssl::host_name_verification(host));
+        stream_.set_verify_callback([this, verifyHost = asio::ssl::host_name_verification(host)]
+            (bool preverified, asio::ssl::verify_context &context)
+        {
+            const bool accepted = verifyHost(preverified, context);
+            if(!accepted) certificateRejected_ = true;
+            return accepted;
+        });
         std::error_code addressError;
         asio::ip::make_address(host, addressError);
         if(addressError && SSL_set_tlsext_host_name(stream_.native_handle(), host.c_str()) != 1)
@@ -127,11 +133,21 @@ namespace SudaGureum
                     handler(ec, resolverIt);
                 else
                 {
+                    connectFailure_ = ConnectFailure::TlsHandshake;
                     stream_.async_handshake(asio::ssl::stream_base::client,
-                        std::bind(handler, std::placeholders::_1, resolverIt));
+                        [this, handler, resolverIt](const std::error_code &error)
+                        {
+                            if(error && certificateRejected_) connectFailure_ = ConnectFailure::Certificate;
+                            handler(error, resolverIt);
+                        });
                 }
             }
         );
+    }
+
+    SocketBase::ConnectFailure TcpSslSocket::connectFailure() const
+    {
+        return connectFailure_;
     }
 
     asio::ssl::stream<asio::ip::tcp::socket>::lowest_layer_type &TcpSslSocket::socket()

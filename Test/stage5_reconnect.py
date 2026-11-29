@@ -7,6 +7,7 @@ import ssl
 import tempfile
 import time
 
+from channel_routing import response_json
 from stage1_integration import check, signal_child
 from stage2_integration import eventually, ping, rows
 from stage3_auth import certificate, login, request
@@ -27,6 +28,25 @@ def wait_https():
     eventually(ready, "HTTPS did not start independently of IRC")
 
 
+def profile_status(cookie, key):
+    states = response_json(cookie, "/unread")["server_names"]
+    return next(row for row in states if row["key"] == key)
+
+
+def expect_status(cookie, key, expected, diagnostic=""):
+    row = {}
+
+    def matches():
+        nonlocal row
+        row = profile_status(cookie, key)
+        return (row["connection_state"] == expected
+                and row["desired_connection"] == (expected != "stopped")
+                and diagnostic.lower() in row["connection_diagnostic"].lower())
+
+    eventually(matches, f"Missing {expected} status or {diagnostic!r} diagnostic")
+    return row
+
+
 def joins(irc, values):
     return sum(nick == values["irc_nickname"] and line == f"JOIN :{values['irc_channel']}" for nick, line in irc.frames)
 
@@ -39,7 +59,9 @@ def late_server_case(executable, directory, certificates):
         with application(executable, directory, values) as process:
             wait_https()
             began = time.monotonic()
-            eventually(lambda: output(process).count("connect failed:") >= 2, "Initial connection failure was not retried", timeout=9)
+            eventually(lambda: output(process).count("server connection could not be established") >= 2,
+                       "Initial connection failure was not retried", timeout=9)
+            expect_status(login(values), values["irc_server_name"], "waiting_to_retry", "connect")
             check(time.monotonic() - began >= 2.5, "Connection retries were not delayed")
             check(snapshot(values) == (0, []), "An initial failure was confused with interrupted collection")
             irc.resume()
@@ -80,7 +102,7 @@ def outage_case(executable, directory, certificates, tls_context=None):
             check(gap[1] == before[-1][0] and gap[3:] == (None, 0), gap)
             status, _, body = request(path="/history", cookie=cookie)
             check(status == 200 and "<pre>A</pre>" in body, "Stored history became unavailable during IRC outage")
-            eventually(lambda: "connect failed:" in output(process), "Dropped connection was not retried")
+            eventually(lambda: "server connection could not be established" in output(process), "Dropped connection was not retried")
             check(snapshot(values) == (2, [gap]), "Failed retries duplicated or changed the open interval")
             irc.hold_joins = True
             irc.resume()
@@ -121,6 +143,26 @@ class StalledIrc(RecoveryIrc):
         super().accept()
 
 
+class DroppedHandshake(RecoveryIrc):
+    def read(self, conn):
+        conn.recv(1)
+        conn.close()
+
+
+def interrupted_tls(executable, directory, certificates):
+    irc = DroppedHandshake()
+    values = prepare(executable, directory, irc, certificates)
+    values.update(irc_tls="true", irc_ca_file=str(certificates / "cert.pem"))
+    try:
+        with application(executable, directory, values):
+            wait_https()
+            expect_status(login(values), values["irc_server_name"], "waiting_to_retry", "TLS")
+            eventually(lambda: len(irc.connections) >= 2, "Interrupted handshake did not retry")
+    finally:
+        irc.close()
+    print("PASS: transport loss during a TLS handshake retries automatically")
+
+
 def stalled_case(executable, directory, certificates, tls_context):
     irc = StalledIrc(tls_context=tls_context)
     values = prepare(executable, directory, irc, certificates)
@@ -148,15 +190,14 @@ def nickname_case(executable, directory, certificates):
     values = prepare(executable, directory, irc, certificates)
     try:
         with application(executable, directory, values):
-            irc.wait("Collector", f"JOIN :{values['irc_channel']}")
-            wait_state(values, 1, 0)
-            check(len(irc.connections) == 2 and joins(irc, values) == 1, "Temporary nickname refusal was not retried once")
-            check(not any(line == "QUIT :Bye!" for _, line in irc.frames), "Nickname refusal was treated as operator shutdown")
-            receive(irc, irc.connections[-1], values, "D")
-            check([row[7] for row in rows(Path(values["data_path"]) / "Archive.db")] == ["D"], "Nickname retry duplicated D")
+            wait_https()
+            expect_status(login(values), values["irc_server_name"], "needs_attention", "nick")
+            time.sleep(3.3)
+            check(len(irc.connections) == 1 and joins(irc, values) == 0, "Exhausted nicknames were retried")
+            check(snapshot(values) == (0, []), "Refused registration started collection")
     finally:
         irc.close()
-    print("PASS: temporary nickname refusal retries instead of permanently stopping collection")
+    print("PASS: exhausted nickname choices wait for the user and leave collection unopened")
 
 
 def tls_identity_cases(executable, root, openssl):
@@ -182,8 +223,10 @@ def tls_identity_cases(executable, root, openssl):
                     irc.wait("Collector", f"JOIN :{values['irc_channel']}")
                     wait_state(values, 1, 0)
                 else:
-                    eventually(lambda: "certificate verify failed" in output(process),
-                               f"TLS did not reject {case} during the handshake")
+                    expect_status(login(values), values["irc_server_name"], "needs_attention", "certificate")
+                    observed = len(names)
+                    time.sleep(3.3)
+                    check(len(names) == observed, "Rejected certificate was retried")
                     check(not irc.frames and snapshot(values) == (0, []), "Registration preceded TLS verification")
                 check(names[-1] == (None if case == "wrong-host" else host), "Unexpected TLS server name")
         finally:
@@ -198,7 +241,9 @@ def resolve_case(executable, directory, certificates):
     try:
         with application(executable, directory, values) as process:
             wait_https()
-            eventually(lambda: output(process).count("resolve failed:") >= 2, "Resolver errors were not retried", timeout=9)
+            eventually(lambda: output(process).count("server address could not be resolved") >= 2,
+                       "Resolver errors were not retried", timeout=9)
+            expect_status(login(values), values["irc_server_name"], "waiting_to_retry", "resolv")
             check(snapshot(values) == (0, []) and not irc.connections, "DNS failure started collection")
             started = time.monotonic()
             signal_child(process.pid)
@@ -225,6 +270,7 @@ def main():
                           ("tls-outage", lambda exe, directory, certs: outage_case(exe, directory, certs, tls_context)),
                           ("stalled-registration", lambda exe, directory, certs: stalled_case(exe, directory, certs, None)),
                           ("stalled-tls", lambda exe, directory, certs: stalled_case(exe, directory, certs, tls_context)),
+                          ("interrupted-tls", interrupted_tls),
                           ("nickname", nickname_case), ("resolver", resolve_case)):
             directory = root / name
             directory.mkdir()

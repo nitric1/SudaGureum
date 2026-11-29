@@ -1,4 +1,4 @@
-﻿#include "Common.h"
+#include "Common.h"
 
 #include "IrcClient.h"
 
@@ -226,6 +226,26 @@ namespace SudaGureum
     size_t IrcClient::connectionId() const
     {
         return connectionId_;
+    }
+
+    IrcClient::ConnectionInfo IrcClient::connectionInfo() const
+    {
+        std::lock_guard<std::mutex> lock(connectionInfoLock_);
+        return connectionInfo_;
+    }
+
+    void IrcClient::updateConnection(ConnectionInfo::State state, std::string diagnostic)
+    {
+        std::lock_guard<std::mutex> lock(connectionInfoLock_);
+        connectionInfo_ = {state, std::move(diagnostic)};
+    }
+
+    void IrcClient::failConnection(bool attention, std::string diagnostic)
+    {
+        needsAttention_ = attention;
+        Log::instance().warn("IrcClient[{}]: {}", connectionId_, diagnostic);
+        updateConnection(attention ? ConnectionInfo::NeedsAttention : ConnectionInfo::WaitingToRetry, std::move(diagnostic));
+        forceClose();
     }
 
     bool IrcClient::sameChannel(std::string_view lhs, std::string_view rhs) const
@@ -509,6 +529,8 @@ namespace SudaGureum
     {
         if(nicknames.empty() || nicknames[0].empty())
         {
+            needsAttention_ = true;
+            updateConnection(ConnectionInfo::NeedsAttention, "No preferred nickname is configured.");
             return;
         }
 
@@ -540,65 +562,81 @@ namespace SudaGureum
     void IrcClient::startAttempt()
     {
         if(quitReady_ || !closed_) return;
-        host_ = nextHost_; port_ = nextPort_; nicknameCandidates_ = nextNicknames_;
-        // Trust settings are unchanged by profile edits, so keep a prepared TLS context across retries.
-        if(nextSsl_ && !tlsContext_) tlsContext_ = TcpSslSocket::clientContext(connectionOptions_.caFile_);
+        needsAttention_ = false;
+        updateConnection(ConnectionInfo::Connecting);
+        bool preparingTls = nextSsl_ && !tlsContext_;
         closed_ = false;
-        connected_ = false;
-        connectBeginning_ = false;
-        currentNicknameIndex_ = 0;
-        nickname_.clear();
-        serverOptions_.clear();
-        channelModes_ = {};
-        channelTypes_.clear();
-        nicknamePrefixMap_ = DefaultNicknamePrefixMap;
-        ambiguousFeedbackChannels_.clear();
-        channels_.clear();
-        departingChannels_.clear();
-        cancelJoinRequests();
+        try
         {
-            std::lock_guard<std::mutex> lock(bufferWriteLock_);
-            bufferToWrite_.clear();
-        }
-        inWrite_ = false;
-        auto attempt = std::make_shared<Attempt>(ioc_, nextSsl_ ? tlsContext_ : nullptr, host_);
-        attempt_ = attempt;
-        attempt->registrationDeadline_.expires_after(registrationTimeout_);
-        attempt->registrationDeadline_.async_wait([self = shared_from_this(), attempt](const std::error_code &ec)
-        {
-            if(ec || self->attempt_ != attempt || self->quitReady_ || attempt->registered_) return;
-            Log::instance().warn("IRC registration timed out for {}", self->host_);
-            self->forceClose();
-        });
-
-        attempt->resolver_.async_resolve(host_, fmt::format_int(port_).str(),
-            [self = shared_from_this(), attempt](const std::error_code &ec, asio::ip::tcp::resolver::results_type endpoints)
+            host_ = nextHost_; port_ = nextPort_; nicknameCandidates_ = nextNicknames_;
+            // Trust settings are unchanged by profile edits, so keep a prepared TLS context across retries.
+            if(nextSsl_ && !tlsContext_) tlsContext_ = TcpSslSocket::clientContext(connectionOptions_.caFile_);
+            preparingTls = false;
+            connected_ = false;
+            connectBeginning_ = false;
+            currentNicknameIndex_ = 0;
+            nickname_.clear();
+            serverOptions_.clear();
+            channelModes_ = {};
+            channelTypes_.clear();
+            nicknamePrefixMap_ = DefaultNicknamePrefixMap;
+            ambiguousFeedbackChannels_.clear();
+            channels_.clear();
+            departingChannels_.clear();
+            cancelJoinRequests();
             {
-                if(self->attempt_ != attempt || self->closed_) return;
-                if(ec)
-                {
-                    Log::instance().warn("IrcClient[{}]: resolve failed: {}", static_cast<void *>(self.get()), ec.message());
-                    self->forceClose();
-                    return;
-                }
-                attempt->socket_->asyncConnect(std::move(endpoints),
-                    [self, attempt](const std::error_code &connectError, asio::ip::tcp::endpoint)
-                    {
-                        if(self->attempt_ != attempt || self->closed_) return;
-                        if(connectError)
-                        {
-                            Log::instance().warn("IrcClient[{}]: connect failed: {}", static_cast<void *>(self.get()), connectError.message());
-                            self->forceClose();
-                            return;
-                        }
-                        self->connected_ = true;
-                        self->connectBeginning_ = true;
-                        self->sendMessage(IrcMessage("CAP", {"LS", "302"}));
-                        self->sendMessage(IrcMessage("USER", {self->nicknameCandidates_[0], "0", "*", self->nicknameCandidates_[0]}));
-                        self->nickname(self->nicknameCandidates_[0]);
-                        self->read();
-                    });
+                std::lock_guard<std::mutex> lock(bufferWriteLock_);
+                bufferToWrite_.clear();
+            }
+            inWrite_ = false;
+            auto attempt = std::make_shared<Attempt>(ioc_, nextSsl_ ? tlsContext_ : nullptr, host_);
+            attempt_ = attempt;
+            attempt->registrationDeadline_.expires_after(registrationTimeout_);
+            attempt->registrationDeadline_.async_wait([self = shared_from_this(), attempt](const std::error_code &ec)
+            {
+                if(ec || self->attempt_ != attempt || self->quitReady_ || attempt->registered_) return;
+                self->failConnection(false, "IRC registration timed out. Retrying automatically.");
             });
+
+            attempt->resolver_.async_resolve(host_, fmt::format_int(port_).str(),
+                [self = shared_from_this(), attempt](const std::error_code &ec, asio::ip::tcp::resolver::results_type endpoints)
+                {
+                    if(self->attempt_ != attempt || self->closed_) return;
+                    if(ec)
+                    {
+                        self->failConnection(false, "The server address could not be resolved. Retrying automatically.");
+                        return;
+                    }
+                    attempt->socket_->asyncConnect(std::move(endpoints),
+                        [self, attempt](const std::error_code &connectError, asio::ip::tcp::endpoint)
+                        {
+                            if(self->attempt_ != attempt || self->closed_) return;
+                            if(connectError)
+                            {
+                                const auto failure = attempt->socket_->connectFailure();
+                                if(failure == SocketBase::ConnectFailure::Certificate)
+                                    self->failConnection(true, "TLS certificate verification failed. Check the server hostname and trusted certificate authority.");
+                                else if(failure == SocketBase::ConnectFailure::TlsHandshake)
+                                    self->failConnection(false, "The TLS handshake could not be completed. Retrying automatically.");
+                                else
+                                    self->failConnection(false, "The server connection could not be established. Retrying automatically.");
+                                return;
+                            }
+                            self->connected_ = true;
+                            self->connectBeginning_ = true;
+                            self->sendMessage(IrcMessage("CAP", {"LS", "302"}));
+                            self->sendMessage(IrcMessage("USER", {self->nicknameCandidates_[0], "0", "*", self->nicknameCandidates_[0]}));
+                            self->nickname(self->nicknameCandidates_[0]);
+                            self->read();
+                        });
+                });
+        }
+        catch(const std::exception &)
+        {
+            failConnection(true, preparingTls ?
+                "TLS trust settings could not be loaded. Check the configured certificate authority." :
+                "The IRC connection could not be initialized. Check the saved connection settings.");
+        }
     }
 
     void IrcClient::tryNextNickname()
@@ -606,8 +644,7 @@ namespace SudaGureum
         ++ currentNicknameIndex_;
         if(nicknameCandidates_.size() <= currentNicknameIndex_)
         {
-            forceClose();
-            // XXX: or random nickname?
+            failConnection(true, "All configured nicknames were refused. Change the preferred nickname and retry.");
             return;
         }
 
@@ -627,6 +664,8 @@ namespace SudaGureum
 
     IrcMessage IrcClient::messageForDisplay(const IrcMessage &message) const
     {
+        if(attempt_ && !attempt_->registered_)
+            return IrcMessage(message.command_, {"IRC registration response details omitted."});
         const bool privateFailure = joinRefusal(message) || (message.command_ == "FAIL" &&
             (message.params_.empty() || message.params_[0] != "PRIVMSG"));
         if(!privateFailure) return message;
@@ -653,6 +692,9 @@ namespace SudaGureum
 
     std::string IrcClient::messageForLog(const IrcMessage &message) const
     {
+        if(attempt_ && !attempt_->registered_)
+            return message.command_ + " :IRC registration response details omitted.";
+        if(message.command_ == "ERROR") return "ERROR :The IRC server closed the connection.";
         auto safe = messageForDisplay(message);
         if(joinRefusal(message) || message.command_ == "FAIL")
             return message.command_ + " :Server refusal details omitted.";
@@ -760,6 +802,7 @@ namespace SudaGureum
         if(quitReady_)
             return;
         quitReady_ = true;
+        updateConnection(ConnectionInfo::Stopped);
         retryTimer_.cancel();
         cancelJoinRequests();
         if(!connected_)
@@ -782,6 +825,9 @@ namespace SudaGureum
     {
         if(closed_)
             return;
+        if(quitReady_) updateConnection(ConnectionInfo::Stopped);
+        else if(const auto state = connectionInfo().state_; state == ConnectionInfo::Connecting || state == ConnectionInfo::Connected)
+            updateConnection(ConnectionInfo::WaitingToRetry, "The IRC connection was interrupted. Retrying automatically.");
         closed_ = true;
         connected_ = false;
         responseTimer_.cancel();
@@ -853,7 +899,7 @@ namespace SudaGureum
         {
             if(!quitReady_)
             {
-                Log::instance().warn("IrcClient[{}]: read failed: {}", static_cast<void *>(this), ec.message());
+                Log::instance().warn("IrcClient[{}]: IRC connection read failed.", connectionId_);
             }
             forceClose();
             return;
@@ -913,7 +959,7 @@ namespace SudaGureum
             attempt->writeFailed_ = true;
             if(!quitReady_)
             {
-                if(ec) Log::instance().warn("IrcClient[{}]: write failed: {}", static_cast<void *>(this), ec.message());
+                if(ec) Log::instance().warn("IrcClient[{}]: IRC connection write failed.", connectionId_);
                 else Log::instance().warn("IrcClient[{}]: incomplete write: {} of {} bytes", static_cast<void *>(this),
                     bytesTransferred, message ? message->line_.size() : 0);
             }
@@ -1007,6 +1053,22 @@ namespace SudaGureum
         Log::instance().info("{}<<< {}", nickname_, messageForLog(message));
         const auto display = messageForDisplay(message);
 
+        if(message.command_ == "ERROR")
+        {
+            failConnection(false, "The IRC server closed the connection. Retrying automatically.");
+            return;
+        }
+        if(!attempt_->registered_ && (message.command_ == "431" || message.command_ == "463" ||
+            message.command_ == "464" || message.command_ == "465" ||
+            (message.command_ == "461" && message.params_.size() >= 2 &&
+                (message.params_[1] == "NICK" || message.params_[1] == "USER")) ||
+            (message.command_ == "FAIL" && !message.params_.empty() &&
+                (message.params_[0] == "REGISTER" || message.params_[0] == "NICK" || message.params_[0] == "USER"))))
+        {
+            failConnection(true, "The server refused IRC registration. Check the connection settings and server access requirements.");
+            return;
+        }
+
         std::string label;
         if(attempt_->labelsEnabled_)
         {
@@ -1099,11 +1161,7 @@ namespace SudaGureum
 
         // Dictionary order; letters first.
 
-        if(message.command_ == "ERROR")
-        {
-            forceClose();
-        }
-        else if(message.command_ == "JOIN")
+        if(message.command_ == "JOIN")
         {
             if(message.params_.empty()) return;
             const std::string &channel = message.params_[0];
@@ -1251,11 +1309,12 @@ namespace SudaGureum
         }
         else if(message.command_ == "001") // RPL_WELCOME
         {
-            if(message.params_.empty()) return;
+            if(message.params_.empty() || attempt_->registered_) return;
             nickname_ = message.params_[0];
             attempt_->registered_ = true;
             attempt_->registrationDeadline_.cancel();
             connectBeginning_ = false;
+            updateConnection(ConnectionInfo::Connected);
 
             onConnect(shared_from_this());
             onServerMessage(ServerMessageArgs{shared_from_this(), message.command_, message.params_[0]});
@@ -1475,11 +1534,11 @@ namespace SudaGureum
             constructCb(*client);
         }
 
-        client->connect(host, port, std::move(encoding), std::move(nicknames), ssl, options);
         {
             std::lock_guard<std::mutex> lock(clientsLock_);
             clients_.emplace(client->connectionId_, client);
         }
+        client->connect(host, port, std::move(encoding), std::move(nicknames), ssl, options);
         return client;
     }
 
@@ -1507,6 +1566,7 @@ namespace SudaGureum
     {
         // A logical client also owns retries while no transport attempt exists.
         client->quitReady_ = true;
+        client->updateConnection(IrcClient::ConnectionInfo::Stopped);
         client->retryTimer_.cancel();
         client->forceClose();
         std::lock_guard<std::mutex> lock(clientsLock_);
@@ -1524,18 +1584,13 @@ namespace SudaGureum
                 clients_.erase(it);
                 return;
             }
+            if(client->needsAttention_) return;
             // Retain one logical client; only its inactive attempt is replaced after the delay.
             client->retryTimer_.expires_after(std::chrono::seconds(3));
             client->retryTimer_.async_wait([this, client](const std::error_code &ec)
             {
                 if(ec || stopping_ || client->quitReady_) return;
-                try { client->startAttempt(); }
-                catch(const std::exception &)
-                {
-                    Log::instance().warn("IRC connection initialization failed for {}", client->host_);
-                    if(!client->closed_) client->forceClose();
-                    else closed(client);
-                }
+                client->startAttempt();
             });
         }
     }

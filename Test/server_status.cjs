@@ -1,0 +1,40 @@
+const {chromium} = require('playwright');
+const {expect} = require('playwright/test');
+
+async function run() {
+    const [channel, a, b] = process.argv.slice(2);
+    const browser = await chromium.launch({channel});
+    try {
+        const context = await browser.newContext({ignoreHTTPSErrors: true});
+        const view = await context.newPage();
+        await view.goto('https://localhost:44444/servers');
+        await view.getByLabel('User ID').fill(process.env.SUDA_TEST_USER);
+        await view.getByLabel('Password').fill(process.env.SUDA_TEST_PASSWORD);
+        await view.getByRole('button', {name: 'Sign in'}).click();
+        await view.goto('https://localhost:44444/servers');
+        const control = await context.newPage();
+        await control.goto(view.url());
+        const row = (tab, key) => tab.locator('#server-list li').filter({has: tab.locator(
+            'form[action="/server/rename"] input[name="server"][value="' + key + '"]')});
+        const aView = row(view, a);
+        const aControl = row(control, a);
+        const label = aView.locator('[data-connection-status]');
+        const draft = aView.locator('form[action="/server/edit"] [name="nickname"]');
+        await expect(label).toHaveText('Needs attention');
+        await expect(aView.locator('[data-connection-diagnostic]')).toContainText(/nick/i);
+        await draft.fill('unsaved draft');
+        await aControl.getByRole('button', {name: 'Stop', exact: true}).click();
+        await view.bringToFront();
+        await expect(label).toHaveText('Stopped', {timeout: 10000});
+        await aControl.getByRole('button', {name: 'Connect', exact: true}).click();
+        await view.bringToFront();
+        await expect(label).toHaveText('Needs attention', {timeout: 10000});
+        await expect(row(view, b).locator('[data-connection-status]')).toHaveText('Connected');
+        await expect(draft).toHaveValue('unsaved draft');
+        console.log('PASS: two tabs update the affected profile status and preserve unsaved settings');
+    } finally {
+        await browser.close();
+    }
+}
+
+run().catch(error => { console.error(error); process.exitCode = 1; });
