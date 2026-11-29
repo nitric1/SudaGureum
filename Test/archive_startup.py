@@ -57,6 +57,7 @@ def check_account_rejection(executable, directory, archive, irc):
                           ("CREATE TABLE Extra(value TEXT)", "Extra"),
                           ("CREATE TRIGGER User AFTER INSERT ON User BEGIN SELECT 1; END", "unexpected trigger user"),
                           ("DROP INDEX UserIndex", "UserIndex"),
+                          ("DROP INDEX UserIndex; CREATE INDEX UserIndex ON User(userId DESC)", "UserIndex"),
                           ("DROP INDEX UserIndex; CREATE INDEX UserIndex ON User(passwordHash)", "UserIndex")):
         account.write_bytes(compatible_account)
         with closing(sqlite3.connect(account)) as db:
@@ -82,10 +83,10 @@ def run(executable, directory, openssl):
             history(login(values), [])
         check_account_rejection(executable, directory, archive, irc)
         with closing(sqlite3.connect(archive.with_name("User.db"))) as db:
-            db.executescript('DROP INDEX UserIndex; CREATE INDEX "UserIndex" ON [User] (`userId`)')
+            db.executescript('DROP INDEX UserIndex; CREATE INDEX "UserIndex" ON [User] (`userId` ASC)')
         with closing(sqlite3.connect(archive)) as db:
             db.executescript('DROP INDEX LogIndex; CREATE INDEX [LogIndex] ON "Log"'
-                             ' (`userId`, "serverName", [channel], "logTime" DESC)')
+                             ' (`userId` asc, "serverName", [channel] ASC, "logTime" DESC)')
         with web_server(executable, directory, irc, values):
             history(login(values), [])
         archive.rename(directory / "fresh.db")

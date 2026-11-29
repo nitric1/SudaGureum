@@ -137,7 +137,7 @@ namespace SudaGureum
             using std::runtime_error::runtime_error;
         };
 
-        std::vector<std::string> schemaTokens(std::string_view sql, const std::set<std::string> &identifiers)
+        std::vector<std::string> schemaTokens(std::string_view sql, const std::set<std::string> &identifiers, bool index)
         {
             // Tokenize stored expressions without preparing or executing database-supplied SQL.
             std::vector<std::string> tokens;
@@ -191,6 +191,17 @@ namespace SudaGureum
                 if(word(c)) while(i < sql.size() && word(sql[i])) ++i;
                 tokens.push_back(foldedName(std::string(sql.substr(begin, i - begin))));
             }
+            if(index)
+            {
+                // ASC is optional on index keys. Keep DESC, expressions and partial-index predicates intact.
+                for(auto it = std::find(tokens.begin(), tokens.end(), "("); it != tokens.end() && *it != ")";)
+                {
+                    if(*it == "asc" && identifiers.contains(*std::prev(it)) && std::next(it) != tokens.end() &&
+                        (*std::next(it) == "," || *std::next(it) == ")"))
+                        it = tokens.erase(it);
+                    else ++it;
+                }
+            }
             return tokens;
         }
 
@@ -208,8 +219,11 @@ namespace SudaGureum
             SQLite::Statement query(db, "SELECT name, type, tbl_name, sql FROM main.sqlite_schema"
                 " WHERE name NOT GLOB 'sqlite_*'");
             while(query.executeStep())
-                objects.emplace(std::pair(query.getColumn(1).getString(), foldedName(query.getColumn(0).getString())), SchemaObject{
-                    query.getColumn(1).getString(), query.getColumn(2).getString(), schemaTokens(query.getColumn(3).getString(), identifiers)});
+            {
+                const auto type = query.getColumn(1).getString();
+                objects.emplace(std::pair(type, foldedName(query.getColumn(0).getString())), SchemaObject{
+                    type, query.getColumn(2).getString(), schemaTokens(query.getColumn(3).getString(), identifiers, type == "index")});
+            }
             return objects;
         }
 
