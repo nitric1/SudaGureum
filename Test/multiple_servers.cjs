@@ -1,5 +1,6 @@
 const {chromium} = require('playwright');
 const {expect} = require('playwright/test');
+const {randomUUID} = require('node:crypto');
 
 async function run() {
     const [channel, first, second, server, replacementPort] = process.argv.slice(2);
@@ -92,21 +93,25 @@ async function run() {
         await listTab.locator('form[action="/logout"] button').click();
         // Replay the cookie and token the still-open reader possessed at sign-out.
         const headers = {Cookie: name + '=' + value};
-        for (const path of ['/servers', new URL(bookmark).pathname + new URL(bookmark).search, '/mentions']) {
-            const denied = await page.request.get(origin + path, {headers, maxRedirects: 0});
+        for (const url of [origin + '/servers', bookmark, origin + '/mentions']) {
+            const denied = await page.request.get(url, {headers, maxRedirects: 0});
             expect(denied.status()).toBe(303);
             expect(denied.headers().location).toBe('/login');
         }
-        for (const path of ['/unread', '/mentions/updates']) {
+        for (const path of ['/unread', '/mentions/updates', '/submission?channel=' + second + '&id=' + submission.id]) {
             expect((await page.request.get(origin + path, {headers})).status()).toBe(401);
         }
-        const form = {csrf: token, server, channel: second};
+        const settingsFields = {host: 'localhost', port: replacementPort, nickname: 'OtherNick'};
         for (const [path, fields] of [
-            ['/server/edit', {host: 'localhost', port: replacementPort, nickname: 'OtherNick'}],
-            ['/server/connect', {}], ['/server/stop', {}], ['/part', {}],
-            ['/send', {id: submission.id, text: 'browser send on B'}], ['/read', {displayed: archiveId}],
+            ['/server/add', {...settingsFields, display_name: 'New profile'}],
+            ['/server/edit', {...settingsFields, server}], ['/server/rename', {server, display_name: 'New name'}],
+            ['/server/connect', {server}], ['/server/stop', {server}],
+            ['/join', {server, name: '#other'}], ['/part', {channel: second}],
+            ['/send', {channel: second, id: randomUUID().replaceAll('-', ''), text: 'signed-out send'}],
+            ['/read', {channel: second, displayed: archiveId}],
         ]) {
-            expect((await page.request.post(origin + path, {headers, form: {...form, ...fields}, maxRedirects: 0})).status()).toBe(401);
+            const denied = await page.request.post(origin + path, {headers, form: {csrf: token, ...fields}, maxRedirects: 0});
+            expect(denied.status(), path).toBe(401);
         }
         await page.goto(bookmark);
         await expect(page.getByRole('button', {name: 'Sign in'})).toBeVisible();
