@@ -1,3 +1,4 @@
+const assert = require('node:assert/strict');
 const {chromium} = require('playwright');
 const {expect} = require('playwright/test');
 
@@ -22,8 +23,24 @@ async function run() {
             await expect(row(b).getByRole('button', {name: 'Retry', exact: true})).toBeHidden();
             controls.push({tab, retry, status: row(a).locator('[data-connection-status]')});
         }
-        // Dispatch from both rendered forms in the same turn, before either tab polls the new state.
-        await Promise.all(controls.map(({retry}) => retry.evaluate(button => button.click())));
+        // Hold both form submissions until each tab has acted on the same eligible state.
+        const tokens = [];
+        let release;
+        const bothSubmitted = new Promise(resolve => { release = resolve; });
+        await context.route('**/server/retry', async route => {
+            tokens.push(new URLSearchParams(route.request().postData()).get('retry_token'));
+            if (tokens.length === 2) release();
+            await bothSubmitted;
+            await route.continue();
+        });
+        try {
+            await Promise.all([
+                ...controls.map(({retry}) => retry.click({timeout: 10000})),
+                expect.poll(() => tokens.length, {timeout: 10000}).toBe(2)
+            ]);
+        } finally { release(); }
+        assert.ok(tokens[0]);
+        assert.deepEqual(tokens, [tokens[0], tokens[0]]);
         for (const {tab, retry, status} of controls) {
             await tab.bringToFront();
             await expect(status).toHaveText('Connected', {timeout: 10000});
