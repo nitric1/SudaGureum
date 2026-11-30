@@ -126,4 +126,4 @@ The [0.3 product plan](Docs/product-plan-0.3.md) and [implementation plan](Docs/
 
 The [0.4 product plan](Docs/product-plan-0.4.md) and [implementation plan](Docs/implementation-plan-0.4.md) cover managing multiple IRC servers from the browser and catching up on unread messages and mentions across servers.
 
-The [0.5 product plan](Docs/product-plan-0.5.md) covers a WebSocket API for live conversations, reconnect recovery and opt-in mention notifications.
+The [0.5 product plan](Docs/product-plan-0.5.md) and [implementation plan](Docs/implementation-plan-0.5.md) cover a WebSocket API for live conversations, reconnect recovery and opt-in mention notifications.
