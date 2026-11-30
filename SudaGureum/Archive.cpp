@@ -133,9 +133,9 @@ namespace SudaGureum
         return ArchiveDB::instance().submissionChanges(userId_, serverName, channel, after, lines);
     }
 
-    CollectionInfo Archive::collectionInfo(const std::string &serverName, const std::string &channel, std::optional<int64_t> afterGapId)
+    CollectionInfo Archive::collectionInfo(const std::string &serverName, const std::string &channel, std::optional<int64_t> afterGapId, bool recent)
     {
-        return ArchiveDB::instance().collectionInfo(userId_, serverName, channel, afterGapId);
+        return ArchiveDB::instance().collectionInfo(userId_, serverName, channel, afterGapId, recent);
     }
 
     SubmissionReservation Archive::reserveSubmission(const std::string &serverName, const std::string &channel,

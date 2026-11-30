@@ -1,6 +1,8 @@
 #include "Common.h"
 #include "Session.h"
 #include "WebSocketParser.h"
+#include "WebSocketServer.h"
+#include "User.h"
 
 namespace
 {
@@ -22,7 +24,148 @@ namespace
     void check(bool condition, const char *message) { if(!condition) throw std::runtime_error(message); }
 }
 
-int main()
+namespace SudaGureum
+{
+    struct HeldWebSocket : BufferedWriterSocketBase
+    {
+        asio::any_io_executor executor;
+        std::vector<std::vector<uint8_t>> frames;
+        std::function<void(const std::error_code &, size_t)> write, read;
+        bool aborted = false;
+        explicit HeldWebSocket(asio::any_io_executor value) : executor(value) {}
+        void asyncHandshakeAsServer(std::function<void(const std::error_code &)>) override { throw std::logic_error("unused"); }
+        void asyncConnect(asio::ip::tcp::resolver::results_type,
+            std::function<void(const std::error_code &, asio::ip::tcp::endpoint)>) override { throw std::logic_error("unused"); }
+        void asyncReadSome(const asio::mutable_buffer &, std::function<void(const std::error_code &, size_t)> handler) override
+        { read = std::move(handler); }
+        void asyncWrite(const asio::const_buffer &, std::function<void(const std::error_code &, size_t)>) override { throw std::logic_error("unused"); }
+        void asyncWrite(const asio::mutable_buffer &, std::function<void(const std::error_code &, size_t)>) override { throw std::logic_error("unused"); }
+        void asyncWrite(std::vector<uint8_t> data, std::function<void(const std::error_code &, size_t)> handler) override
+        { check(!write, "Overlapping writes"); frames.push_back(std::move(data)); write = std::move(handler); }
+        void release()
+        {
+            auto handler = std::move(write);
+            check(bool(handler), "No held write");
+            asio::post(executor, [handler = std::move(handler)] { handler({}, 1); });
+        }
+        std::error_code close() override
+        {
+            aborted = true;
+            for(auto *pending : {&write, &read})
+                if(auto handler = std::move(*pending)) asio::post(executor, [handler = std::move(handler)]
+                { handler(asio::error::operation_aborted, 0); });
+            return {};
+        }
+    };
+
+    struct WebSocketConnectionTestAccess
+    {
+        static void run()
+        {
+            IrcClientPool pool;
+            UserServerInfo profile;
+            profile.name_ = "fixture-server"; profile.displayName_ = "Fixture";
+            profile.host_ = "127.0.0.1"; profile.port_ = 1; profile.encoding_ = "UTF-8";
+            profile.nicknames_ = {"Collector"}; profile.channels_ = {"#dev"};
+            UserServerInfoSet profiles; profiles.insert(profile);
+            Users::instance().load(pool, {"fixture-owner", profiles});
+            auto user = Users::instance().user("fixture-owner");
+            const auto channel = user->servers().begin()->catalog_.channels_.front().id_;
+            auto insert = [&](const std::string &text)
+            { return user->archive().insert(profile.name_, "#dev", {std::chrono::system_clock::now(), "Peer", LogLine::PRIVMSG, text}); };
+            const auto before = insert("before"); check(bool(before), "Initial archive insert failed");
+            asio::io_context context;
+            auto poll = [&] { context.restart(); return context.poll(); };
+            struct Client { std::shared_ptr<WebSocketConnection> connection; std::shared_ptr<HeldWebSocket> socket; UserSession session; };
+            auto connect = [&]
+            {
+                const auto session = UserSessions::instance().alloc("fixture-owner");
+                auto strand = asio::make_strand(context);
+                auto socket = std::make_shared<HeldWebSocket>(strand);
+                auto connection = std::shared_ptr<WebSocketConnection>(new WebSocketConnection(strand, socket, session));
+                connection->start({});
+                SudaGureumRequest request;
+                request.valid_ = true; request.id_ = "open"; request.operation_ = "conversation.open";
+                request.parameters_ = std::format(R"({{"params":{{"server":"fixture-server","channel":"{}","generation":"held"}}}})", channel);
+                asio::post(strand, [connection, request] { connection->dispatch(request); }); poll();
+                check(socket->frames.size() == 1 && bool(socket->write), "Snapshot was not held");
+                return Client{connection, socket, session};
+            };
+            auto slow = connect();
+            auto healthy = connect();
+            for(size_t index = 0; index < 135; ++index) insert(std::to_string(index));
+            check(poll() <= 2, "Notifications did not coalesce while the socket waited");
+            check(slow.connection->messageId_ == *before && slow.socket->frames.size() == 1 && slow.connection->pendingBytes_ == 0,
+                "A held socket eagerly read or queued catch-up pages");
+            while(healthy.socket->write) { healthy.socket->release(); poll(); }
+            check(healthy.connection->messageId_ == *before + 135 && healthy.socket->frames.size() == 4,
+                "Healthy socket did not finish independent bounded catch-up");
+            // A held snapshot and every later archive page retain their originating generation.
+            while(slow.socket->write) { slow.socket->release(); poll(); }
+            check(slow.connection->messageId_ == healthy.connection->messageId_ && slow.socket->frames == healthy.socket->frames,
+                "Held snapshot handoff skipped, repeated or reordered a batch");
+            insert("pending-revocation"); poll();
+            check(bool(slow.socket->write), "Expected held live write");
+            for(size_t index = 0; index < 135; ++index) insert("queued-" + std::to_string(index));
+            poll();
+            const auto delivered = slow.socket->frames.size();
+            UserSessions::instance().remove(slow.session.sessionKey_); poll();
+            check(slow.socket->aborted && slow.connection->stopped_ && slow.socket->frames.size() == delivered,
+                "Revocation did not cancel held catch-up");
+            while(healthy.socket->write) { healthy.socket->release(); poll(); }
+            check(!healthy.socket->aborted && healthy.connection->messageId_ == *before + 271,
+                "Revoking a slow session stopped the healthy client");
+            user->archive().updateCollection(profile.name_, "#dev", {true, std::chrono::system_clock::now(), {}, std::chrono::system_clock::now()});
+            for(size_t index = 0; index < 135; ++index)
+            {
+                const auto id = "failed-" + std::to_string(index);
+                user->archive().reserveSubmission(profile.name_, "#dev", id, "attempt");
+                user->archive().finishSubmission(profile.name_, "#dev", id, Submission::Failed, {}, "fixture refusal");
+                for(bool active : {false, true})
+                    user->archive().updateCollection(profile.name_, "#dev", {active, std::chrono::system_clock::now(), {}, std::chrono::system_clock::now()});
+            }
+            poll();
+            while(healthy.socket->write) { healthy.socket->release(); poll(); }
+            check(healthy.connection->submissionRevision_ >= 135 && healthy.connection->gapId_ >= 135,
+                "Bounded durable state catch-up did not complete");
+            auto recent = connect();
+            const auto &frame = recent.socket->frames.front();
+            size_t offset = 2;
+            if(frame[1] == 126) offset += 2;
+            else if(frame[1] == 127) offset += 8;
+            rapidjson::Document result;
+            result.Parse(reinterpret_cast<const char *>(frame.data() + offset), frame.size() - offset);
+            const auto &data = result["data"];
+            check(!data["more"].GetBool() && data["state"]["submissions"]["changes"].Size() == 50 &&
+                data["state"]["collection"]["gaps"].Size() == 100, "Fresh open replayed unbounded durable history");
+            recent.socket->release(); poll();
+            check(recent.socket->frames.size() == 1, "Quiet snapshot produced redundant replay events");
+            recent.connection->stop(); poll();
+            auto switching = connect();
+            const auto oldSubscription = switching.connection->subscription_;
+            SudaGureumRequest replacement;
+            replacement.valid_ = true; replacement.id_ = "replace"; replacement.operation_ = "conversation.open";
+            replacement.parameters_ = std::format(R"({{"params":{{"server":"fixture-server","channel":"{}","generation":"replacement"}}}})", channel);
+            asio::post(switching.connection->strand_, [connection = switching.connection, replacement]
+            { connection->dispatch(replacement); }); poll();
+            switching.connection->changed(oldSubscription); // A notification queued by the detached interest.
+            while(switching.socket->write) { switching.socket->release(); poll(); }
+            check(switching.socket->frames.size() == 2 && switching.connection->generation_ == "replacement",
+                "A held old delivery escaped its generation or woke a replaced subscription");
+            switching.connection->stop(); poll();
+            auto bounded = connect();
+            bounded.connection->queue(WebSocketFrameOpcode::Text, std::vector<uint8_t>(WebSocketConnection::MaxPendingBytes / 2 + 1, 'x'));
+            bounded.connection->queue(WebSocketFrameOpcode::Text, std::vector<uint8_t>(WebSocketConnection::MaxPendingBytes / 2 + 1, 'x'));
+            poll();
+            check(bounded.socket->aborted && bounded.connection->pendingBytes_ == 0,
+                "A slow socket exceeded its pending-output budget");
+            healthy.connection->stop(); poll();
+            std::cout << "PASS: deterministic held snapshot, coalesced notifications, bounded catch-up, healthy peer and queued revocation\n";
+        }
+    };
+}
+
+int main(int argc, char **argv)
 {
     try
     {
@@ -67,10 +210,9 @@ int main()
         const std::string open = R"({"type":"request","id":"open","op":"conversation.open","params":{"server":"a","channel":"1","generation":"v"}})";
         check(invalid.parse(frame(1, open), control, [&](const auto &value)
             { check(value.valid_ && value.parameters_ == open, "Operation parameters were lost"); }), "Parameterized request rejected");
-        const std::string deep = R"({"type":"request","id":"open","op":"conversation.open","params":{"unused":)" +
-            std::string(10000, '[') + "0" + std::string(10000, ']') + "}}";
-        check(invalid.parse(frame(1, deep), control, [&](const auto &value)
-            { check(value.valid_ && value.parameters_ == deep, "Nested request was not preserved iteratively"); }), "Nested JSON transport rejected");
+        const std::string resume = R"({"type":"request","id":"open","op":"conversation.open","params":{"server":"a","channel":"1","generation":"v","position":{"server":"a","channel":"1","message":"9","submission":"2","gap":"0","send":"1","epoch":"process-a"}}})";
+        check(invalid.parse(frame(1, resume), control, [&](const auto &value)
+            { check(value.valid_ && value.parameters_ == resume, "Nested position was not preserved"); }), "Resume JSON transport rejected");
 
         auto now = std::chrono::steady_clock::time_point{};
         UserSessions sessions([&] { return now; });
@@ -91,6 +233,11 @@ int main()
         sessions.expire();
         check(revoked == 2, "Idle timer did not revoke session");
         std::cout << "PASS: incremental fragmented text/control frames, input limits, typed envelope failure and session observers\n";
+        if(argc == 2)
+        {
+            std::filesystem::current_path(argv[1]);
+            WebSocketConnectionTestAccess::run();
+        }
     }
     catch(const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

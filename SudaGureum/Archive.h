@@ -167,7 +167,7 @@ namespace SudaGureum
         std::optional<int64_t> insert(const std::string &serverName, const std::string &channel, const LogLine &logLine);
         void updateCollection(const std::string &serverName, const std::string &channel, const CollectionTransition &transition);
         CollectionInfo collectionInfo(const std::string &serverName, const std::string &channel,
-            std::optional<int64_t> afterGapId = std::nullopt);
+            std::optional<int64_t> afterGapId = std::nullopt, bool recent = false);
         SubmissionReservation reserveSubmission(const std::string &serverName, const std::string &channel,
             const std::string &id, const std::string &text);
         void recoverSubmissions();

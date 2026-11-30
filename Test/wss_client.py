@@ -10,6 +10,7 @@ import os
 import socket
 import ssl
 import struct
+from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 
@@ -181,6 +182,33 @@ def sign_in(base_url, user_id, password, context):
         connection.close()
 
 
+class Conversation:
+    """Apply whole batches by stable identity before exposing their saved position."""
+
+    def __init__(self, generation):
+        self.generation = generation
+        self.entries, self.submissions, self.gaps = {}, {}, {}
+        self.position = None
+        self.state = None
+
+    def apply(self, data):
+        if data["generation"] != self.generation:
+            return False
+        if data["history"] == "recent" and data["mode"] in ("snapshot", "fresh_state"):
+            self.entries.clear()
+            self.submissions.clear()
+            self.gaps.clear()
+        elif data["reset"] == "durable_position_unavailable":
+            self.submissions.clear()
+            self.gaps.clear()
+        self.entries.update((entry["id"], entry) for entry in data["entries"])
+        self.submissions.update((entry["id"], entry) for entry in data["state"]["submissions"]["changes"])
+        self.gaps.update((entry["id"], entry) for entry in data["state"]["collection"]["gaps"])
+        self.state = data["state"]
+        self.position = dict(data["position"])
+        return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base_url", help="For example https://localhost:44444")
@@ -188,6 +216,7 @@ def main():
     parser.add_argument("--ca-file")
     parser.add_argument("--server", help="Stable catalog server key for a conversation")
     parser.add_argument("--channel", help="Catalog channel ID; requires --server")
+    parser.add_argument("--position-file", type=Path, help="Resume/save a conversation position between runs")
     args = parser.parse_args()
     context = ssl.create_default_context(cafile=args.ca_file)
     cookie = sign_in(args.base_url, args.user_id, getpass.getpass("Password: "), context)
@@ -201,11 +230,25 @@ def main():
         if args.channel:
             if not args.server:
                 parser.error("--channel requires --server")
-            client.send_request("open", "conversation.open", params=dict(server=args.server, channel=args.channel, generation="1"))
-            print(json.dumps(client.result("open"), ensure_ascii=False))
+            params = dict(server=args.server, channel=args.channel, generation="1")
+            if args.position_file and args.position_file.exists():
+                params["position"] = json.loads(args.position_file.read_text(encoding="utf-8"))
+            conversation = Conversation("1")
+            def applied(message):
+                print(json.dumps(message, ensure_ascii=False), flush=True)
+                if message["type"] != "error" and conversation.apply(message["data"]) and args.position_file:
+                    temporary = args.position_file.with_name(args.position_file.name + ".tmp")
+                    temporary.write_text(json.dumps(conversation.position) + "\n", encoding="utf-8")
+                    temporary.replace(args.position_file)
+            client.send_request("open", "conversation.open", params=params)
+            result = client.result("open")
+            applied(result)
+            if result["type"] == "error":
+                return
+            client.socket.settimeout(None)
             try:
                 while True:
-                    print(json.dumps(client.receive(), ensure_ascii=False))
+                    applied(client.events.pop(0) if client.events else client.receive())
             except KeyboardInterrupt:
                 pass
     finally:

@@ -40,6 +40,8 @@ Each numbered item below is an independently buildable feature commit. Include i
 
    **Verify** a disconnect after delivery but before the client saves its position, overlapping replay, more than one batch offline and a service restart with the same archive. Apply entries by stable identity and advance positions only after applying a complete batch. Exercise stale and invalid positions, the fresh-state path and a slow reader alongside a healthy one. Revoke a session with catch-up pending and verify delivery stops.
 
+   **Implemented:** conversation-scoped positions carry durable message/submission/gap progress and a process epoch for transient state. Resumes preserve valid message boundaries, expose explicit fresh-state decisions and signal catch-up completion. Fresh opens use bounded current context. The independent client applies stable identities and optionally saves positions; TLS restart/replay coverage and deterministic held-transport tests verify bounded paging, a healthy peer and queued revocation.
+
 ## Stage 3. Publish account-wide status, unread channels and mentions
 
 1. **Follow the server and channel catalog.** Add an account subscription to the same socket as the selected conversation. Send initial catalog and connection state, followed by changes to labels, channels, membership and connection diagnostics. Cover profile edits and controls from HTTPS and state transitions from the IRC worker, including retry timing or eligibility needed by the existing Servers page. Keep saved editor values in the signed-in settings flow and preserve concurrent edit checks.

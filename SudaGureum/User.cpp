@@ -698,12 +698,12 @@ namespace SudaGureum
         return archive_.submission(serverName, channel, id);
     }
 
-    CollectionInfo User::collectionInfo(const std::string &serverName, const std::string &channel, std::optional<int64_t> afterGapId)
+    CollectionInfo User::collectionInfo(const std::string &serverName, const std::string &channel, std::optional<int64_t> afterGapId, bool recent)
     {
         // Keep the status and its write-failure indicator in one snapshot for HTTP workers.
         std::lock_guard<std::mutex> lock(collectionStateLock_);
         flushCollection(serverName, channel);
-        auto info = archive_.collectionInfo(serverName, channel, afterGapId);
+        auto info = archive_.collectionInfo(serverName, channel, afterGapId, recent);
         if(pendingCollection_.contains({serverName, channel})) info.state_ = CollectionInfo::Unknown;
         return info;
     }

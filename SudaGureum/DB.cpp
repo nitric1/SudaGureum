@@ -1274,7 +1274,7 @@ namespace SudaGureum
     }
 
     CollectionInfo ArchiveDB::collectionInfo(const std::string &userId, const std::string &serverName,
-        const std::string &channel, std::optional<int64_t> afterGapId)
+        const std::string &channel, std::optional<int64_t> afterGapId, bool recent)
     {
         std::lock_guard<std::mutex> lock(lock_);
         CollectionInfo result;
@@ -1285,7 +1285,7 @@ namespace SudaGureum
         if(state.executeStep()) result.state_ = static_cast<CollectionInfo::State>(state.getColumn(0).getInt());
         SQLite::Statement gaps(db_, "SELECT idx, afterMessageId, stoppedAt, resumedAt, uncertainStart, reason, leftAt FROM CollectionGap"
             " WHERE userId = ? AND serverName = ? AND channel = ?" +
-            std::string(afterGapId ? " AND idx >= ? ORDER BY idx LIMIT 101" : " ORDER BY idx"));
+            std::string(afterGapId ? " AND idx >= ? ORDER BY idx LIMIT 101" : recent ? " ORDER BY idx DESC LIMIT 100" : " ORDER BY idx"));
         gaps.bind(1, userId);
         gaps.bind(2, serverName);
         gaps.bind(3, channel);
@@ -1299,6 +1299,7 @@ namespace SudaGureum
                 gaps.getColumn(4).getInt() != 0, static_cast<CollectionGap::Reason>(gaps.getColumn(5).getInt()),
                 gaps.isColumnNull(6) ? std::nullopt : std::optional(std::chrono::system_clock::from_time_t(gaps.getColumn(6).getInt64()))});
         }
+        if(recent && !afterGapId) std::reverse(result.gaps_.begin(), result.gaps_.end());
         return result;
     }
 

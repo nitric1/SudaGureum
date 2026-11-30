@@ -131,7 +131,7 @@ namespace SudaGureum
         const std::string &userId() const;
         Archive &archive();
         CollectionInfo collectionInfo(const std::string &serverName, const std::string &channel,
-            std::optional<int64_t> afterGapId = std::nullopt);
+            std::optional<int64_t> afterGapId = std::nullopt, bool recent = false);
         SubmissionReservation submit(const Server &server, const ChannelRecord &channel,
             const std::string &id, const std::string &text);
         std::optional<Submission> submission(const std::string &serverName, const std::string &channel, const std::string &id);

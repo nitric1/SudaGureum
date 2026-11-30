@@ -44,8 +44,11 @@ namespace SudaGureum
         int64_t channelId_ = 0, messageId_ = 0;
         int64_t submissionRevision_ = 0, gapId_ = 0;
         uint64_t sendRevision_ = 0;
-        std::string lastState_;
-        bool stateMore_ = false;
+        std::string lastState_, stateFingerprint_;
+        bool stateMore_ = false, stateChanged_ = false;
+        bool recentCollection_ = false, batchMore_ = false;
+        std::deque<Submission> initialSubmissions_;
+        std::string mode_ = "snapshot", history_ = "recent", reset_;
         bool dirty_ = false;
         static constexpr size_t BatchSize = 50;
         std::atomic<bool> revoked_{false};
@@ -57,5 +60,6 @@ namespace SudaGureum
         size_t pendingBytes_ = 0;
         static constexpr size_t MaxPendingBytes = 1024 * 1024;
         friend class HttpConnection;
+        friend struct WebSocketConnectionTestAccess;
     };
 }
