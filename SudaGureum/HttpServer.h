@@ -3,6 +3,7 @@
 #include "HttpParser.h"
 #include "MtIoService.h"
 #include "Socket.h"
+#include "Session.h"
 
 namespace SudaGureum
 {
@@ -30,6 +31,7 @@ namespace SudaGureum
         void sendRaw(std::vector<uint8_t> data);
         void sendString(const std::string &str);
         void close(bool tlsCloseReceived = false);
+        void finishWebSocketUpgrade();
         void setKeepAliveTimeout();
         void cancelKeepAliveTimeout();
 
@@ -56,6 +58,11 @@ namespace SudaGureum
         std::array<uint8_t, 65536> bufferToRead_;
 
         bool upgradeWebSocket_;
+        std::optional<UserSession> webSocketSession_;
+        std::string webSocketUpgradeResponse_;
+        std::vector<uint8_t> webSocketInitial_;
+        bool upgradePending_ = false;
+        size_t pendingWrites_ = 0;
 
         std::atomic<size_t> keepAliveCount_;
         asio::basic_waitable_timer<std::chrono::steady_clock> keepAliveTimer_;

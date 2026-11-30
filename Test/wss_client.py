@@ -1,0 +1,196 @@
+"""Independent HTTPS/WSS client for the public conversation API (Python standard library)."""
+
+import argparse
+import base64
+import getpass
+import hashlib
+import http.client
+import json
+import os
+import socket
+import ssl
+import struct
+from urllib.parse import urlencode, urlsplit
+
+
+class UpgradeRejected(Exception):
+    def __init__(self, status):
+        super().__init__(f"WebSocket upgrade rejected: HTTP {status}")
+        self.status = status
+
+
+class Client:
+    def __init__(self, base_url, cookie, context=None, origin=None, path="/ws", prior_http_request=False):
+        url = urlsplit(base_url)
+        if url.scheme != "https" or not url.hostname:
+            raise ValueError("Use an HTTPS base URL")
+        self.context = context or ssl.create_default_context()
+        self.socket = self.context.wrap_socket(socket.create_connection((url.hostname, url.port or 443), timeout=8),
+                                               server_hostname=url.hostname)
+        self.stream = self.socket.makefile("rb")
+        self.results = {}
+        self.events = []
+        self.closed = False
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        headers = [f"GET {path} HTTP/1.1", f"Host: {url.netloc}", "Connection: Upgrade", "Upgrade: websocket",
+                   "Sec-WebSocket-Version: 13", f"Sec-WebSocket-Key: {key}"]
+        if cookie is not None:
+            headers.append(f"Cookie: {cookie}")
+        if origin is not False:
+            headers.append(f"Origin: {origin or 'https://' + url.netloc}")
+        preface = f"GET /login HTTP/1.1\r\nHost: {url.netloc}\r\n\r\n" if prior_http_request else ""
+        self.socket.sendall((preface + "\r\n".join(headers) + "\r\n\r\n").encode("ascii"))
+        try:
+            if prior_http_request:
+                if int(self.stream.readline().split()[1]) != 200:
+                    raise ValueError("Prior HTTPS request failed")
+                length = 0
+                while True:
+                    line = self.stream.readline()
+                    if line == b"\r\n":
+                        break
+                    if not line:
+                        raise EOFError("Prior HTTPS response ended early")
+                    if line.lower().startswith(b"content-length:"):
+                        length = int(line.split(b":", 1)[1])
+                self._read(length)
+            status = int(self.stream.readline().split()[1])
+            response = {}
+            while True:
+                line = self.stream.readline()
+                if not line:
+                    raise EOFError("Connection ended during the upgrade")
+                if line == b"\r\n":
+                    break
+                name, value = line.decode("ascii").split(":", 1)
+                response[name.lower()] = value.strip()
+            if status != 101:
+                raise UpgradeRejected(status)
+            expected = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+            if response.get("sec-websocket-accept") != expected or response.get("upgrade", "").lower() != "websocket":
+                raise ValueError("Invalid WebSocket upgrade response")
+        except BaseException:
+            self.dispose()
+            raise
+
+    def frame(self, opcode, payload=b"", final=True):
+        mask = os.urandom(4)
+        header = bytes([(128 if final else 0) | opcode])
+        size = len(payload)
+        header += bytes([128 | size]) if size < 126 else bytes([128 | 126]) + struct.pack("!H", size) if size <= 65535 else bytes([128 | 127]) + struct.pack("!Q", size)
+        self.socket.sendall(header + mask + bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload)))
+
+    def _read(self, count):
+        data = self.stream.read(count)
+        if len(data) != count:
+            raise EOFError("WebSocket connection closed")
+        return data
+
+    def receive_frame(self):
+        first, second = self._read(2)
+        if first & 112 or second & 128:
+            raise ValueError("Invalid server frame")
+        size = second & 127
+        if size == 126:
+            size = struct.unpack("!H", self._read(2))[0]
+        elif size == 127:
+            size = struct.unpack("!Q", self._read(8))[0]
+        return first & 15, bool(first & 128), self._read(size)
+
+    def receive(self):
+        parts = []
+        while True:
+            opcode, final, payload = self.receive_frame()
+            if opcode == 8:
+                self.closed = True
+                self.frame(8, payload)
+                raise EOFError("WebSocket close received")
+            if opcode == 9:
+                self.frame(10, payload)
+                continue
+            if opcode == 10:
+                continue
+            if opcode not in (0, 1):
+                raise ValueError("Expected a text message")
+            parts.append(payload)
+            if final:
+                return json.loads(b"".join(parts).decode("utf-8"))
+
+    def send_request(self, ident, operation="catalog.list", fragmented=False):
+        data = json.dumps(dict(type="request", id=ident, op=operation), ensure_ascii=False).encode("utf-8")
+        if fragmented:
+            middle = len(data) // 2
+            self.frame(1, data[:middle], final=False)
+            self.frame(9, b"between fragments")
+            self.frame(0, data[middle:])
+        else:
+            self.frame(1, data)
+
+    def result(self, ident):
+        while ident not in self.results:
+            message = self.receive()
+            if message.get("type") == "event":
+                self.events.append(message)
+            elif message.get("type") in ("result", "error"):
+                self.results[message.get("id")] = message
+            else:
+                raise ValueError("Unknown response envelope")
+        return self.results.pop(ident)
+
+    def close(self):
+        if self.closed:
+            self.dispose()
+            return
+        try:
+            self.frame(8, struct.pack("!H", 1000))
+            opcode, _, payload = self.receive_frame()
+            if opcode != 8 or (payload and payload[:2] != struct.pack("!H", 1000)):
+                raise ValueError("Missing normal close response")
+        finally:
+            self.closed = True
+            self.dispose()
+
+    def dispose(self):
+        self.stream.close()
+        self.socket.close()
+
+
+def sign_in(base_url, user_id, password, context):
+    url = urlsplit(base_url)
+    if url.scheme != "https":
+        raise ValueError("Sign-in requires HTTPS")
+    connection = http.client.HTTPSConnection(url.hostname, url.port or 443, context=context, timeout=8)
+    try:
+        connection.request("POST", "/login", urlencode(dict(user_id=user_id, password=password)),
+                           {"Content-Type": "application/x-www-form-urlencoded", "Connection": "close"})
+        response = connection.getresponse()
+        response.read()
+        cookie = response.getheader("Set-Cookie", "")
+        if response.status != 303 or not cookie.startswith("__Host-SudaGureumSession="):
+            raise ValueError("Sign-in failed")
+        return cookie.split(";", 1)[0]
+    finally:
+        connection.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("base_url", help="For example https://localhost:44444")
+    parser.add_argument("--user-id", required=True)
+    parser.add_argument("--ca-file")
+    args = parser.parse_args()
+    context = ssl.create_default_context(cafile=args.ca_file)
+    cookie = sign_in(args.base_url, args.user_id, getpass.getpass("Password: "), context)
+    client = Client(args.base_url, cookie, context)
+    try:
+        client.send_request("first")
+        client.send_request("second")
+        client.send_request("unsupported", "example.unknown")
+        for ident in ("second", "first", "unsupported"):
+            print(json.dumps(client.result(ident), ensure_ascii=False))
+    finally:
+        client.close()
+
+
+if __name__ == "__main__":
+    main()

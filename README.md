@@ -37,6 +37,10 @@ Enter startup commands on the Servers page, one native IRC command per line, suc
 
 Startup checks existing account and archive schemas before opening IRC or HTTPS. A schema error identifies the incompatible file and leaves both databases untouched. If the archive is incompatible, move it and any SQLite sidecar files aside while the server is stopped and restart to create a fresh archive. A compatible `User.db` keeps the existing account.
 
+## Conversation API
+
+Authenticated WSS discovery is available at `/ws`. See the [client reference](Docs/conversation-api.md) for the protocol and independent Python client.
+
 ## Testing
 
 Integration tests require Python 3, OpenSSL on PATH, and an unused HTTPS port 44444. They use temporary data directories and local IRC fixtures. Run them sequentially:
@@ -96,7 +100,7 @@ python -B Test/stage1_transport.py x64/IrcSend/Debug/IrcSend.exe
 
 Substitute `Release` for `Debug` when using a Release build.
 
-For deterministic session expiry checks with a controlled clock, build and run `Test/SessionCheck.vcxproj` using the same configuration. The executable is `x64/SessionCheck/Debug/SessionCheck.exe`.
+For deterministic session expiry checks with a controlled clock, build and run `Test/SessionCheck.vcxproj` using the same configuration. For WebSocket parser and revocation checks, use `Test/WebSocketCheck.vcxproj`. Their executables are under `x64/SessionCheck/Debug/` and `x64/WebSocketCheck/Debug/`.
 
 To exercise the signed-in page in a real browser, make the Node.js `playwright` package available to Node and run the browser suite with an installed Chrome browser:
 

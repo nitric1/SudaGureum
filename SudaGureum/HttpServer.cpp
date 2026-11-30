@@ -38,6 +38,8 @@ namespace SudaGureum
 
     void HttpConnection::sendRaw(std::vector<uint8_t> data)
     {
+        if(data.empty()) return;
+        ++pendingWrites_;
         socket_->asyncWrite(std::move(data),
             std::bind(
                 std::mem_fn(&HttpConnection::handleWrite),
@@ -221,6 +223,7 @@ namespace SudaGureum
     {
         continueRead_ = false;
         cancelKeepAliveTimeout();
+        if(!socket_) return;
         if(tlsCloseReceived)
             socket_->close();
         else
@@ -308,10 +311,11 @@ namespace SudaGureum
             {
                 Log::instance().info("HttpConnection[{}]: read: upgrade to web socket", static_cast<void *>(this));
                 data.erase(data.begin(), data.begin() + res.second);
-                std::shared_ptr<WebSocketConnection> wsConn(new WebSocketConnection(server_, std::move(socket_), data));
-                wsConn->handleRead(std::error_code(), data.size());
+                webSocketInitial_ = std::move(data);
+                upgradePending_ = true;
+                finishWebSocketUpgrade();
             }
-            else
+            else if(continueRead_)
             {
                 Log::instance().warn("HttpConnection[{}]: read: wrong upgrade header or not web socket", static_cast<void *>(this));
                 sendBadRequestResponse();
@@ -328,8 +332,33 @@ namespace SudaGureum
         read();
     }
 
+    void HttpConnection::finishWebSocketUpgrade()
+    {
+        if(!upgradePending_ || pendingWrites_ || !continueRead_) return;
+        upgradePending_ = false;
+        if(!UserSessions::instance().get(webSocketSession_->sessionKey_))
+        {
+            continueRead_ = false;
+            HttpResponse response;
+            response.status_ = 401;
+            response.headers_ = {{"Connection", "close"}, {"Cache-Control", "no-store"}};
+            sendHttpResponse(std::move(response));
+            return;
+        }
+        // Transfer only after prior HTTP writes succeed. The 101 is then the sole
+        // outstanding write, and application work starts after its completion.
+        std::shared_ptr<WebSocketConnection> wsConn(new WebSocketConnection(strand_, std::move(socket_), std::move(*webSocketSession_)));
+        auto response = std::vector<uint8_t>(webSocketUpgradeResponse_.begin(), webSocketUpgradeResponse_.end());
+        wsConn->socket_->asyncWrite(std::move(response), [wsConn, data = std::move(webSocketInitial_)](const auto &ec, size_t) mutable
+        {
+            if(ec) wsConn->stop();
+            else wsConn->start(std::move(data));
+        });
+    }
+
     void HttpConnection::handleWrite(const std::error_code &ec, size_t bytesTransferred)
     {
+        --pendingWrites_;
         if(ec)
         {
             if(ec != asio::error::operation_aborted)
@@ -338,6 +367,7 @@ namespace SudaGureum
             close(); // implies forcely canceling read
             return;
         }
+        finishWebSocketUpgrade();
     }
 
     void HttpConnection::handleKeepAliveTimeout(const std::error_code &ec)
@@ -357,37 +387,45 @@ namespace SudaGureum
         Log::instance().info("HttpConnection[{}]: http request, target={} keepAlive=R{}/A{} curKAcnt={}", // R(requested), A(applied)
             static_cast<void *>(this), request.target_, request.keepAlive_, keepAlive, currentKeepAliveCount);
 
-        if(request.upgrade_ && boost::iequals(request.headers_.at("Upgrade"), "websocket"))
+        if(request.upgrade_)
         {
-            if(!request.http11_)
+            auto reject = [&](uint16_t status)
             {
-                return false;
-            }
-
-            // accept only WebSocket version 13
-            if(request.headers_.at("Sec-WebSocket-Version").find("13") == std::string::npos)
-            {
+                HttpResponse response;
+                response.status_ = status;
+                response.headers_ = {{"Connection", "close"}, {"Cache-Control", "no-store"}};
+                sendHttpResponse(std::move(response));
+                continueRead_ = false;
                 return true;
-            }
-
-            // TODO: use HttpResponse?
-            static constexpr std::string_view responseFormat =
-                "HTTP/1.1 101 Switching Protocols\r\n"
-                "Connection: Upgrade\r\n"
-                "Upgrade: websocket\r\n"
-                "Date: {}\r\n"
-                "Sec-WebSocket-Accept: {}\r\n"
-                "Sec-WebSocket-Version: 13\r\n"
-                "\r\n";
-
-            std::string accept = request.headers_.at("Sec-WebSocket-Key") + WebSocketKeyConcatMagic;
-            auto hash = hashSha1(std::vector<uint8_t>(accept.begin(), accept.end()));
-            std::string acceptHashed = encodeBase64(std::vector<uint8_t>(hash.begin(), hash.end()));
-
-            std::string response = std::format(responseFormat,
-                generateHttpDateTime(std::chrono::system_clock::now()), acceptHashed);
-            sendRaw(std::vector<uint8_t>(response.begin(), response.end()));
-
+            };
+            auto header = [&](const char *name) -> std::string
+            {
+                const auto value = request.headers_.find(name);
+                return value == request.headers_.end() ? std::string{} : value->second;
+            };
+            if(!server_.ssl_ || request.target_ != "/ws" || !request.queries_.empty() || request.rawTarget_ != "/ws")
+                return reject(404);
+            if(request.method_ != HttpRequest::Method::GET || !request.http11_ || !request.rawBody_.empty() ||
+                !boost::iequals(header("Upgrade"), "websocket") || header("Sec-WebSocket-Version") != "13")
+                return reject(400);
+            const auto host = header("Host"), origin = header("Origin"), key = header("Sec-WebSocket-Key");
+            if(host.empty() || host.find_first_of("/\\@?# \t\r\n") != std::string::npos || origin != "https://" + host)
+                return reject(403);
+            // A version-13 nonce is the canonical Base64 encoding of exactly 16 bytes.
+            if(key.size() != 24 || key.substr(22) != "==" ||
+                !std::ranges::all_of(key.substr(0, 22), [](unsigned char c)
+                { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/'; }) ||
+                std::string_view("AQgw").find(key[21]) == std::string_view::npos)
+                return reject(400);
+            webSocketSession_ = UserSessions::instance().get(sessionKeyFromRequest(request));
+            if(!webSocketSession_) return reject(401);
+            const std::string accept = key + WebSocketKeyConcatMagic;
+            const auto hash = hashSha1(std::vector<uint8_t>(accept.begin(), accept.end()));
+            const auto response = std::format(
+                "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+                "Sec-WebSocket-Accept: {}\r\nCache-Control: no-store\r\n\r\n",
+                encodeBase64(std::vector<uint8_t>(hash.begin(), hash.end())));
+            webSocketUpgradeResponse_ = response;
             upgradeWebSocket_ = true;
             return true;
         }

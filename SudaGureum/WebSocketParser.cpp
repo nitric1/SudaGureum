@@ -1,353 +1,112 @@
-﻿#include "Common.h"
-
+#include "Common.h"
 #include "WebSocketParser.h"
-
-#include "Log.h"
 
 namespace SudaGureum
 {
-    WebSocketRequest::WebSocketRequest()
-        : command_(Command::Close)
-    {
-    }
-
-    WebSocketRequest::WebSocketRequest(Command command)
-        : command_(command)
-    {
-    }
-
-    WebSocketRequest::WebSocketRequest(Command command, CaseInsensitiveMap<std::string> params)
-        : command_(command)
-        , params_(std::move(params))
-    {
-    }
-
-    WebSocketRequest::WebSocketRequest(Command command, std::vector<uint8_t> rawData)
-        : command_(command)
-        , rawData_(std::move(rawData))
-    {
-    }
-
-    WebSocketResponse::WebSocketResponse()
-        : command_(Command::Close)
-    {
-    }
-
-    WebSocketResponse::WebSocketResponse(Command command)
-        : command_(command)
-    {
-    }
-
-    WebSocketResponse::WebSocketResponse(Command command, std::vector<uint8_t> rawData)
-        : command_(command)
-        , rawData_(std::move(rawData))
-    {
-    }
-
-    WebSocketFrameOpcode WebSocketResponse::opcode() const
-    {
-        switch(command_)
-        {
-        case Command::Close:
-            return WebSocketFrameOpcode::Close;
-
-        case Command::Pong:
-            return WebSocketFrameOpcode::Pong;
-
-        case Command::Text:
-            return WebSocketFrameOpcode::Text;
-        }
-
-        throw(std::invalid_argument("WebSocketResponse: unknown command"));
-    }
-
-    SudaGureumResponse::SudaGureumResponse()
-        : id_(0)
-        , success_(false)
-    {
-    }
-
-    SudaGureumResponse::SudaGureumResponse(const SudaGureumRequest &request)
-        : id_(request.id_)
-        , success_(false)
-    {
-    }
-
-    SudaGureumResponse::SudaGureumResponse(const SudaGureumRequest &request, bool success)
-        : id_(request.id_)
-        , success_(success)
-    {
-    }
-
-    bool WebSocketParser::IsControlFrameOpcode(WebSocketFrameOpcode opcode)
-    {
-        return (static_cast<uint8_t>(opcode) & 0x08) != 0;
-    }
-
-    WebSocketParser::WebSocketParser()
-        : state_(State::IN_WEB_SOCKET_FRAME_HEADER)
-        , finalFragment_(false)
-        , opcode_(WebSocketFrameOpcode::Close)
-        , masked_(false)
-        , payloadLen1_(0)
-        , payloadLen_(0)
-        , maskingKey_()
-    {
-    }
-
     bool WebSocketParser::parse(const std::vector<uint8_t> &data,
-        std::function<void (const WebSocketRequest &)> wscb,
-        std::function<void (const SudaGureumRequest &)> sgcb)
+        std::function<void(const WebSocketRequest &)> control,
+        std::function<void(const SudaGureumRequest &)> application)
     {
-        if(state_ == State::PARSE_ERROR)
+        if(errorCode_) return false;
+        for(const auto byte : data)
         {
-            return false;
-        }
-
-        for(uint8_t ch: data)
-        {
-            switch(state_)
+            if(!readingPayload_)
             {
-            case State::IN_WEB_SOCKET_FRAME_HEADER:
-                buffer_.push_back(ch);
-                if(buffer_.size() == 2)
+                header_.push_back(byte);
+                if(header_.size() == 2)
                 {
-                    finalFragment_ = (buffer_[0] & 0x80) != 0;
-                    opcode_ = static_cast<WebSocketFrameOpcode>(buffer_[0] & 0x0F);
-                    masked_ = (buffer_[1] & 0x80) != 0;
-                    payloadLen1_ = (buffer_[1] & 0x7F);
-
-                    if(payloadLen1_ < 126)
-                    {
-                        payloadLen_ = payloadLen1_;
-                        if(!masked_)
-                        {
-                            if(payloadLen_ == 0)
-                            {
-                                parseEmptyFrame(wscb, sgcb);
-                                buffer_.clear();
-                            }
-                            else
-                            {
-                                state_ = State::IN_PAYLOAD;
-                                buffer_.clear();
-                            }
-                        }
-                    }
+                    final_ = (header_[0] & 128) != 0;
+                    opcode_ = header_[0] & 15;
+                    const auto length = header_[1] & 127;
+                    if((header_[0] & 112) || !(header_[1] & 128)) return fail(1002);
+                    if(opcode_ != 0 && opcode_ != 1 && opcode_ != 2 && opcode_ != 8 && opcode_ != 9 && opcode_ != 10)
+                        return fail(1002);
+                    if(opcode_ >= 8 && (!final_ || length > 125)) return fail(1002);
+                    if(opcode_ < 8 && ((opcode_ == 0) != fragmented_)) return fail(1002);
+                    if(opcode_ == 2) return fail(1003);
+                    headerSize_ = 2 + (length == 126 ? 2 : length == 127 ? 8 : 0) + 4;
                 }
-                else if(buffer_.size() > 2)
+                if(header_.size() != headerSize_) continue;
+                const auto shortLength = header_[1] & 127;
+                payloadSize_ = shortLength < 126 ? shortLength : 0;
+                if(shortLength >= 126)
                 {
-                    size_t waitFor = 2;
-                    if(payloadLen1_ == 126)
-                    {
-                        waitFor += 2;
-                    }
-                    else if(payloadLen1_ == 127)
-                    {
-                        waitFor += 8;
-                    }
-                    else
-                    {
-                        assert(masked_);
-                    }
-
-                    if(masked_)
-                    {
-                        waitFor += 4;
-                    }
-
-                    if(buffer_.size() == waitFor)
-                    {
-                        if(payloadLen1_ == 126)
-                        {
-                            payloadLen_ = boost::endian::big_to_native(*reinterpret_cast<uint16_t *>(&buffer_[2]));
-                            if(masked_)
-                            {
-                                std::copy(buffer_.begin() + 4, buffer_.end(), maskingKey_.begin());
-                            }
-                        }
-                        else if(payloadLen1_ == 127)
-                        {
-                            payloadLen_ = boost::endian::big_to_native(*reinterpret_cast<uint64_t *>(&buffer_[2]));
-                            if(masked_)
-                            {
-                                std::copy(buffer_.begin() + 10, buffer_.end(), maskingKey_.begin());
-                            }
-                        }
-                        else
-                        {
-                            if(!masked_)
-                            {
-                                std::copy(buffer_.begin() + 2, buffer_.end(), maskingKey_.begin());
-                            }
-                        }
-
-                        if(payloadLen_ == 0)
-                        {
-                            parseEmptyFrame(wscb, sgcb);
-                            state_ = State::IN_WEB_SOCKET_FRAME_HEADER;
-                            buffer_.clear();
-                        }
-                        else
-                        {
-                            state_ = State::IN_PAYLOAD;
-                            buffer_.clear();
-                        }
-                    }
+                    const size_t count = shortLength == 126 ? 2 : 8;
+                    for(size_t index = 0; index < count; ++index) payloadSize_ = (payloadSize_ << 8) | header_[2 + index];
+                    if((shortLength == 126 && payloadSize_ < 126) || (shortLength == 127 && (payloadSize_ < 65536 || header_[2] & 128)))
+                        return fail(1002);
                 }
-                break;
-
-            case State::IN_PAYLOAD:
-                buffer_.push_back(ch);
-                if(buffer_.size() == payloadLen_)
-                {
-                    parseFrame(std::move(buffer_), wscb, sgcb);
-                    state_ = State::IN_WEB_SOCKET_FRAME_HEADER;
-                    buffer_.clear();
-                }
-                break;
+                if(payloadSize_ > MaxMessageBytes || (opcode_ < 8 && payloadSize_ > MaxMessageBytes - message_.size()))
+                    return fail(1009);
+                std::copy(header_.end() - 4, header_.end(), mask_.begin());
+                header_.clear();
+                headerSize_ = 2;
+                readingPayload_ = true;
+                payload_.clear();
+                if(payloadSize_) continue;
+            }
+            else payload_.push_back(byte ^ mask_[payload_.size() % 4]);
+            if(payload_.size() == payloadSize_)
+            {
+                if(!finishFrame(control, application)) return false;
+                readingPayload_ = false;
             }
         }
-
         return true;
     }
 
-    bool WebSocketParser::parseEmptyFrame(std::function<void (const WebSocketRequest &)> wscb,
-        std::function<void (const SudaGureumRequest &)> sgcb)
+    bool WebSocketParser::finishFrame(const std::function<void(const WebSocketRequest &)> &control,
+        const std::function<void(const SudaGureumRequest &)> &application)
     {
-        if(IsControlFrameOpcode(opcode_)) // control opcode
+        if(opcode_ >= 8)
         {
-            if(!finalFragment_) // cannot be fragmented
+            if(opcode_ == 8)
             {
-                return false;
+                if(payload_.size() == 1) return fail(1002);
+                if(payload_.size() >= 2)
+                {
+                    const auto code = (payload_[0] << 8) | payload_[1];
+                    if(!((code >= 1000 && code <= 1014 && code != 1004 && code != 1005 && code != 1006) ||
+                         (code >= 3000 && code <= 4999))) return fail(1002);
+                    try { decodeUtf8(std::string(payload_.begin() + 2, payload_.end())); }
+                    catch(const std::exception &) { return fail(1007); }
+                }
+                control({WebSocketRequest::Command::Close, payload_});
             }
-
-            switch(opcode_)
-            {
-            case WebSocketFrameOpcode::Close: // close
-                wscb(WebSocketRequest(WebSocketRequest::Command::Close));
-                break;
-
-            case WebSocketFrameOpcode::Ping: // ping
-                return false; // must have payload
-
-            case WebSocketFrameOpcode::Pong: // pong
-                return false; // must have payload
-            }
-
+            else if(opcode_ == 9) control({WebSocketRequest::Command::Ping, payload_});
             return true;
         }
-
-        if(finalFragment_)
+        message_.insert(message_.end(), payload_.begin(), payload_.end());
+        fragmented_ = !final_;
+        if(!final_) return true;
+        try { decodeUtf8(std::string(message_.begin(), message_.end())); }
+        catch(const std::exception &) { return fail(1007); }
+        rapidjson::Document document;
+        SudaGureumRequest request;
+        if(!message_.empty() && std::ranges::find(message_, uint8_t(0)) == message_.end() &&
+            !document.Parse<rapidjson::kParseValidateEncodingFlag | rapidjson::kParseIterativeFlag>(
+                reinterpret_cast<const char *>(message_.data()), message_.size()).HasParseError() && document.IsObject())
         {
-            if(!parsePayload(sgcb))
+            std::set<std::string> members;
+            bool valid = true;
+            for(auto iterator = document.MemberBegin(); iterator != document.MemberEnd(); ++iterator)
             {
-                return false;
+                const auto &member = *iterator;
+                std::string key(member.name.GetString(), member.name.GetStringLength());
+                if(!members.insert(key).second || (key != "type" && key != "id" && key != "op")) valid = false;
             }
-
-            totalPayload_.clear();
+            const auto id = document.FindMember("id"), type = document.FindMember("type"), op = document.FindMember("op");
+            if(id != document.MemberEnd() && id->value.IsString() && id->value.GetStringLength() > 0 &&
+                id->value.GetStringLength() <= 64 && members.size() == document.MemberCount())
+                request.id_ = std::string(id->value.GetString(), id->value.GetStringLength());
+            if(op != document.MemberEnd() && op->value.IsString() && op->value.GetStringLength() > 0 && op->value.GetStringLength() <= 64)
+                request.operation_ = std::string(op->value.GetString(), op->value.GetStringLength());
+            request.valid_ = valid && request.id_.has_value() && !request.operation_.empty() &&
+                type != document.MemberEnd() && type->value.IsString() &&
+                std::string_view(type->value.GetString(), type->value.GetStringLength()) == "request";
         }
-
+        message_.clear();
+        application(request);
         return true;
-    }
-
-    bool WebSocketParser::parseFrame(std::vector<uint8_t> data,
-        std::function<void (const WebSocketRequest &)> wscb,
-        std::function<void (const SudaGureumRequest &)> sgcb)
-    {
-        if(masked_)
-        {
-            size_t i = 0;
-            for(uint8_t &ch : data)
-            {
-                ch ^= maskingKey_[(i ++) % 4];
-            }
-        }
-
-        if(IsControlFrameOpcode(opcode_)) // control opcode
-        {
-            if(!finalFragment_) // cannot be fragmented
-            {
-                return false;
-            }
-
-            switch(opcode_)
-            {
-            case WebSocketFrameOpcode::Close: // close
-                wscb(WebSocketRequest(WebSocketRequest::Command::Close, std::move(data)));
-                break;
-
-            case WebSocketFrameOpcode::Ping: // ping
-                if(!masked_)
-                {
-                    return false; // ping payload must be masked
-                }
-                wscb(WebSocketRequest(WebSocketRequest::Command::Ping, std::move(data)));
-                break;
-
-            case WebSocketFrameOpcode::Pong: // pong
-                break;
-            }
-
-            return true;
-        }
-
-        // do not consider non-control opcode
-
-        totalPayload_.insert(totalPayload_.end(), data.begin(), data.end());
-
-        if(finalFragment_)
-        {
-            if(!parsePayload(sgcb))
-            {
-                return false;
-            }
-
-            totalPayload_.clear();
-        }
-
-        return true;
-    }
-
-    bool WebSocketParser::parsePayload(std::function<void (const SudaGureumRequest &)> cb)
-    {
-        rapidjson::Document doc;
-
-        totalPayload_.push_back('\0');
-
-        Log::instance().trace("WebSocketParser: parse json: {}",
-            reinterpret_cast<const char *>(totalPayload_.data()));
-
-        if(doc.ParseInsitu<0>(reinterpret_cast<char *>(totalPayload_.data())).HasParseError())
-        {
-            return false;
-        }
-
-        try // RPC message (client > server)
-        {
-            SudaGureumRequest message;
-
-            message.id_ = doc["_reqid"].GetInt();
-            message.method_ = doc["_method"].GetString();
-
-            // TODO: more specific message
-
-            cb(message);
-        }
-        catch(const RapidJson::Exception &e)
-        {
-            Log::instance().warn("WebSocketParser: parse json failed: {}", e.what());
-        }
-        catch(const std::out_of_range &e)
-        {
-            Log::instance().warn("WebSocketParser: lack of required argument: {}", e.what());
-        }
-
-        return true;
-    }
-
-    WebSocketParser::operator bool() const
-    {
-        return (state_ != State::PARSE_ERROR);
     }
 }

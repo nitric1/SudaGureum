@@ -18,6 +18,8 @@ Each numbered item below is an independently buildable feature commit. Include i
 
    **Verify** two signed-in sockets discover two distinct channels named `#dev`. Use the independent client to correlate concurrent requests, handle an unknown operation and close normally. Exercise session and origin rejection, frame fragmentation and control frames, bounded input and clean shutdown on the real TLS listener. Log out, then repeat with expiry while sockets are idle. Verify both close, later requests fail, a different session stays usable and fixture secrets stay out of responses and logs. Extend the [connection tests](../Test/http_connections.py).
 
+   **Implemented:** authenticated TLS `/ws` discovery, session revocation observers and bounded WebSocket transport are available with the [client reference](conversation-api.md) and independent `Test/wss_client.py`. Listener coverage extends `Test/http_connections.py`, and `Test/WebSocketCheck.vcxproj` exercises parser bounds and revocation with controlled time.
+
 ## Stage 2. Follow a channel and recover missed changes
 
 1. **Open recent history and follow it without a gap.** Resolve the requested channel under the signed-in account and verify its owning server. Reuse [Archive](../SudaGureum/Archive.h) recent and later-message reads. Return structured entries with IDs, timestamps, sender, kind, direction and text. The current `/updates` route in [Application.cpp](../SudaGureum/Application.cpp) embeds HTML for entries and collection gaps. Keep presentation in the client.

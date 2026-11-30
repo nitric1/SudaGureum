@@ -54,27 +54,6 @@ namespace SudaGureum
                 "<button type=\"submit\">Sign in</button></form>");
         }
 
-        std::string requestSession(const HttpRequest &request)
-        {
-            auto header = request.headers_.find("Cookie");
-            if(header == request.headers_.end()) return {};
-            std::vector<std::string> cookies;
-            boost::split(cookies, header->second, boost::is_any_of(";"));
-            std::string result;
-            for(auto &cookie : cookies)
-            {
-                boost::trim(cookie);
-                auto equal = cookie.find('=');
-                if(cookie.substr(0, equal) != SessionCookie) continue;
-                if(!result.empty() || equal == std::string::npos) return {};
-                result = cookie.substr(equal + 1);
-                if(result.size() != 64 || !std::ranges::all_of(result, [](char c)
-                    { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }))
-                    return {};
-            }
-            return result;
-        }
-
         bool allowMethod(const HttpRequest &request, HttpResponse &response, HttpRequest::Method method)
         {
             if(request.method_ == method) return true;
@@ -1058,7 +1037,7 @@ namespace SudaGureum
         {
             if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
             UserContext context;
-            if(!context.authorize(requestSession(request)))
+            if(!context.authorize(sessionKeyFromRequest(request)))
             {
                 if(updates) submissionResponse(response, 401, std::nullopt, "Sign in to continue.");
                 else redirect(response, "/login");
@@ -1717,7 +1696,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                 {
                     redirect(response, "/login"); return true;
                 }
@@ -1737,7 +1716,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                 {
                     webResponse(response, 401, "<p>Sign in to rename a server.</p>"); return true;
                 }
@@ -1769,7 +1748,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                 {
                     webResponse(response, 401, "<p>Sign in to add a server.</p>"); return true;
                 }
@@ -1808,7 +1787,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                 {
                     webResponse(response, 401, "<p>Sign in to edit a server.</p>"); return true;
                 }
@@ -1893,7 +1872,7 @@ namespace SudaGureum
                 {
                     if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
                     UserContext context;
-                    if(!context.authorize(requestSession(request)))
+                    if(!context.authorize(sessionKeyFromRequest(request)))
                     {
                         webResponse(response, 401, "<p>Sign in to control a server connection.</p>"); return true;
                     }
@@ -1922,7 +1901,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                 {
                     webResponse(response, 401, "<p>Sign in to retry a server connection.</p>"); return true;
                 }
@@ -1954,7 +1933,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                 {
                     redirect(response, "/login"); return true;
                 }
@@ -1978,7 +1957,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                 {
                     redirect(response, "/login"); return true;
                 }
@@ -1998,7 +1977,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                 {
                     submissionResponse(response, 401, std::nullopt, "Sign in to continue."); return true;
                 }
@@ -2028,7 +2007,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                     submissionResponse(response, 401, std::nullopt, "Sign in to continue.");
                 else
                 {
@@ -2043,7 +2022,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                 {
                     submissionResponse(response, 401, std::nullopt, "Sign in to continue."); return true;
                 }
@@ -2079,7 +2058,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                 {
                     webResponse(response, 401, "<p>Sign in to join a channel.</p>"); return true;
                 }
@@ -2140,7 +2119,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                 {
                     webResponse(response, 401, "<p>Sign in to rejoin a channel.</p>"); return true;
                 }
@@ -2183,7 +2162,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                 {
                     webResponse(response, 401, "<p>Sign in to leave a channel.</p>"); return true;
                 }
@@ -2223,7 +2202,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                 {
                     submissionResponse(response, 401, std::nullopt, "Sign in to continue."); return true;
                 }
@@ -2277,7 +2256,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                 {
                     submissionResponse(response, 401, std::nullopt, "Sign in to continue."); return true;
                 }
@@ -2381,7 +2360,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                     submissionResponse(response, 401, std::nullopt, "Sign in to continue.");
                 else
                 {
@@ -2427,7 +2406,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                     submissionResponse(response, 401, std::nullopt, "Sign in to continue.");
                 else
                 {
@@ -2446,7 +2425,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                     submissionResponse(response, 401, std::nullopt, "Sign in to continue.");
                 else
                 {
@@ -2461,7 +2440,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                 {
                     submissionResponse(response, 401, std::nullopt, "Sign in to send."); return true;
                 }
@@ -2505,7 +2484,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                 {
                     submissionResponse(response, 401, std::nullopt, "Sign in to read a send result."); return true;
                 }
@@ -2530,7 +2509,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                     signInPage(response);
                 else
                     channelHistory(context, request, response);
@@ -2542,7 +2521,7 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
                 UserContext context;
-                if(!context.authorize(requestSession(request)))
+                if(!context.authorize(sessionKeyFromRequest(request)))
                     redirect(response, "/login");
                 else
                     channelHistory(context, request, response);
@@ -2577,7 +2556,7 @@ namespace SudaGureum
                     signInPage(response, 401, true);
                     return true;
                 }
-                UserSessions::instance().remove(requestSession(request));
+                UserSessions::instance().remove(sessionKeyFromRequest(request));
                 redirect(response, "/");
                 response.headers_.emplace("Set-Cookie", std::string(SessionCookie) + "=" + context.sessionKey() +
                     "; Path=/; Secure; HttpOnly; SameSite=Strict");
@@ -2588,7 +2567,7 @@ namespace SudaGureum
             [](HttpConnection &conn, const HttpRequest &request, HttpResponse &response)
             {
                 if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
-                UserSessions::instance().remove(requestSession(request));
+                UserSessions::instance().remove(sessionKeyFromRequest(request));
                 redirect(response, "/login");
                 response.headers_.emplace("Set-Cookie", std::string(SessionCookie) +
                     "=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0");

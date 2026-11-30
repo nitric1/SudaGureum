@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <SolutionDir>$(MSBuildThisFileDirectory)..\</SolutionDir>
+    <OutDir>$(SolutionDir)x64\WebSocketCheck\$(Configuration)\</OutDir>
+    <IntDir>$(OutDir)obj\</IntDir>
+    <TargetName>WebSocketCheck</TargetName>
+  </PropertyGroup>
+  <Import Project="..\SudaGureum\SudaGureum.vcxproj" />
+  <ItemDefinitionGroup>
+    <ClCompile><AdditionalIncludeDirectories>$(SolutionDir)SudaGureum;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClInclude Remove="@(ClInclude)" />
+    <None Remove="@(None)" />
+    <ClCompile Remove="@(ClCompile)" />
+    <ClCompile Include="$(SolutionDir)SudaGureum\*.cpp" Exclude="$(SolutionDir)SudaGureum\SudaGureum.cpp" />
+    <ClCompile Update="$(SolutionDir)SudaGureum\Common.cpp"><PrecompiledHeader>Create</PrecompiledHeader></ClCompile>
+    <ClCompile Include="websocket_check.cpp" />
+  </ItemGroup>
+</Project>

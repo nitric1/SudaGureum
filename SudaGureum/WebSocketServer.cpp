@@ -1,261 +1,203 @@
-﻿#include "Common.h"
-
+#include "Common.h"
 #include "WebSocketServer.h"
-
-#include "AsioHelper.h"
 #include "Configure.h"
 #include "Default.h"
-#include "HttpServer.h"
 #include "Log.h"
-#include "Utility.h"
+#include "User.h"
 
 namespace SudaGureum
 {
     namespace
     {
-        std::vector<uint8_t> encodeFrame(WebSocketFrameOpcode opcode, const std::vector<uint8_t> &data)
+        std::vector<uint8_t> encodeFrame(WebSocketFrameOpcode opcode, const std::vector<uint8_t> &payload)
         {
-            // Don't use fragmented frame
-
-            std::vector<uint8_t> frame;
-            frame.push_back(0x80 | static_cast<uint8_t>(opcode)); // final segment (1), reserved * 3 (000), opcode (XXXX)
-
-            if(data.size() >= 0x10000)
-            {
-                frame.push_back(0x7F); // non-masked (0), 7-bit fragment size for 64 bits extended (1111111)
-                uint64_t len = data.size();
-                len = boost::endian::native_to_big(len);
-                uint8_t *lenByBytes = reinterpret_cast<uint8_t *>(len);
-                frame.insert(frame.end(), lenByBytes, lenByBytes + sizeof(len));
-            }
-            else if(data.size() >= 0x7E) // && data.size() < 0x10000
-            {
-                frame.push_back(0x7E); // non-masked (0), 7-bit fragment size for 16 bits extended (1111110)
-                uint16_t len = static_cast<uint16_t>(data.size());
-                len = boost::endian::native_to_big(len);
-                uint8_t *lenByBytes = reinterpret_cast<uint8_t *>(len);
-                frame.insert(frame.end(), lenByBytes, lenByBytes + sizeof(len));
-            }
+            std::vector<uint8_t> frame{uint8_t(128 | static_cast<uint8_t>(opcode))};
+            if(payload.size() < 126) frame.push_back(static_cast<uint8_t>(payload.size()));
             else
             {
-                frame.push_back(static_cast<uint8_t>(data.size())); // non-masked (0), 7-bit fragment size for < 0x7E (XXXXXXX)
+                const size_t count = payload.size() <= 65535 ? 2 : 8;
+                frame.push_back(count == 2 ? 126 : 127);
+                const uint64_t length = payload.size();
+                for(size_t index = count; index; --index) frame.push_back(uint8_t(length >> ((index - 1) * 8)));
             }
-
-            frame.insert(frame.end(), data.begin(), data.end());
-
+            frame.insert(frame.end(), payload.begin(), payload.end());
             return frame;
         }
     }
 
-    const std::string WebSocketConnection::KeyConcatMagic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-
-    WebSocketConnection::WebSocketConnection(HttpServer &server, bool ssl)
-        : server_(server)
-        , ioc_(server.ioc_)
-        , closeReady_(false)
-        , closeTimer_(ioc_)
-        , closeReceived_(false)
-    {
-        if(ssl)
-            socket_ = std::make_shared<BufferedWriterSocket<TcpSslSocket>>(ioc_, server.ctx_);
-        else
-            socket_ = std::make_shared<BufferedWriterSocket<TcpSocket>>(ioc_);
-    }
-
-    WebSocketConnection::WebSocketConnection(HttpServer &server,
-        std::shared_ptr<BufferedWriterSocketBase> socket, const std::vector<uint8_t> &readBuffer)
-        : server_(server)
-        , ioc_(server.ioc_)
-        , socket_(std::move(socket))
-        , closeReady_(false)
-        , closeTimer_(ioc_)
-        , closeReceived_(false)
-    {
-        if(readBuffer.size() > bufferToRead_.size())
-        {
-            throw(std::logic_error("readBuffer is too large"));
-        }
-        std::copy(readBuffer.begin(), readBuffer.end(), bufferToRead_.begin());
-        // handleRead is called by HttpConnection because shared_from_this is not available here.
-    }
+    WebSocketConnection::WebSocketConnection(asio::strand<asio::io_context::executor_type> strand,
+        std::shared_ptr<BufferedWriterSocketBase> socket, UserSession session)
+        : strand_(std::move(strand)), socket_(std::move(socket)), session_(std::move(session)), closeTimer_(strand_) {}
 
     WebSocketConnection::~WebSocketConnection()
     {
-        Log::instance().info("WebSocketConnection[{}]: connection closed", static_cast<void *>(this));
+        UserSessions::instance().detach(session_.sessionKey_, observer_);
     }
 
-    void WebSocketConnection::sendRaw(std::vector<uint8_t> data)
+    void WebSocketConnection::start(std::vector<uint8_t> initial)
     {
-        socket_->asyncWrite(std::move(data),
-            std::bind(
-                std::mem_fn(&WebSocketConnection::handleWrite),
-                shared_from_this(),
-                StdAsioPlaceholders::error,
-                StdAsioPlaceholders::bytesTransferred));
+        const std::weak_ptr<WebSocketConnection> weak = shared_from_this();
+        observer_ = UserSessions::instance().observeRevocation(session_.sessionKey_, [weak]
+        {
+            if(auto connection = weak.lock()) connection->revoke();
+        });
+        if(!observer_ || !validSession()) { stop(); return; }
+        if(!initial.empty() && !parser_.parse(initial,
+            [this](const auto &request) { control(request); }, [this](const auto &request) { dispatch(request); }))
+            close(parser_.errorCode());
+        if(!stopped_ && !closeReceived_) read();
     }
 
-    void WebSocketConnection::sendWebSocketResponse(const WebSocketResponse &response)
+    bool WebSocketConnection::validSession()
     {
-        WebSocketFrameOpcode opcode = response.opcode();
-        sendRaw(encodeFrame(opcode, response.rawData_));
+        if(stopped_ || revoked_) return false;
+        const auto current = UserSessions::instance().get(session_.sessionKey_);
+        if(current && current->userId_ == session_.userId_) return true;
+        revoke();
+        return false;
     }
 
-    void WebSocketConnection::sendSudaGureumResponse(SudaGureumResponse &&response)
+    void WebSocketConnection::revoke()
     {
-        response.responseDoc_.AddMember("_reqid", response.id_, response.responseDoc_.GetAllocator());
-        response.responseDoc_.AddMember("success", response.success_, response.responseDoc_.GetAllocator());
-
-        rapidjson::StringBuffer buffer;
-        rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
-        response.responseDoc_.Accept(writer);
-
-        const uint8_t *data = reinterpret_cast<const uint8_t *>(buffer.GetString());
-
-        WebSocketResponse wsResponse(WebSocketResponse::Command::Text,
-            std::vector<uint8_t>(data, data + buffer.GetSize()));
-        sendWebSocketResponse(wsResponse);
+        revoked_ = true;
+        asio::dispatch(strand_, [self = shared_from_this()] { self->stop(); });
     }
 
-    void WebSocketConnection::startSsl()
+    void WebSocketConnection::stop()
     {
-        socket_->asyncHandshakeAsServer(
-            std::bind(
-                std::mem_fn(&WebSocketConnection::handleHandshake),
-                shared_from_this(),
-                StdAsioPlaceholders::error));
+        if(stopped_) return;
+        stopped_ = true;
+        output_.clear();
+        pendingBytes_ = 0;
+        closeTimer_.cancel();
+        UserSessions::instance().detach(session_.sessionKey_, observer_);
+        observer_ = 0;
+        socket_->abort();
     }
 
     void WebSocketConnection::read()
     {
-        socket_->asyncReadSome(
-            asio::buffer(bufferToRead_),
-            std::bind(
-                std::mem_fn(&WebSocketConnection::handleRead),
-                shared_from_this(),
-                StdAsioPlaceholders::error,
-                StdAsioPlaceholders::bytesTransferred));
-    }
-
-    void WebSocketConnection::close()
-    {
-        closeReady_ = true;
-        sendWebSocketResponse(WebSocketResponse(WebSocketResponse::Command::Close));
-        closeTimer_.expires_after(std::chrono::seconds(
-            Configure::instance().getAs("websocket_server_close_timeout_sec",
-                DefaultConfigureValue::WebSocketServerCloseTimeoutSec)));
-        closeTimer_.async_wait(std::bind(
-            std::mem_fn(&WebSocketConnection::handleCloseTimeout),
-            shared_from_this(),
-            StdAsioPlaceholders::error));
-    }
-
-    void WebSocketConnection::handleHandshake(const std::error_code &ec)
-    {
-        if(ec)
+        socket_->asyncReadSome(asio::buffer(input_), [self = shared_from_this()](const auto &ec, size_t bytes)
         {
-            Log::instance().warn("WebSocketConnection[{}]: handshake failed: {}", static_cast<void *>(this), ec.message());
-            // socket automatically closed
+            self->receive(ec, bytes);
+        });
+    }
+
+    void WebSocketConnection::receive(const std::error_code &ec, size_t bytes)
+    {
+        if(stopped_) return;
+        if(ec) { stop(); return; }
+        if(!parser_.parse(std::vector<uint8_t>(input_.begin(), input_.begin() + bytes),
+            [this](const auto &request) { control(request); }, [this](const auto &request) { dispatch(request); }))
+            close(parser_.errorCode());
+        if(!stopped_ && !closeReceived_) read();
+    }
+
+    void WebSocketConnection::close(uint16_t code, const std::vector<uint8_t> &payload)
+    {
+        if(stopped_ || closing_) return;
+        closing_ = true;
+        std::vector<uint8_t> data = payload;
+        if(data.empty()) data = {uint8_t(code >> 8), uint8_t(code)};
+        queue(WebSocketFrameOpcode::Close, std::move(data));
+        closeTimer_.expires_after(std::chrono::seconds(Configure::instance().getAs(
+            "websocket_server_close_timeout_sec", DefaultConfigureValue::WebSocketServerCloseTimeoutSec)));
+        closeTimer_.async_wait([self = shared_from_this()](const auto &ec) { if(!ec) self->stop(); });
+    }
+
+    void WebSocketConnection::queue(WebSocketFrameOpcode opcode, std::vector<uint8_t> payload)
+    {
+        if(stopped_ || revoked_) return;
+        auto frame = encodeFrame(opcode, payload);
+        if(writing_ && (pendingBytes_ > MaxPendingBytes || frame.size() > MaxPendingBytes - pendingBytes_)) { stop(); return; }
+        pendingBytes_ += frame.size();
+        output_.push_back(std::move(frame));
+        writeNext();
+    }
+
+    void WebSocketConnection::writeNext()
+    {
+        if(stopped_ || writing_ || output_.empty()) return;
+        if(!validSession()) { stop(); return; }
+        writing_ = true;
+        auto frame = std::move(output_.front());
+        output_.pop_front();
+        pendingBytes_ -= frame.size();
+        socket_->asyncWrite(std::move(frame), [self = shared_from_this()](const auto &ec, size_t)
+        {
+            self->writing_ = false;
+            if(self->stopped_) return;
+            if(ec || (self->closing_ && self->closeReceived_ && self->output_.empty())) { self->stop(); return; }
+            self->writeNext();
+        });
+    }
+
+    void WebSocketConnection::control(const WebSocketRequest &request)
+    {
+        if(stopped_ || revoked_) return;
+        if(request.command_ == WebSocketRequest::Command::Ping)
+        {
+            if(!closing_) queue(WebSocketFrameOpcode::Pong, request.rawData_);
             return;
         }
-
-        read();
+        closeReceived_ = true;
+        if(closing_) { stop(); return; }
+        close(1000, request.rawData_);
     }
 
-    void WebSocketConnection::handleRead(const std::error_code &ec, size_t bytesTransferred)
+    void WebSocketConnection::dispatch(const SudaGureumRequest &request)
     {
-        if(ec)
+        if(closing_ || !validSession()) return;
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+        json.StartObject();
+        const char *error = !request.valid_ ? "invalid_request" : request.operation_ != "catalog.list" ? "unknown_operation" : nullptr;
+        json.Key("type"); json.String(error ? "error" : "result");
+        json.Key("id"); if(request.id_) json.String(*request.id_); else json.Null();
+        if(!error)
         {
-            Log::instance().warn("WebSocketConnection[{}]: read failed: {}", static_cast<void *>(this), ec.message());
-            if(!closeReady_)
-            {
-                socket_->close(); // implies forcely canceling write
-            }
-            return;
-        }
-
-        if(!parser_.parse(std::vector<uint8_t>(bufferToRead_.begin(), bufferToRead_.begin() + bytesTransferred),
-            std::bind(&WebSocketConnection::procWebSocketRequest, this, std::placeholders::_1),
-            std::bind(&WebSocketConnection::procSudaGureumRequest, this, std::placeholders::_1)))
-        {
-            Log::instance().warn("WebSocketConnection[{}]: read: invalid data received", static_cast<void *>(this));
-            socket_->close();
-            return;
-        }
-
-        if(!closeReceived_)
-        {
-            read();
-        }
-    }
-
-    void WebSocketConnection::handleWrite(const std::error_code &ec, size_t bytesTransferred)
-    {
-        if(ec)
-        {
-            Log::instance().warn("WebSocketConnection[{}]: write failed: {}", static_cast<void *>(this), ec.message());
-            if(!closeReady_)
-            {
-                socket_->close(); // implies forcely canceling read
-            }
-            return;
-        }
-    }
-
-    void WebSocketConnection::handleCloseTimeout(const std::error_code &ec)
-    {
-        if(!ec)
-        {
-            // TODO: error message (close timeout)
-            socket_->close();
-        }
-    }
-
-    void WebSocketConnection::procWebSocketRequest(const WebSocketRequest &request)
-    {
-        switch(request.command_)
-        {
-        case WebSocketRequest::Command::Ping:
-            sendWebSocketResponse(WebSocketResponse(WebSocketResponse::Command::Pong, request.rawData_));
-            break;
-
-        case WebSocketRequest::Command::Close:
-            closeReceived_ = true;
-            if(closeReady_) // close frame is already sent
-            {
-                closeTimer_.cancel();
-                socket_->close();
-            }
-            else
-            {
-                close();
-            }
-            break;
-        }
-    }
-
-    void WebSocketConnection::procSudaGureumRequest(const SudaGureumRequest &request)
-    {
-        // TODO: implement
-        if(request.method_ == "heartbeat")
-        {
-            rapidjson::Document seenEidsDoc;
-
             try
             {
-                if(!seenEidsDoc.Parse<0>(request.params_.at("seenEids").c_str()).HasParseError())
+                const auto user = Users::instance().user(session_.userId_);
+                const auto servers = user->servers();
+                json.Key("data"); json.StartObject();
+                json.Key("servers"); json.StartArray();
+                for(const auto &server : servers)
                 {
-                    throw(RapidJson::Exception(""));
-                    return;
+                    json.StartObject();
+                    json.Key("key"); json.String(server.name_);
+                    json.Key("name"); json.String(server.displayName_);
+                    json.Key("channels"); json.StartArray();
+                    for(const auto &channel : server.catalog_.channels_)
+                    {
+                        json.StartObject();
+                        json.Key("id"); json.String(std::to_string(channel.id_));
+                        json.Key("name"); json.String(channel.channel_);
+                        json.EndObject();
+                    }
+                    json.EndArray(); json.EndObject();
                 }
-
-                // TODO: implement
+                json.EndArray(); json.EndObject();
             }
-            catch(const RapidJson::Exception &)
+            catch(const std::exception &)
             {
-                SudaGureumResponse response(request, false);
-                response.responseDoc_.AddMember("message", "invalid json", response.responseDoc_.GetAllocator());
-                sendSudaGureumResponse(std::move(response));
+                // Neither request contents nor exceptions that may contain private values enter logs.
+                Log::instance().warn("WebSocket catalog unavailable");
+                rapidjson::StringBuffer failure;
+                rapidjson::Writer<rapidjson::StringBuffer> result(failure);
+                result.StartObject(); result.Key("type"); result.String("error");
+                result.Key("id"); result.String(*request.id_);
+                result.Key("error"); result.StartObject(); result.Key("code"); result.String("unavailable");
+                result.EndObject(); result.EndObject();
+                if(validSession()) queue(WebSocketFrameOpcode::Text, std::vector<uint8_t>(failure.GetString(), failure.GetString() + failure.GetSize()));
+                return;
             }
         }
+        else
+        {
+            json.Key("error"); json.StartObject(); json.Key("code"); json.String(error); json.EndObject();
+        }
+        json.EndObject();
+        if(validSession()) queue(WebSocketFrameOpcode::Text, std::vector<uint8_t>(buffer.GetString(), buffer.GetString() + buffer.GetSize()));
     }
 }
