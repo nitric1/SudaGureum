@@ -9,6 +9,31 @@
 
 namespace SudaGureum
 {
+    uint64_t Archive::observe(std::string server, std::string channel, std::function<void()> changed)
+    {
+        std::lock_guard<std::mutex> lock(observersLock_);
+        const auto id = ++nextObserver_;
+        observers_.emplace(id, Observer{std::move(server), std::move(channel), std::move(changed)});
+        return id;
+    }
+
+    void Archive::detach(uint64_t observer)
+    {
+        std::lock_guard<std::mutex> lock(observersLock_);
+        observers_.erase(observer);
+    }
+
+    void Archive::publish(const std::string &server, const std::string &channel)
+    {
+        std::vector<std::function<void()>> callbacks;
+        {
+            std::lock_guard<std::mutex> lock(observersLock_);
+            for(const auto &[id, observer] : observers_)
+                if(observer.server_ == server && observer.channel_ == channel) callbacks.push_back(observer.changed_);
+        }
+        for(const auto &callback : callbacks) callback();
+    }
+
     Archive::Archive(std::string userId)
         : userId_(std::move(userId))
     {
@@ -67,7 +92,9 @@ namespace SudaGureum
     std::optional<int64_t> Archive::insert(const std::string &serverName, const std::string &channel,
         const LogLine &logLine)
     {
-        return ArchiveDB::instance().insertLog(userId_, serverName, channel, logLine);
+        auto id = ArchiveDB::instance().insertLog(userId_, serverName, channel, logLine);
+        if(id) publish(serverName, channel);
+        return id;
     }
 
     std::vector<LogLine> Archive::readRecentMessages(const std::string &serverName, const std::string &channel, size_t lines)
@@ -134,7 +161,9 @@ namespace SudaGureum
     std::optional<int64_t> Archive::finishSubmission(const std::string &serverName, const std::string &channel, const std::string &id,
         Submission::State state, const std::string &nickname, const std::string &error)
     {
-        return ArchiveDB::instance().finishSubmission(userId_, serverName, channel, id, state, nickname, error);
+        auto result = ArchiveDB::instance().finishSubmission(userId_, serverName, channel, id, state, nickname, error);
+        if(result) publish(serverName, channel);
+        return result;
     }
 
     void Archive::prepareSubmissionEcho(const std::string &serverName, const std::string &channel, const std::string &id,
@@ -146,7 +175,9 @@ namespace SudaGureum
     EchoMatch Archive::reconcileEcho(const std::string &serverName, const std::string &channel,
         const std::string &attempt, const std::string &text)
     {
-        return ArchiveDB::instance().reconcileEcho(userId_, serverName, channel, attempt, text);
+        auto result = ArchiveDB::instance().reconcileEcho(userId_, serverName, channel, attempt, text);
+        if(result.insertedId_) publish(serverName, channel);
+        return result;
     }
 
     void Archive::discardSubmissionEchoes(const std::string &serverName)

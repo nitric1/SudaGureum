@@ -20,6 +20,7 @@ namespace SudaGureum
     {
         std::optional<std::string> id_;
         std::string operation_;
+        std::string parameters_; // Empty without params; otherwise original envelope, parsed iteratively by the operation.
         bool valid_ = false;
     };
 

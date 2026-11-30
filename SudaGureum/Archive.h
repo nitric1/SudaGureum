@@ -139,6 +139,10 @@ namespace SudaGureum
         Archive(std::string userId);
 
     public:
+        // Observers only schedule work; they must never read the archive or IRC state inline.
+        uint64_t observe(std::string server, std::string channel, std::function<void()> changed);
+        void detach(uint64_t observer);
+        void publish(const std::string &server, const std::string &channel);
         ChannelCatalog loadChannels(const std::string &serverName);
         ChannelRecord selectChannel(const std::string &serverName, const std::string &channel, const std::string &key);
         ChannelRecord deselectChannel(const std::string &serverName, int64_t channelId,
@@ -179,6 +183,10 @@ namespace SudaGureum
 
     private:
         std::string userId_;
+        struct Observer { std::string server_, channel_; std::function<void()> changed_; };
+        std::mutex observersLock_;
+        uint64_t nextObserver_ = 0;
+        std::map<uint64_t, Observer> observers_;
 
         friend class User;
     };

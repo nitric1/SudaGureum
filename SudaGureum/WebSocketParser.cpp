@@ -93,7 +93,7 @@ namespace SudaGureum
             {
                 const auto &member = *iterator;
                 std::string key(member.name.GetString(), member.name.GetStringLength());
-                if(!members.insert(key).second || (key != "type" && key != "id" && key != "op")) valid = false;
+                if(!members.insert(key).second || (key != "type" && key != "id" && key != "op" && key != "params")) valid = false;
             }
             const auto id = document.FindMember("id"), type = document.FindMember("type"), op = document.FindMember("op");
             if(id != document.MemberEnd() && id->value.IsString() && id->value.GetStringLength() > 0 &&
@@ -101,6 +101,14 @@ namespace SudaGureum
                 request.id_ = std::string(id->value.GetString(), id->value.GetStringLength());
             if(op != document.MemberEnd() && op->value.IsString() && op->value.GetStringLength() > 0 && op->value.GetStringLength() <= 64)
                 request.operation_ = std::string(op->value.GetString(), op->value.GetStringLength());
+            if(const auto params = document.FindMember("params"); params != document.MemberEnd())
+            {
+                if(!params->value.IsObject()) valid = false;
+                else
+                {
+                    request.parameters_.assign(message_.begin(), message_.end());
+                }
+            }
             request.valid_ = valid && request.id_.has_value() && !request.operation_.empty() &&
                 type != document.MemberEnd() && type->value.IsString() &&
                 std::string_view(type->value.GetString(), type->value.GetStringLength()) == "request";

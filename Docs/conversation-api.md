@@ -1,6 +1,6 @@
 # Conversation API
 
-This reference covers the operations currently delivered for SudaGureum 0.5. Discovery is available now. Conversation history, subscriptions, sends and read acknowledgements remain in later implementation stages.
+This reference covers the operations currently delivered for SudaGureum 0.5. Discovery and conversation history subscriptions are available. Sends and read acknowledgements remain in later implementation stages.
 
 ## Sign in and connect
 
@@ -14,7 +14,7 @@ Use a trusted HTTPS certificate. If a reverse proxy is used, preserve the browse
 
 ## Envelopes and scalar values
 
-Send UTF-8 JSON objects in text messages. Field names and operation names are case-sensitive. Each request has exactly these fields:
+Send UTF-8 JSON objects in text messages. Field names and operation names are case-sensitive. Each request has these envelope fields and an optional operation-specific `params` object:
 
 ```json
 {"type":"request","id":"catalog-1","op":"catalog.list"}
@@ -39,6 +39,7 @@ Errors have a stable code:
 | `invalid_request` | Invalid JSON or request envelope, including extra or duplicate fields. | Correct the request. The ID is null when no unambiguous valid ID can be read. |
 | `unknown_operation` | The operation is unavailable. | Use an operation in this reference. |
 | `unavailable` | The catalog could not be read. | Retry while the session remains valid. |
+| `conversation_not_found` | The server/channel pair is outside this account's saved catalog. | Refresh discovery and preserve the owning server key. |
 
 Unsolicited application events use a distinct form with no request ID:
 
@@ -46,7 +47,7 @@ Unsolicited application events use a distinct form with no request ID:
 {"type":"event","event":"event.name","data":{}}
 ```
 
-Discovery emits no unsolicited events. Clients should route this form separately from correlated replies. Future operations will document event names and payloads.
+Discovery emits no unsolicited events. Conversation subscriptions emit `conversation.batch`. Clients should route events separately from correlated replies.
 
 Archive IDs and revision counters are decimal strings, including values greater than JavaScript's safe integer range. Keep them as strings for identity and transport. No revisions are returned by discovery. Server keys are opaque immutable strings. Never derive server identity from display names, hostnames or channel names.
 
@@ -71,6 +72,26 @@ Each server exposes only its stable `key`, display `name` and saved `channels`. 
 
 Two channels named `#dev` on different servers remain distinct. Preserve each owning server key with its channel ID. Credentials, channel keys, startup commands, account identifiers and editor settings are excluded. The catalog does not grant authority for later writes.
 
+## Open and follow a conversation
+
+Use one selected conversation per socket. Supply the exact owning server key and decimal channel ID from discovery, and a client-chosen nonempty `generation` string (up to 256 bytes):
+
+```json
+{"type":"request","id":"open-1","op":"conversation.open","params":{"server":"network-a","channel":"9007199254741011","generation":"view-1"}}
+```
+
+The result's `data`, and subsequent `conversation.batch` event `data`, share this form:
+
+```json
+{"server":"network-a","channel":"9007199254741011","generation":"view-1","entries":[{"id":"9007199254741020","timestamp":"1796000000000","sender":"Alice","kind":"message","direction":"incoming","text":"Hello"}],"position":{"message":"9007199254741020"}}
+```
+
+The initial result contains at most 50 recent archived messages in increasing archive ID order. Subsequent events contain at most 50 later entries, including arrivals committed while the snapshot was read. Entries use stable archive IDs, receipt timestamps as decimal Unix milliseconds, `message` or `notice` kinds, and `incoming` or `outgoing` direction. Text and sender are plain UTF-8 strings, never HTML. IRC action/control text remains in `text` for the client to present. An empty conversation has message position `"0"`.
+
+Apply a complete batch before advancing its position. A successful open replaces the previous subscription; discard any event whose generation differs from the selected view. Invalid requests and unknown conversations preserve the current subscription. If a valid open fails with `unavailable`, reopen the selected conversation: the server detaches its subscription. Saved history is available for stopped or archived memberships. Opening a conversation does not mark it read.
+
+`catalog.list` accepts no params. `conversation.open` requires exactly the three fields above, all strings; duplicate or unknown fields are invalid. The server registers interest before reading, drains committed entries after the snapshot boundary, and serializes results and events on the connection. A notification only schedules work outside IRC and archive locks. Notifications coalesce while delivery waits. Conversation continuation and state fields are extended as they become available.
+
 ## Transport and lifecycle
 
 The server accepts masked client text frames, continuation frames and interleaved ping, pong and close controls. Fragmented messages are assembled before application dispatch. The total application message limit is 65536 bytes across all fragments, including JSON whitespace. Binary messages close with status 1003. Invalid framing closes with 1002, invalid UTF-8 with 1007 and oversized messages with 1009. JSON or envelope mistakes receive `invalid_request` on an otherwise valid text transport. Ping payloads, including an empty payload, are echoed in pong frames.
@@ -87,6 +108,6 @@ The standard-library client in [Test/wss_client.py](../Test/wss_client.py) promp
 python -B Test/wss_client.py https://localhost:44444 --user-id owner
 ```
 
-For a local certificate issued by a private CA, add `--ca-file <ca.pem>`. The client never prints the session cookie. The worked discovery transcript uses only the contract above. The remaining conversation operations will extend this example as they become available.
+For a local certificate issued by a private CA, add `--ca-file <ca.pem>`. Add `--server <key> --channel <id>` to print a history snapshot and subsequent events until interrupted. The client never prints the session cookie. The transcript uses only the contract above.
 
 Run `Test/http_connections.py` against the application for real TLS listener coverage. Build and run `Test/WebSocketCheck.vcxproj` for incremental frame parsing, bounded in-process input and deterministic session-revocation checks. No browser page is required for either client.

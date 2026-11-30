@@ -28,6 +28,8 @@ Each numbered item below is an independently buildable feature commit. Include i
 
    **Verify** through the independent client. Arrange arrivals before, during and after the initial read, including enough to cross a page boundary. Observe every entry once, in archive order. Switch between identical channel names with one delivery held, and reject a mismatched server/channel pair. A stopped server's saved history still opens.
 
+   **Implemented:** `conversation.open` registers an archive observer before its recent snapshot and follows committed messages in 50-entry batches. `Test/conversation_wss.py` checks the TLS handoff, ordering, generation-scoped switching, ownership and stopped history through the independent client.
+
 2. **Deliver changes to conversation state.** Extend the subscription with topic, membership, send availability and feedback, collection state and gaps, and changes to recorded submission outcomes. Reuse the [User](../SudaGureum/User.h) queries and archive records behind the existing HTTP routes. Wake subscribers on transitions from IRC, web controls and send completion, including transitions that produce no message. Include updates to an existing gap when collection resumes. Preserve the difference between a web outage and an IRC interruption.
 
    **Verify** a topic change, refused join, successful rejoin, interrupted collection and resumed collection without sending chat text to trigger delivery. Submit through the existing web form and observe the recorded outcome through WSS. Interrupt server A while a peer continues chatting on B. Only A shows an IRC collection gap. Reuse the [topic](../Test/channel_topic.py), [membership](../Test/irc_membership.py) and [collection](../Test/stage5_collection.py) fixtures.

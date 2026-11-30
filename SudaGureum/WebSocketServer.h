@@ -3,6 +3,7 @@
 #include "Session.h"
 #include "Socket.h"
 #include "WebSocketParser.h"
+#include "Archive.h"
 
 namespace SudaGureum
 {
@@ -25,11 +26,23 @@ namespace SudaGureum
         void writeNext();
         void control(const WebSocketRequest &request);
         void dispatch(const SudaGureumRequest &request);
+        void openConversation(const SudaGureumRequest &request);
+        void clearConversation();
+        void changed(uint64_t subscription);
+        void pumpConversation();
+        std::string conversationData(const std::vector<LogLine> &entries);
+        void error(const SudaGureumRequest &request, const char *code);
 
         asio::strand<asio::io_context::executor_type> strand_;
         std::shared_ptr<BufferedWriterSocketBase> socket_;
         UserSession session_;
         uint64_t observer_ = 0;
+        std::shared_ptr<class User> user_;
+        uint64_t conversationObserver_ = 0, subscription_ = 0;
+        std::string server_, channel_, generation_;
+        int64_t channelId_ = 0, messageId_ = 0;
+        bool dirty_ = false;
+        static constexpr size_t BatchSize = 50;
         std::atomic<bool> revoked_{false};
         bool stopped_ = false, closing_ = false, closeReceived_ = false, writing_ = false;
         WebSocketParser parser_;

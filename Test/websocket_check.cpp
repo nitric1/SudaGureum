@@ -64,6 +64,13 @@ int main()
         WebSocketParser invalid;
         check(invalid.parse(frame(1, "{}"), control, [&](const auto &value) { check(!value.valid_, "Invalid request accepted"); }),
             "Envelope failure closed supported text transport");
+        const std::string open = R"({"type":"request","id":"open","op":"conversation.open","params":{"server":"a","channel":"1","generation":"v"}})";
+        check(invalid.parse(frame(1, open), control, [&](const auto &value)
+            { check(value.valid_ && value.parameters_ == open, "Operation parameters were lost"); }), "Parameterized request rejected");
+        const std::string deep = R"({"type":"request","id":"open","op":"conversation.open","params":{"unused":)" +
+            std::string(10000, '[') + "0" + std::string(10000, ']') + "}}";
+        check(invalid.parse(frame(1, deep), control, [&](const auto &value)
+            { check(value.valid_ && value.parameters_ == deep, "Nested request was not preserved iteratively"); }), "Nested JSON transport rejected");
 
         auto now = std::chrono::steady_clock::time_point{};
         UserSessions sessions([&] { return now; });

@@ -74,6 +74,7 @@ python -B Test/irc_membership.py <executable>
 python -B Test/stage5_reconnect.py <executable>
 python -B Test/stage5_history.py <executable>
 python -B Test/http_connections.py <executable>
+python -B Test/conversation_wss.py <executable>
 python -B Test/stage1_send.py <executable>
 python -B Test/stage1_echo.py <executable>
 python -B Test/stage2_availability.py <executable>

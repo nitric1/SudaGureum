@@ -116,8 +116,11 @@ class Client:
             if final:
                 return json.loads(b"".join(parts).decode("utf-8"))
 
-    def send_request(self, ident, operation="catalog.list", fragmented=False):
-        data = json.dumps(dict(type="request", id=ident, op=operation), ensure_ascii=False).encode("utf-8")
+    def send_request(self, ident, operation="catalog.list", fragmented=False, params=None):
+        request = dict(type="request", id=ident, op=operation)
+        if params is not None:
+            request["params"] = params
+        data = json.dumps(request, ensure_ascii=False).encode("utf-8")
         if fragmented:
             middle = len(data) // 2
             self.frame(1, data[:middle], final=False)
@@ -143,9 +146,14 @@ class Client:
             return
         try:
             self.frame(8, struct.pack("!H", 1000))
-            opcode, _, payload = self.receive_frame()
-            if opcode != 8 or (payload and payload[:2] != struct.pack("!H", 1000)):
-                raise ValueError("Missing normal close response")
+            while True:
+                opcode, _, payload = self.receive_frame()
+                if opcode == 8:
+                    if payload and payload[:2] != struct.pack("!H", 1000):
+                        raise ValueError("Missing normal close response")
+                    break
+                if opcode == 9:
+                    self.frame(10, payload)
         finally:
             self.closed = True
             self.dispose()
@@ -178,6 +186,8 @@ def main():
     parser.add_argument("base_url", help="For example https://localhost:44444")
     parser.add_argument("--user-id", required=True)
     parser.add_argument("--ca-file")
+    parser.add_argument("--server", help="Stable catalog server key for a conversation")
+    parser.add_argument("--channel", help="Catalog channel ID; requires --server")
     args = parser.parse_args()
     context = ssl.create_default_context(cafile=args.ca_file)
     cookie = sign_in(args.base_url, args.user_id, getpass.getpass("Password: "), context)
@@ -188,6 +198,16 @@ def main():
         client.send_request("unsupported", "example.unknown")
         for ident in ("second", "first", "unsupported"):
             print(json.dumps(client.result(ident), ensure_ascii=False))
+        if args.channel:
+            if not args.server:
+                parser.error("--channel requires --server")
+            client.send_request("open", "conversation.open", params=dict(server=args.server, channel=args.channel, generation="1"))
+            print(json.dumps(client.result("open"), ensure_ascii=False))
+            try:
+                while True:
+                    print(json.dumps(client.receive(), ensure_ascii=False))
+            except KeyboardInterrupt:
+                pass
     finally:
         client.close()
 
