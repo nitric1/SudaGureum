@@ -54,6 +54,8 @@ Each numbered item below is an independently buildable feature commit. Include i
 
    **Verify** with the [unread](../Test/unread_channels.py) and [mention](../Test/mentions.py) fixtures. Read on A while B receives a mention, reconnect one client while the other advances its read position, and open a mention older than the first history page. Check independent counts, exact message targets and receipt-time nickname matching.
 
+   **Implemented:** account batches include atomic unread counts/read positions and a bounded current or older mention page at one mutation revision. Incoming messages and advancing HTTPS read acknowledgements wake subscriptions; snapshot reads and repeated acknowledgements do not mutate revisions. The independent client fences delayed account/read results, and `Test/account_wss.py` verifies receipt-time matching, exact older targets, concurrent cross-channel reads/mentions and reconnect after another session reads.
+
 ## Stage 4. Make the built-in browser the first live API client
 
 1. **Move conversation pages to one WSS connection per tab.** Share the tab's connection between the account and conversation subscriptions. Render structured history and gaps with text-safe DOM operations. Keep the existing HTTPS first page, older pages and anchored links usable. Reconcile initially displayed entries with the WS snapshot by ID. Replace the history poll with the new subscriptions and retire its HTTP retry timer. Preserve the HTTPS send, lookup and read actions until their WS equivalents arrive in Stage 5.

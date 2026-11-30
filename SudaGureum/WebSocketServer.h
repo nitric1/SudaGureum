@@ -48,6 +48,7 @@ namespace SudaGureum
         std::shared_ptr<class User> user_;
         uint64_t accountObserver_ = 0, accountSubscription_ = 0, accountRevision_ = 0;
         std::string accountGeneration_, lastAccountState_;
+        std::optional<int64_t> mentionsBefore_;
         bool accountDirty_ = false, accountTurn_ = true;
         uint64_t conversationObserver_ = 0, subscription_ = 0;
         std::string server_, channel_, generation_;

@@ -166,11 +166,40 @@ namespace SudaGureum
             while(shared.socket->write) { shared.socket->release(); poll(); }
             check(shared.connection->messageId_ == sharedStart + 135 && shared.connection->accountRevision_ == 2,
                 "Shared subscription starved a catalog change or conversation recovery");
+            bool accountBeforeRecovery = false;
+            for(size_t index = 0; index < std::min(size_t(4), shared.socket->frames.size()); ++index)
+            {
+                const auto &frame = shared.socket->frames[index];
+                const auto offset = frame[1] == 126 ? 4 : frame[1] == 127 ? 10 : 2;
+                rapidjson::Document envelope;
+                envelope.Parse(reinterpret_cast<const char *>(frame.data() + offset), frame.size() - offset);
+                if(envelope.HasMember("event") && std::string_view(envelope["event"].GetString()) == "account.batch")
+                    accountBeforeRecovery = true;
+            }
+            check(accountBeforeRecovery, "Account publication waited behind the complete conversation recovery");
             const auto idleFrames = shared.socket->frames.size();
+            const auto unread = user->archive().unreadState(50);
+            const auto repeated = user->archive().unreadState(50);
+            check(unread.unread_.revision_ == unread.mentions_.revision_ && unread.unread_.revision_ == repeated.unread_.revision_,
+                "Account snapshot reads mutated revision or mixed unread/mention versions");
             user->archive().publish(profile.name_, "#dev"); poll();
             check(shared.socket->frames.size() == idleFrames && !shared.socket->write,
                 "Unchanged account state emitted an idle event");
-            shared.connection->stop(); poll();
+            const auto acknowledged = user->archive().acknowledgeRead(profile.name_, channel, shared.connection->messageId_);
+            check(acknowledged && acknowledged->revision_ > unread.unread_.revision_, "Read progress did not advance the mutation revision");
+            poll();
+            while(shared.socket->write) { shared.socket->release(); poll(); }
+            const auto readFrames = shared.socket->frames.size();
+            const auto repeatedRead = user->archive().acknowledgeRead(profile.name_, channel, *before);
+            check(repeatedRead && repeatedRead->revision_ == acknowledged->revision_, "An older read mutated progress");
+            poll();
+            check(shared.socket->frames.size() == readFrames && !shared.socket->write, "An already-read acknowledgement published idle state");
+            user->renameServer(profile.name_, "Pending account revocation"); poll();
+            check(bool(shared.socket->write), "Expected held account state write");
+            const auto privateFrames = shared.socket->frames.size();
+            UserSessions::instance().remove(shared.session.sessionKey_); poll();
+            check(shared.socket->aborted && !shared.connection->accountObserver_ && !shared.connection->conversationObserver_ &&
+                shared.socket->frames.size() == privateFrames, "Revocation did not detach both shared subscriptions");
             auto bounded = connect();
             bounded.connection->queue(WebSocketFrameOpcode::Text, std::vector<uint8_t>(WebSocketConnection::MaxPendingBytes / 2 + 1, 'x'));
             bounded.connection->queue(WebSocketFrameOpcode::Text, std::vector<uint8_t>(WebSocketConnection::MaxPendingBytes / 2 + 1, 'x'));

@@ -48,6 +48,12 @@ namespace SudaGureum
         std::vector<Mention> mentions_;
     };
 
+    struct AccountUnreadSnapshot
+    {
+        UnreadSnapshot unread_;
+        MentionSnapshot mentions_;
+    };
+
     struct Submission
     {
         enum State { Pending, Sent, Failed, Unknown, AwaitingFeedback };
@@ -150,6 +156,7 @@ namespace SudaGureum
         std::map<std::string, std::string> channelKeys(const std::string &serverName);
         UnreadSnapshot unreadCounts();
         MentionSnapshot unreadMentions(size_t lines, std::optional<int64_t> beforeId = std::nullopt);
+        AccountUnreadSnapshot unreadState(size_t lines, std::optional<int64_t> beforeId = std::nullopt);
         std::optional<UnreadSnapshot> acknowledgeRead(const std::string &serverName, int64_t channelId, int64_t displayedId);
         std::vector<LogLine> read(const std::string &serverName, const std::string &channel,
             std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end);

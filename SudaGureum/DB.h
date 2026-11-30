@@ -26,8 +26,9 @@ namespace SudaGureum
         UnreadSnapshot unreadCounts(const std::string &userId);
         MentionSnapshot unreadMentions(const std::string &userId, size_t count,
             std::optional<int64_t> beforeId = std::nullopt);
+        AccountUnreadSnapshot unreadState(const std::string &userId, size_t count, std::optional<int64_t> beforeId);
         std::optional<UnreadSnapshot> acknowledgeRead(const std::string &userId, const std::string &serverName,
-            int64_t channelId, int64_t displayedId);
+            int64_t channelId, int64_t displayedId, bool &advanced);
         std::vector<LogLine> fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
             std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end);
         std::vector<LogLine> fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
@@ -65,6 +66,8 @@ namespace SudaGureum
             std::optional<int64_t> afterId, std::optional<int64_t> messageId = std::nullopt); // Caller holds lock_.
         std::vector<ChannelUnread> readUnreadCounts(const std::string &userId, const std::optional<std::string> &serverName,
             std::optional<int64_t> channelId = std::nullopt); // Caller holds lock_.
+        MentionSnapshot readUnreadMentions(const std::string &userId, size_t count,
+            std::optional<int64_t> beforeId); // Caller holds lock_.
         void updateCollectionInTransaction(const std::string &userId, const std::string &serverName,
             const std::string &channel, const CollectionTransition &transition); // Caller holds lock_ and a transaction.
         std::optional<int64_t> insertLogInTransaction(const std::string &userId, const std::string &serverName,
@@ -78,7 +81,7 @@ namespace SudaGureum
     private:
         std::mutex lock_;
         SQLite::Database db_;
-        uint64_t unreadRevision_ = 0; // Ordered with snapshots and acknowledgements while holding lock_.
+        uint64_t unreadRevision_ = 0; // Advances only after committed unread-state mutations, under lock_.
 
         friend class Singleton<ArchiveDB>;
     };

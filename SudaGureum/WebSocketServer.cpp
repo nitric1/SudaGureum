@@ -394,13 +394,28 @@ namespace SudaGureum
         if(request.parameters_.empty() || envelope.Parse<rapidjson::kParseIterativeFlag>(request.parameters_.c_str()).HasParseError())
         { error(request, "invalid_request"); return; }
         const auto &params = envelope["params"];
-        if(params.MemberCount() != 1 || !params.HasMember("generation") || !params["generation"].IsString() ||
+        if((params.MemberCount() != 1 && params.MemberCount() != 2) || !params.HasMember("generation") || !params["generation"].IsString() ||
             !params["generation"].GetStringLength() || params["generation"].GetStringLength() > 256)
         { error(request, "invalid_request"); return; }
+        std::set<std::string> keys;
+        for(auto member = params.MemberBegin(); member != params.MemberEnd(); ++member)
+        {
+            const std::string key(member->name.GetString(), member->name.GetStringLength());
+            if(!keys.insert(key).second || (key != "generation" && key != "mentions_before"))
+            { error(request, "invalid_request"); return; }
+        }
+        std::optional<int64_t> before;
+        if(params.HasMember("mentions_before"))
+        {
+            int64_t id;
+            if(!counter(params["mentions_before"], id) || id <= 0) { error(request, "invalid_request"); return; }
+            before = id;
+        }
         clearAccount();
         user_ = Users::instance().user(session_.userId_);
         accountGeneration_.assign(params["generation"].GetString(), params["generation"].GetStringLength());
         accountRevision_ = 0;
+        mentionsBefore_ = before;
         const auto subscription = accountSubscription_;
         const std::weak_ptr<WebSocketConnection> weak = shared_from_this();
         const auto pending = std::make_shared<std::atomic<bool>>(false);
@@ -452,7 +467,31 @@ namespace SudaGureum
             }
             json.EndArray(); json.EndObject();
         }
+        json.EndArray();
+        const auto unread = user_->archive().unreadState(BatchSize, mentionsBefore_);
+        json.Key("unread"); json.StartObject();
+        json.Key("revision"); json.String(std::to_string(unread.unread_.revision_));
+        json.Key("channels"); json.StartArray();
+        for(const auto &channel : unread.unread_.channels_)
+        {
+            json.StartObject(); json.Key("channel"); json.String(std::to_string(channel.channelId_));
+            json.Key("read_position"); json.String(std::to_string(channel.readPosition_));
+            json.Key("count"); json.String(std::to_string(channel.count_)); json.EndObject();
+        }
         json.EndArray(); json.EndObject();
+        json.Key("mentions"); json.StartObject();
+        json.Key("revision"); json.String(std::to_string(unread.mentions_.revision_));
+        json.Key("before"); if(mentionsBefore_) json.String(std::to_string(*mentionsBefore_)); else json.Null();
+        json.Key("more"); json.Bool(unread.mentions_.more_); json.Key("entries"); json.StartArray();
+        for(const auto &mention : unread.mentions_.mentions_)
+        {
+            json.StartObject(); json.Key("message"); json.String(std::to_string(mention.id_));
+            json.Key("server"); json.String(mention.serverName_); json.Key("channel"); json.String(std::to_string(mention.channelId_));
+            json.Key("sender"); json.String(mention.nickname_); json.Key("text"); json.String(mention.message_);
+            json.Key("target"); json.String(std::format("/history?channel={}&message={}#message-{}", mention.channelId_, mention.id_, mention.id_));
+            json.EndObject();
+        }
+        json.EndArray(); json.EndObject(); json.EndObject();
         return {buffer.GetString(), buffer.GetSize()};
     }
 
@@ -461,6 +500,7 @@ namespace SudaGureum
         rapidjson::StringBuffer buffer;
         rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
         json.StartObject(); json.Key("generation"); json.String(accountGeneration_);
+        json.Key("scope"); json.String(session_.unreadScope_);
         json.Key("epoch"); json.String(processEpoch()); json.Key("revision"); json.String(std::to_string(++accountRevision_));
         json.Key("state"); json.RawValue(state.data(), state.size(), rapidjson::kObjectType); json.EndObject();
         return {buffer.GetString(), buffer.GetSize()};

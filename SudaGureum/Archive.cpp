@@ -73,7 +73,15 @@ namespace SudaGureum
 
     std::optional<UnreadSnapshot> Archive::acknowledgeRead(const std::string &serverName, int64_t channelId, int64_t displayedId)
     {
-        return ArchiveDB::instance().acknowledgeRead(userId_, serverName, channelId, displayedId);
+        bool advanced;
+        auto snapshot = ArchiveDB::instance().acknowledgeRead(userId_, serverName, channelId, displayedId, advanced);
+        if(advanced) publish({}, {});
+        return snapshot;
+    }
+
+    AccountUnreadSnapshot Archive::unreadState(size_t lines, std::optional<int64_t> beforeId)
+    {
+        return ArchiveDB::instance().unreadState(userId_, lines, beforeId);
     }
 
     // [begin, end)

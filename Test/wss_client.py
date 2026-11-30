@@ -188,14 +188,36 @@ class Account:
     def __init__(self, generation):
         self.generation = generation
         self.epoch, self.revision, self.state = None, 0, None
+        self.unread_revision = -1
 
     def apply(self, data):
         if data["generation"] != self.generation:
             return False
         if self.epoch == data["epoch"] and int(data["revision"]) <= self.revision:
             return False
+        state = dict(data["state"])
+        unread_revision = int(state["unread"]["revision"])
+        if self.epoch == data["epoch"] and unread_revision < self.unread_revision:
+            # An HTTPS read result can arrive before an older account frame.
+            state["unread"], state["mentions"] = self.state["unread"], self.state["mentions"]
+        else:
+            self.unread_revision = unread_revision
         self.epoch, self.revision = data["epoch"], int(data["revision"])
-        self.state = data["state"]
+        self.state = state
+        return True
+
+    def acknowledge(self, result, epoch):
+        """Apply the existing HTTPS /read JSON result before later account frames."""
+        revision = int(result["unread_revision"])
+        if self.state is None or epoch != self.epoch or revision < self.unread_revision:
+            return False
+        self.unread_revision = revision
+        self.state["unread"] = dict(self.state["unread"], revision=str(revision), channels=[
+            dict(row, read_position=result["read_position"], count=result["unread"])
+            if row["channel"] == result["channel"] else row for row in self.state["unread"]["channels"]])
+        self.state["mentions"] = dict(self.state["mentions"], revision=str(revision), entries=[
+            row for row in self.state["mentions"]["entries"]
+            if row["channel"] != result["channel"] or int(row["message"]) > int(result["read_position"])])
         return True
 
 
@@ -235,6 +257,7 @@ def main():
     parser.add_argument("--channel", help="Catalog channel ID; requires --server")
     parser.add_argument("--position-file", type=Path, help="Resume/save a conversation position between runs")
     parser.add_argument("--account", action="store_true", help="Follow public account state on the same socket")
+    parser.add_argument("--mentions-before", help="Follow mentions older than this message ID; requires --account")
     args = parser.parse_args()
     context = ssl.create_default_context(cafile=args.ca_file)
     cookie = sign_in(args.base_url, args.user_id, getpass.getpass("Password: "), context)
@@ -246,8 +269,13 @@ def main():
         for ident in ("second", "first", "unsupported"):
             print(json.dumps(client.result(ident), ensure_ascii=False))
         account = Account("account")
+        if args.mentions_before and not args.account:
+            parser.error("--mentions-before requires --account")
         if args.account:
-            client.send_request("account", "account.open", params=dict(generation=account.generation))
+            params = dict(generation=account.generation)
+            if args.mentions_before:
+                params["mentions_before"] = args.mentions_before
+            client.send_request("account", "account.open", params=params)
             result = client.result("account")
             if result["type"] == "result":
                 account.apply(result["data"])

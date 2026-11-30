@@ -676,6 +676,7 @@ namespace SudaGureum
         SQLite::Statement select(db_, "SELECT idx, readPosition FROM Channel WHERE userId = ? AND serverName = ? AND channel = ?");
         select.bind(1, userId); select.bind(2, serverName); select.bind(3, channel);
         ChannelRecord record{0, channel, true, 0};
+        bool created = false;
         if(select.executeStep())
         {
             record.id_ = select.getColumn(0).getInt64();
@@ -688,6 +689,7 @@ namespace SudaGureum
             SQLite::Statement insert(db_, "INSERT INTO Channel(userId, serverName, channel, desiredMembership, readPosition) VALUES(?, ?, ?, 1, 0)");
             insert.bind(1, userId); insert.bind(2, serverName); insert.bind(3, channel); insert.exec();
             record.id_ = db_.getLastInsertRowid();
+            created = true;
         }
         if(key.empty())
         {
@@ -701,6 +703,7 @@ namespace SudaGureum
             save.bind(1, record.id_); save.bind(2, key); save.exec();
         }
         transaction.commit();
+        if(created) ++unreadRevision_;
         return record;
     }
 
@@ -761,14 +764,29 @@ namespace SudaGureum
     UnreadSnapshot ArchiveDB::unreadCounts(const std::string &userId)
     {
         std::lock_guard<std::mutex> lock(lock_);
-        return {++unreadRevision_, readUnreadCounts(userId, std::nullopt)};
+        return {unreadRevision_, readUnreadCounts(userId, std::nullopt)};
     }
 
     MentionSnapshot ArchiveDB::unreadMentions(const std::string &userId, size_t count, std::optional<int64_t> beforeId)
     {
         std::lock_guard<std::mutex> lock(lock_);
+        return readUnreadMentions(userId, count, beforeId);
+    }
+
+    AccountUnreadSnapshot ArchiveDB::unreadState(const std::string &userId, size_t count, std::optional<int64_t> beforeId)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        SQLite::Transaction transaction(db_);
+        AccountUnreadSnapshot snapshot{{unreadRevision_, readUnreadCounts(userId, std::nullopt)},
+            readUnreadMentions(userId, count, beforeId)};
+        transaction.commit();
+        return snapshot;
+    }
+
+    MentionSnapshot ArchiveDB::readUnreadMentions(const std::string &userId, size_t count, std::optional<int64_t> beforeId)
+    {
         MentionSnapshot snapshot;
-        snapshot.revision_ = ++unreadRevision_;
+        snapshot.revision_ = unreadRevision_;
         count = std::min(count, size_t(100));
         if(count == 0 || (beforeId && *beforeId <= 0)) return snapshot;
         SQLite::Statement query(db_, "SELECT message.idx, saved.idx, saved.serverName,"
@@ -796,10 +814,15 @@ namespace SudaGureum
     }
 
     std::optional<UnreadSnapshot> ArchiveDB::acknowledgeRead(const std::string &userId, const std::string &serverName,
-        int64_t channelId, int64_t displayedId)
+        int64_t channelId, int64_t displayedId, bool &advanced)
     {
+        advanced = false;
         std::lock_guard<std::mutex> lock(lock_);
         SQLite::Transaction transaction(db_);
+        SQLite::Statement previous(db_, "SELECT readPosition FROM Channel WHERE idx = ? AND userId = ? AND serverName = ?");
+        previous.bind(1, channelId); previous.bind(2, userId); previous.bind(3, serverName);
+        if(!previous.executeStep()) return std::nullopt;
+        const auto before = previous.getColumn(0).getInt64();
         // Validate a real displayed conversation row, rather than accepting a sparse or another channel's ID.
         SQLite::Statement update(db_, "UPDATE Channel SET readPosition = MAX(readPosition, ?)"
             " WHERE idx = ? AND userId = ? AND serverName = ? AND EXISTS (SELECT 1 FROM Log message"
@@ -810,7 +833,9 @@ namespace SudaGureum
         if(displayedId <= 0 || update.exec() != 1) return std::nullopt;
         auto result = readUnreadCounts(userId, serverName, channelId);
         transaction.commit();
-        return UnreadSnapshot{++unreadRevision_, std::move(result)};
+        advanced = before < displayedId;
+        if(advanced) ++unreadRevision_;
+        return UnreadSnapshot{unreadRevision_, std::move(result)};
     }
 
     std::vector<LogLine> ArchiveDB::fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,
@@ -1158,6 +1183,7 @@ namespace SudaGureum
         SQLite::Transaction transaction(db_);
         auto id = insertLogInTransaction(userId, serverName, channel, logLine);
         transaction.commit();
+        if(id && logLine.incoming_ && logLine.logType_ == LogLine::PRIVMSG) ++unreadRevision_;
         return id;
     }
 

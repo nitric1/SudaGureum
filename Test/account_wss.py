@@ -1,13 +1,18 @@
 """Exercise account subscriptions alongside conversations over the public TLS endpoint."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import copy
+import json
 from contextlib import closing
 from pathlib import Path
 import socket
+import sqlite3
 import ssl
 import tempfile
 
 from channel_part import state
+from channel_unread import acknowledge, row_id
 from conversation_wss import opened
 from keyed_join import check_logs, no_keys
 from multiple_servers import Network, add_profile, join_dev
@@ -17,6 +22,7 @@ from server_retry import submit_retry
 from server_status import RegistrationIrc, edit
 from stage1_integration import certificate, check
 from stage1_send import csrf
+from stage2_integration import ping
 from stage3_auth import login, request, web_server
 from stage3_history import prepare
 from wss_client import Client, Account
@@ -33,8 +39,10 @@ def until_account(client, predicate):
     for _ in range(100):
         event = client.events.pop(0) if client.events else client.receive()
         check(event["type"] == "event" and event["event"] in ("account.batch", "conversation.batch"), event)
-        if event["event"] == "account.batch" and predicate(event["data"]):
-            return event["data"]
+        if event["event"] == "account.batch":
+            consistent(event["data"])
+            if predicate(event["data"]):
+                return event["data"]
     raise AssertionError("Account did not converge")
 
 
@@ -114,6 +122,130 @@ def catalog_case(executable, directory):
     print("PASS: same-socket catalog, quiet worker states, rename/edit invalidation, retry/stop, labels and reconnect")
 
 
+def unread(data, channel):
+    return next(c for c in data["state"]["unread"]["channels"] if c["channel"] == channel)
+
+
+def consistent(data):
+    state = data["state"]
+    check(state["unread"]["revision"] == state["mentions"]["revision"], "Mixed unread/mention revisions")
+    positions = {c["channel"]: int(c["read_position"]) for c in state["unread"]["channels"]}
+    check(all(int(m["message"]) > positions[m["channel"]] for m in state["mentions"]["entries"]),
+          "A cleared mention survived its read position")
+    check(len(state["mentions"]["entries"]) <= 50, "Unbounded mention page")
+
+
+def unread_case(executable, directory):
+    with closing(Network()) as a, closing(Network()) as b:
+        values = prepare(executable, directory, a, directory, "#send")
+        original = values["irc_server_name"]
+        archive = Path(values["data_path"]) / "Archive.db"
+        with web_server(executable, directory, a, values) as conn:
+            cookie = login(values)
+            token = csrf(cookie)
+            other = add_profile(cookie, token, b.port, archive)
+            checked_control(cookie, token, other, "connect")
+            b.wait_registered("OtherNick")
+            first, second = join_dev(cookie, token, original, ""), join_dev(cookie, token, other, "")
+            for channel in (first, second):
+                state(cookie, channel, "Joined")
+            with closing(sqlite3.connect(archive)) as db, db:
+                db.execute("INSERT INTO Log(idx,userId,serverName,channel,logTime,nickname,logType,message)"
+                           " VALUES(?,'other owner','private','#private',1,'Peer',5,'foreign')", (2**53,))
+            context = ssl._create_unverified_context()
+            client = Client("https://127.0.0.1:44444", cookie, context)
+            reader = Client("https://127.0.0.1:44444", login(values), context)
+            try:
+                initial = account_open(client)
+                same_account = account_open(reader, "reader")
+                check(initial["scope"] and same_account["scope"] and initial["scope"] != same_account["scope"],
+                      "The existing sign-in coordination scope was not preserved")
+                opened(client, "selected", original, first, "selected")
+                for index in range(55):
+                    a.send(conn, f":Peer!p@local PRIVMSG #dev :Collector: mention-{index}\r\n".encode())
+                for index in range(75):
+                    a.send(conn, f":Peer!p@local PRIVMSG #dev :context-{index}\r\n".encode())
+                ping(a, conn, "Collector", "before-nick-change")
+                a.rename(conn, "NewNick")
+                ping(a, conn, "NewNick", "after-nick-change")
+                a.send(conn, b":Peer!p@local PRIVMSG #dev :Collector: no longer current\r\n"
+                             b":Peer!p@local PRIVMSG #dev :NewNick: current nickname\r\n")
+                ping(a, conn, "NewNick", "all-a")
+                b.send(b.connections[0], b":local 005 OtherNick CASEMAPPING=unknown :supported\r\n"
+                       b":Peer!p@local PRIVMSG #dev :othernick: wrong case\r\n"
+                       b":Peer!p@local PRIVMSG #dev :OtherNick: first B\r\n")
+                ping(b, b.connections[0], "OtherNick", "all-b")
+                live = until_account(client, lambda d: unread(d, first)["count"] == "132" and unread(d, second)["count"] == "2")
+                check(live["generation"] == "account" and len(live["state"]["mentions"]["entries"]) == 50,
+                      "Incoming mentions did not update the current account page")
+                snapshot = account_open(client, "latest")
+                consistent(snapshot)
+                check(unread(snapshot, first)["count"] == "132" and unread(snapshot, second)["count"] == "2", snapshot)
+                mentions = snapshot["state"]["mentions"]
+                check(mentions["more"] and len(mentions["entries"]) == 50, mentions)
+                boundary = mentions["entries"][-1]["message"]
+                older = account_open(client, "older", mentions_before=boundary)
+                consistent(older)
+                old = older["state"]["mentions"]["entries"]
+                check(len(old) == 7 and not older["state"]["mentions"]["more"], old)
+                oldest = row_id(archive, "Collector: mention-0")
+                target = next(m for m in old if m["message"] == oldest)
+                check(int(oldest) > 2**53 and target["channel"] == first and target["server"] == original, target)
+                status, _, history = request(path=target["target"].split("#")[0], cookie=cookie)
+                check(status == 200 and 'id="message-' + oldest + '"' in history and 'context-74' not in history,
+                      "Older mention did not open its exact history context")
+                check(acknowledge(cookie, token, first, oldest)[0] == 200, "Partial read failed")
+                partial = until_account(client, lambda d: unread(d, first)["read_position"] == oldest)
+                consistent(partial)
+                check(all(m["message"] != oldest for m in partial["state"]["mentions"]["entries"]), partial)
+                last_a = row_id(archive, "NewNick: current nickname")
+                before_read = account_open(reader, "reader-live")
+                applied = Account("reader-live")
+                applied.apply(before_read)
+                def arrival():
+                    b.send(b.connections[0], b":Peer!p@local PRIVMSG #dev :OtherNick: concurrent B\r\n")
+                    ping(b, b.connections[0], "OtherNick", "concurrent-b")
+                with ThreadPoolExecutor(max_workers=2) as workers:
+                    incoming = workers.submit(arrival)
+                    reading = workers.submit(acknowledge, cookie, token, first, last_a)
+                    incoming.result()
+                    status, _, body = reading.result()
+                check(status == 200, "Concurrent read failed")
+                ack = json.loads(body)
+                check(not applied.acknowledge(ack, "previous-process"), "Read response crossed process epochs")
+                check(applied.acknowledge(ack, applied.epoch), "Read result rejected")
+                delayed = copy.deepcopy(before_read)
+                delayed["revision"] = str(int(before_read["revision"]) + 1)
+                check(applied.apply(delayed) and all(m["channel"] != first for m in applied.state["mentions"]["entries"]),
+                      "Delayed snapshot restored a cleared mention")
+                final = until_account(client, lambda d: unread(d, first)["count"] == "0" and unread(d, second)["count"] == "3")
+                consistent(final)
+                check(len(final["state"]["mentions"]["entries"]) == 0, "Older page gained newer mentions")
+                current = account_open(reader, "current")
+                consistent(current)
+                check([m["channel"] for m in current["state"]["mentions"]["entries"]] == [second, second], current)
+                check(all("wrong case" not in m["text"] and "no longer" not in m["text"] for m in current["state"]["mentions"]["entries"]),
+                      "Mentions were rematched with the wrong nickname")
+                last_b = row_id(archive, "OtherNick: concurrent B")
+                check(acknowledge(cookie, token, second, last_b)[0] == 200, "B read failed")
+                reader.close()
+                reader = Client("https://127.0.0.1:44444", login(values), context)
+                reconnected = account_open(reader, "reconnected")
+                consistent(reconnected)
+                check(not reconnected["state"]["mentions"]["entries"] and unread(reconnected, second)["count"] == "0", reconnected)
+                check(unread(reconnected, first)["read_position"] == last_a, "Reconnect lost another tab's read")
+                revision = reconnected["state"]["unread"]["revision"]
+                request(path="/unread", cookie=cookie)
+                request(path="/mentions/updates", cookie=cookie)
+                check(acknowledge(cookie, token, first, oldest)[0] == 200, "Delayed read failed")
+                refreshed = account_open(reader, "quiet")
+                check(refreshed["state"]["unread"]["revision"] == revision, "Reads and snapshots advanced mutation revision")
+            finally:
+                client.close()
+                reader.close()
+    print("PASS: atomic account unread/mention pages, receipt-time matching, exact old targets, cross-tab read/reconnect and stale delivery")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -122,6 +254,10 @@ def main():
         directory = Path(temporary)
         certificate(directory, "openssl")
         catalog_case(args.executable.resolve(), directory)
+        unread_directory = directory / "unread"
+        unread_directory.mkdir()
+        certificate(unread_directory, "openssl")
+        unread_case(args.executable.resolve(), unread_directory)
 
 
 if __name__ == "__main__":

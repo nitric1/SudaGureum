@@ -148,6 +148,15 @@ def websocket_case(executable, directory, certs):
                 check(a.result("boundary")["type"] == "result", "Supported input boundary failed on TLS listener")
                 independent.send_request("healthy")
                 check(independent.result("healthy")["type"] == "result", "Independent session unavailable")
+                for target in (a, b):
+                    target.send_request("account", "account.open", params=dict(generation="account"))
+                    account = target.result("account")
+                    check(account["type"] == "result" and all(secret not in json.dumps(account)
+                          for secret in secrets + [PASSWORD, cookie, "#private-channel", "fixture-account"]),
+                          "Private settings escaped the account subscription")
+                b.send_request("conversation", "conversation.open", params=dict(server=values["irc_server_name"],
+                               channel=first_channel, generation="conversation"))
+                check(b.result("conversation")["type"] == "result", "Same-socket conversation failed")
                 sign_out(cookie)
                 expect_closed(a)
                 expect_closed(b)
@@ -163,6 +172,9 @@ def websocket_case(executable, directory, certs):
             expiring = login(values)
             a = Client("https://127.0.0.1:44444", expiring, context)
             b = Client("https://127.0.0.1:44444", expiring, context)
+            for target in (a, b):
+                target.send_request("account", "account.open", params=dict(generation="expiring"))
+                check(target.result("account")["type"] == "result", "Expiring account subscription failed")
             time.sleep(4.5)
             healthy_cookie = login(values)
             healthy = Client("https://127.0.0.1:44444", healthy_cookie, context)
