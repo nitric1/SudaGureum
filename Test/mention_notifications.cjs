@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const readline = require('node:readline');
 const {chromium} = require('playwright');
 const {expect} = require('playwright/test');
-const {watchSocket, readySocket} = require('./hold_socket.cjs');
+const {watchSocket, readySocket, holdSocketFrame} = require('./hold_socket.cjs');
 
 async function run() {
     const [channel, first, second, older] = process.argv.slice(2), origin = 'https://localhost:44444';
@@ -60,8 +60,16 @@ async function run() {
         assert.equal(requests.length, 0, 'Loading a page requested permission');
         const beforeFocus = (await send(0, 'older-focus-baseline', 2)).at(-1);
         await a.goto(origin + '/history?channel=' + first + '&before=' + beforeFocus); await ready(a);
+        const baseline = await holdSocketFrame(b, 'mentions.since');
         await b.evaluate(() => { window.notificationProbe.forcePrompt = true; });
         await b.locator('#notification-toggle').click();
+        await baseline.ready();
+        await a.getByRole('button', {name: 'Enable mention notifications'}).click();
+        const workLock = await (await a.waitForFunction(async () =>
+            (await navigator.locks.query()).pending.find(lock => lock.name.endsWith(':work'))?.name)).jsonValue();
+        await baseline.release();
+        await a.evaluate(name => navigator.locks.request(name, () => {}), workLock);
+        await expect(a.locator('#notification-toggle')).toHaveText('Disable mention notifications');
         await expect(b.locator('#notification-toggle')).toHaveText('Disable mention notifications');
         await expect.poll(() => requests.length).toBe(1);
         assert.equal(requests[0].active, true, 'Permission was requested without the explicit gesture');
@@ -118,22 +126,24 @@ async function run() {
         assert.equal(notifications.at(-1).tag.split(':').at(-1), acknowledged[0],
             'An independent read incorrectly suppressed a new mention without a focused conversation');
 
+        await left.goto(origin + '/mentions'); await ready(left);
         await left.locator('#notification-toggle').click();
         await expect(other.locator('#notification-toggle')).toHaveText('Enable mention notifications');
         await send(1, 'disabled');
-        await expect.poll(() => left.evaluate(() => window.socketProbe.latest['account.batch']?.data.state.mention_through)).toBeTruthy();
+        await expect(left.locator('#mention-list')).toContainText('disabled');
         assert.equal(notifications.length, 138, 'Disabled notifications invoked the native API');
         await left.locator('#notification-toggle').click();
         await expect(left.locator('#notification-toggle')).toHaveText('Disable mention notifications');
         await context.clearPermissions();
         await expect(left.locator('#notification-toggle')).toHaveText('Enable mention notifications');
-        await send(1, 'denied');
-        assert.equal(notifications.length, 138, 'Revoked permission displayed a notification');
         await context.grantPermissions([], {origin});
         assert.equal(await left.evaluate(() => Notification.permission), 'denied');
         await left.locator('#notification-toggle').click();
         await expect(left.locator('#notification-toggle')).toHaveText('Enable mention notifications');
         await expect(left.locator('#notification-status')).toContainText('Unread mentions');
+        await send(1, 'denied');
+        await expect(left.locator('#mention-list')).toContainText('denied');
+        assert.equal(notifications.length, 138, 'Denied permission displayed a notification');
         await context.grantPermissions(['notifications'], {origin});
         await left.locator('#notification-toggle').click();
         await expect(left.locator('#notification-toggle')).toHaveText('Disable mention notifications');

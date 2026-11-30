@@ -438,20 +438,20 @@ namespace SudaGureum
   };
   button.onclick = async () => {
     if (!initialized || !online || disposed) return;
+    const enable = !desired;
     // Invoke permission directly in this explicit gesture, before any asynchronous storage or locking.
-    const permission = !desired && Notification.permission === 'default' ? Notification.requestPermission() : Promise.resolve(Notification.permission);
+    const permission = enable && Notification.permission === 'default' ? Notification.requestPermission() : Promise.resolve(Notification.permission);
     button.disabled = true;
     try {
       const granted = await permission;
-      if (desired) {
+      if (!enable) {
         await state(value => { value.enabled = false; }); closeShown();
         await synchronize(); bus?.postMessage('changed'); return;
       }
       await navigator.locks.request(lockName('work'), async () => {
         if (!online || disposed) return;
         const current = await state();
-        if (current.enabled) { await state(value => { value.enabled = false; }); closeShown(); }
-        else if (granted === 'granted') {
+        if (!current.enabled && granted === 'granted') {
           const baseline = await window.SudaLive.request('mentions.since', {});
           if (!online || disposed) return;
           await state(value => { value.cursor = baseline.through; value.enabled = true; });
