@@ -78,6 +78,10 @@ Version 0.3 checked an existing `Archive.db` before IRC or HTTPS started, but fi
 
    **Verify** password-only and explicit-account identification, an unset password, delayed success, unrelated replies, explicit refusal and timeout. Hold a keyed JOIN until success and count it on the wire. Stop while waiting, deliver the old reply, then reconnect with corrected credentials. Confirm only the new attempt can release its JOINs and B stays usable. Inspect browser responses, diagnostics, logs and history for fixture passwords.
 
+   **Supported replies.** The server that sent the welcome can confirm login with `900 <nick> <user-mask> <account> :<text>`. SudaGureum also accepts a private English NOTICE from NickServ saying `You are now identified for <account>.` or `You are now logged in as <account>.` The recipient must match the current nickname and the reported account must match the expected account under the connection's IRC case mapping. NickServ may highlight the account in IRC bold.
+
+   A private NickServ NOTICE saying `Invalid password for <account>.`, `Password incorrect.` or `Password authentication is disabled for this account.` ends the attempt. Server numeric `401` naming NickServ reports an unavailable service. Other notices leave identification pending until the profile's registration timeout expires. The identification wait gets its own full timeout after the welcome.
+
 ## Stage 9. Run ordered startup commands
 
 1. **Edit and run a per-profile command list.** Add an ordered list to the fresh archive schema and a multiline editor to the server page. Parse one native IRC command per nonblank line, preserving parameters, trailing text and list order. Validate the complete list, including encoded IRC line length and disallowed control characters, before replacing the saved list atomically. Show validation errors by line number. Keep slash aliases and command interpretation out of the chat composer.

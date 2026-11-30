@@ -205,10 +205,13 @@ namespace SudaGureum
     }
 
     void User::addServer(std::string displayName, std::string host, const std::string &port, bool tls, std::string nickname,
-        std::string password)
+        std::string password, IrcClient::NickServSettings nickServ)
     {
         validateServerDisplayName(displayName);
         Server profile;
+        nickServ.validate();
+        if(!nickServ.password.empty() || !nickServ.account.empty()) profile.nickServRevision_ = newProfileToken();
+        profile.connectionOptions_.nickServ_ = std::move(nickServ);
         validateIrcServerPassword(password);
         profile.connectionOptions_.serverPassword_ = std::move(password);
         if(!profile.connectionOptions_.serverPassword_.empty()) profile.passwordRevision_ = newProfileToken();
@@ -226,13 +229,13 @@ namespace SudaGureum
     }
 
     bool User::editServer(const std::string &serverName, ConnectionSettings settings, std::optional<ConnectionSettings> original,
-        std::optional<PasswordEdit> password)
+        std::optional<PasswordEdit> password, std::optional<NickServEdit> nickServ)
     {
         auto completed = std::make_shared<std::promise<bool>>();
         auto phase = std::make_shared<std::atomic<int>>(0);
         auto result = completed->get_future();
         ircClientPool_.dispatch([self = shared_from_this(), serverName, settings = std::move(settings),
-            original = std::move(original), password = std::move(password), completed, phase]() mutable
+            original = std::move(original), password = std::move(password), nickServ = std::move(nickServ), completed, phase]() mutable
         {
             int queued = 0;
             if(!phase->compare_exchange_strong(queued, 1)) return;
@@ -242,7 +245,8 @@ namespace SudaGureum
                 const auto server = self->servers_.find(serverName);
                 if(server == self->servers_.end() || server->name_ != serverName)
                     throw std::out_of_range("Server profile not found");
-                if(password && password->originalRevision != server->passwordRevision_)
+                if((password && password->originalRevision != server->passwordRevision_) ||
+                    (nickServ && nickServ->originalRevision != server->nickServRevision_))
                 {
                     completed->set_value(false);
                     return;
@@ -265,24 +269,33 @@ namespace SudaGureum
                 }
                 auto &[host, port, tls, nickname] = settings;
                 const auto number = validateIrcConnectionSettings(host, port, nickname);
-                std::vector<std::string> nicknames{std::move(nickname)};
-                // Prepare both copies before persistence; failed writes leave the live and next attempts unchanged.
-                auto nextHost = host;
-                auto nextNicknames = nicknames;
-                auto savedPassword = password ? std::move(password->value) : server->connectionOptions_.serverPassword_;
-                validateIrcServerPassword(savedPassword);
-                auto revision = password ? newProfileToken() : server->passwordRevision_;
-                auto nextPassword = savedPassword;
+                UserServerInfo profile = *server;
+                profile.host_ = host; profile.port_ = number; profile.ssl_ = tls; profile.nicknames_ = {nickname};
+                auto &options = profile.connectionOptions_;
+                if(password)
+                {
+                    validateIrcServerPassword(password->value);
+                    options.serverPassword_ = std::move(password->value);
+                    profile.passwordRevision_ = newProfileToken();
+                }
+                if(nickServ)
+                {
+                    options.nickServ_.account = std::move(nickServ->account);
+                    if(nickServ->password) options.nickServ_.password = std::move(*nickServ->password);
+                    options.nickServ_.validate();
+                    profile.nickServRevision_ = newProfileToken();
+                }
+                // Allocate the worker's snapshot before committing the profile.
+                auto nextOptions = options;
+                auto nextNicknames = profile.nicknames_;
                 const auto client = server->ircClient_.lock();
-                ArchiveDB::instance().editServer(self->userId_, serverName, host, number, tls, nicknames.front(), savedPassword, revision);
+                ArchiveDB::instance().editServer(self->userId_, profile);
                 const auto modified = self->servers_.modify(server, [&](Server &value)
                 {
-                    value.host_.swap(host); value.nicknames_.swap(nicknames);
-                    value.port_ = number; value.ssl_ = tls;
-                    value.connectionOptions_.serverPassword_.swap(savedPassword); value.passwordRevision_.swap(revision);
+                    static_cast<UserServerInfo &>(value) = std::move(profile);
                 });
                 assert(modified);
-                if(client) client->configureNextConnection(std::move(nextHost), number, std::move(nextNicknames), tls, std::move(nextPassword));
+                if(client) client->configureNextConnection(std::move(host), number, std::move(nextNicknames), tls, std::move(nextOptions));
                 completed->set_value(true);
             }
             catch(...) { completed->set_exception(std::current_exception()); }

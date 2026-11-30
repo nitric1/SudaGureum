@@ -16,7 +16,7 @@ namespace SudaGureum
         std::vector<std::string> nicknames_;
         bool ssl_ = false;
         IrcClient::ConnectionOptions connectionOptions_;
-        std::string passwordRevision_;
+        std::string passwordRevision_, nickServRevision_;
         bool desiredConnection_ = true;
         bool originalProfile_ = false;
         std::vector<std::string> channels_;
@@ -73,7 +73,7 @@ namespace SudaGureum
         void setServerConnection(const std::string &serverName, bool desired);
         void retryServerConnection(const std::string &serverName, const std::string &token);
         void addServer(std::string displayName, std::string host, const std::string &port, bool tls, std::string nickname,
-            std::string password);
+            std::string password, IrcClient::NickServSettings nickServ);
         struct ConnectionSettings
         {
             std::string host, port;
@@ -84,8 +84,13 @@ namespace SudaGureum
         {
             std::string value, originalRevision;
         };
+        struct NickServEdit
+        {
+            std::string account, originalRevision;
+            std::optional<std::string> password;
+        };
         bool editServer(const std::string &serverName, ConnectionSettings settings, std::optional<ConnectionSettings> original,
-            std::optional<PasswordEdit> password);
+            std::optional<PasswordEdit> password, std::optional<NickServEdit> nickServ);
         struct MembershipInfo
         {
             enum State { Joining, Joined, Refused, Leaving, Archived, Stopped };

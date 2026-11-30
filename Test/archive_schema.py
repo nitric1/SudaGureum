@@ -17,6 +17,14 @@ def archive_0_3_schema():
 
 
 def current_archive_schema():
+    return archive_before_nickserv() + """
+        ALTER TABLE ChannelServer ADD COLUMN nickServAccount TEXT NOT NULL DEFAULT '';
+        ALTER TABLE ChannelServer ADD COLUMN nickServPassword TEXT NOT NULL DEFAULT '';
+        ALTER TABLE ChannelServer ADD COLUMN nickServRevision TEXT NOT NULL DEFAULT '';
+    """
+
+
+def archive_before_nickserv():
     return archive_before_server_password() + """
         ALTER TABLE ChannelServer ADD COLUMN serverPassword TEXT NOT NULL DEFAULT '';
         ALTER TABLE ChannelServer ADD COLUMN passwordRevision TEXT NOT NULL DEFAULT '';

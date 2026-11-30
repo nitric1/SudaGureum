@@ -127,6 +127,24 @@ namespace SudaGureum
         {'~', 'q'}, {'&', 'a'}, {'@', 'o'}, {'%', 'h'}, {'+', 'v'}
     };
 
+    std::string IrcClient::NickServSettings::identifyText() const
+    {
+        return account.empty() ? "IDENTIFY " + password : "IDENTIFY " + account + " " + password;
+    }
+
+    void IrcClient::NickServSettings::validate() const
+    {
+        for(const auto *token : {&account, &password})
+        {
+            if(std::ranges::any_of(*token, [](unsigned char c) { return c <= ' ' || c == 127; }))
+                throw std::invalid_argument("Use a single token per NickServ field");
+            try { decodeUtf8(*token); }
+            catch(const std::exception &) { throw std::invalid_argument("Invalid NickServ field encoding"); }
+        }
+        if(encodeMessage(IrcMessage("PRIVMSG", {"NickServ", identifyText()})).size() + 2 > 512)
+            throw std::invalid_argument("NickServ IDENTIFY exceeds the IRC line limit");
+    }
+
     struct IrcClient::Attempt
     {
         asio::ip::tcp::resolver resolver_;
@@ -134,6 +152,8 @@ namespace SudaGureum
         asio::steady_timer registrationDeadline_;
         bool registered_ = false;
         std::string serverPassword_;
+        NickServSettings nickServ_;
+        std::string expectedAccount_, welcomeServer_;
         IrcParser parser_;
         std::array<char, 65536> buffer_{};
         std::string echoScope_;
@@ -452,7 +472,7 @@ namespace SudaGureum
 
     void IrcClient::sendJoin(const std::shared_ptr<JoinRequest> &request)
     {
-        if(closed_ || quitReady_ || !attempt_ || !attempt_->registered_ || request->requested_ ||
+        if(closed_ || quitReady_ || !attempt_ || !attempt_->registered_ || !attempt_->expectedAccount_.empty() || request->requested_ ||
             request->permanentlyRefused_ || request->canceled_ || findChannel(request->channel_) != channels_.end()) return;
         request->requested_ = true;
         if(request->key_.empty()) sendMessage(IrcMessage("JOIN", {request->channel_}), request);
@@ -585,19 +605,18 @@ namespace SudaGureum
         std::vector<std::string> nicknames, bool ssl, const ConnectionOptions &options)
     {
         encoding_ = std::move(encoding);
-        connectionOptions_ = options;
-        configureNextConnection(host, port, std::move(nicknames), ssl, options.serverPassword_);
+        configureNextConnection(host, port, std::move(nicknames), ssl, options);
         registrationTimeout_ = options.registrationTimeout_;
         startAttempt();
     }
 
     void IrcClient::configureNextConnection(std::string host, uint16_t port, std::vector<std::string> nicknames, bool ssl,
-        std::string serverPassword)
+        ConnectionOptions options)
     {
         // Only the worker changes this pending configuration; the current attempt keeps its snapshot.
         nextHost_.swap(host); nextNicknames_.swap(nicknames);
         nextPort_ = port; nextSsl_ = ssl;
-        connectionOptions_.serverPassword_.swap(serverPassword);
+        connectionOptions_ = std::move(options);
     }
 
     void IrcClient::confirmSubmissionEcho(const std::string &attempt, const std::string &channel, const std::string &id)
@@ -648,6 +667,7 @@ namespace SudaGureum
             inWrite_ = false;
             auto attempt = std::make_shared<Attempt>(ioc_, nextSsl_ ? tlsContext_ : nullptr, host_);
             attempt->serverPassword_ = connectionOptions_.serverPassword_;
+            attempt->nickServ_ = connectionOptions_.nickServ_;
             attempt_ = attempt;
             attempt->registrationDeadline_.expires_after(registrationTimeout_);
             attempt->registrationDeadline_.async_wait([self = shared_from_this(), attempt](const std::error_code &ec)
@@ -734,7 +754,9 @@ namespace SudaGureum
             return IrcMessage(message.command_, {"IRC registration response details omitted."});
         const bool privateFailure = joinRefusal(message) || (message.command_ == "FAIL" &&
             (message.params_.empty() || message.params_[0] != "PRIVMSG"));
-        if(!privateFailure) return message;
+        const bool feedback = message.command_ == "FAIL" || message.command_ == "716" ||
+            (message.command_.size() == 3 && message.command_.front() >= '4' && message.command_.front() <= '5');
+        if(!privateFailure && !(feedback && reflectsCredential(message))) return message;
         // Copy only a recognized membership target; the server can reflect a key in any other field.
         std::string channel;
         const auto target = feedbackTarget(message);
@@ -747,6 +769,12 @@ namespace SudaGureum
             else if(auto departing = std::ranges::find_if(departingChannels_, [this, &target](const auto &entry)
                 { return sameChannel(entry, target); }); departing != departingChannels_.end()) channel = *departing;
         }
+        if(!privateFailure)
+        {
+            if(message.command_ == "FAIL")
+                return IrcMessage("FAIL", {"PRIVMSG", "REFUSED", channel, "Service response details omitted."});
+            return IrcMessage(message.command_, {"", channel, "Service response details omitted."});
+        }
         if(message.command_ == "FAIL")
         {
             if(!message.params_.empty() && message.params_[0] == "PART")
@@ -758,9 +786,13 @@ namespace SudaGureum
 
     std::string IrcClient::messageForLog(const IrcMessage &message) const
     {
+        if(message.command_ == "PRIVMSG" && !message.params_.empty() && sameChannel(message.params_.front(), "NickServ"))
+            return "PRIVMSG NickServ :[redacted]";
         if(attempt_ && !attempt_->registered_)
             return message.command_ + " :IRC registration response details omitted.";
         if(message.command_ == "ERROR") return "ERROR :The IRC server closed the connection.";
+        if(!message.command_.empty() && message.command_.front() >= '0' && message.command_.front() <= '9' && reflectsCredential(message))
+            return message.command_ + " :Service response details omitted.";
         auto safe = messageForDisplay(message);
         if(joinRefusal(message) || message.command_ == "FAIL")
             return message.command_ + " :Server refusal details omitted.";
@@ -1111,9 +1143,75 @@ namespace SudaGureum
         return false;
     }
 
+    void IrcClient::readyForChannels()
+    {
+        attempt_->expectedAccount_.clear();
+        attempt_->registrationDeadline_.cancel();
+        updateConnection(ConnectionInfo::Connected);
+        onConnect(shared_from_this());
+    }
+
+    bool IrcClient::reflectsCredential(const IrcMessage &message) const
+    {
+        if(!attempt_ || attempt_->nickServ_.password.empty()) return false;
+        const auto containsSecret = [&](const std::string &value) {
+            return value.find(attempt_->nickServ_.password) != std::string::npos ||
+                (!attempt_->serverPassword_.empty() && value.find(attempt_->serverPassword_) != std::string::npos);
+        };
+        return containsSecret(message.prefix_) || std::ranges::any_of(message.params_, containsSecret) ||
+            std::ranges::any_of(message.tags_, [&](const auto &tag) { return containsSecret(tag.first) || containsSecret(tag.second); });
+    }
+
+    bool IrcClient::handleNickServReply(const IrcMessage &message)
+    {
+        if(attempt_->nickServ_.password.empty()) return false;
+        const auto &args = message.params_;
+        const auto &expected = attempt_->expectedAccount_;
+        const bool waiting = !expected.empty() && !quitReady_;
+        const bool ours = !args.empty() && sameChannel(args.front(), nickname_);
+        const bool service = sameChannel(getNicknameFromPrefix(message.prefix_), "NickServ");
+        if(message.command_ == "900" && ours && message.prefix_ == attempt_->welcomeServer_)
+        {
+            if(waiting && args.size() >= 3 && sameChannel(getNicknameFromPrefix(args[1]), nickname_) &&
+                sameChannel(args[2], expected)) readyForChannels();
+            return true;
+        }
+        if(message.command_ == "401" && ours && args.size() >= 2 && sameChannel(args[1], "NickServ") &&
+            message.prefix_ == attempt_->welcomeServer_)
+        {
+            if(waiting) failConnection(true, "NickServ is unavailable. Check the server settings and retry.");
+            return true;
+        }
+        if((message.command_ == "NOTICE" || message.command_ == "PRIVMSG") &&
+            ((ours && service) || (!args.empty() && sameChannel(args.front(), "NickServ"))))
+        {
+            if(waiting && ours && service && message.command_ == "NOTICE" && args.size() == 2)
+            {
+                auto text = args.back();
+                std::erase(text, '\x02'); // Atheme highlights the account in its English replies.
+                auto namesAccount = [&](std::string_view prefix) {
+                    return text.starts_with(prefix) && text.ends_with('.') && text.size() > prefix.size() + 1 &&
+                        sameChannel(std::string_view(text).substr(prefix.size(), text.size() - prefix.size() - 1), expected);
+                };
+                if(namesAccount("You are now identified for ") || namesAccount("You are now logged in as "))
+                    readyForChannels();
+                else if(namesAccount("Invalid password for ") || text == "Password incorrect." ||
+                    text == "Password authentication is disabled for this account.")
+                    failConnection(true, "NickServ refused identification. Check the account and password and retry.");
+            }
+            return true; // Private service traffic, including late replies and echoed IDENTIFY, stays off the log and archive.
+        }
+        // Services can also reflect a submitted line to a different target or via a server numeric.
+        const bool serviceFeedback = ((service || ours) && message.command_ == "PRIVMSG") || message.command_ == "NOTICE" ||
+            (waiting && message.command_ != "005" && message.command_.size() == 3 &&
+                message.command_.front() >= '0' && message.command_.front() <= '9');
+        return serviceFeedback && reflectsCredential(message);
+    }
+
     void IrcClient::procMessage(const IrcMessage &message)
     {
         if(closed_) return;
+        if(handleNickServReply(message)) return;
         // TODO: assertions (error and close) or fail-safe process
 
         //print(decodeUtf8(nickname_ + "<<< " + encodeMessage(message)) + L"\r\n");
@@ -1339,7 +1437,7 @@ namespace SudaGureum
         }
         else if(message.command_ == "NOTICE")
         {
-            // TODO: can send notices personally?
+            if(message.params_.size() < 2) return;
             onChannelNotice(ChannelMessageArgs{shared_from_this(),
                 message.params_[0], getNicknameFromPrefix(message.prefix_), message.params_[1]});
         }
@@ -1383,14 +1481,23 @@ namespace SudaGureum
         }
         else if(message.command_ == "001") // RPL_WELCOME
         {
-            if(message.params_.empty() || attempt_->registered_) return;
+            if(message.params_.empty() || message.params_.front().empty() || attempt_->registered_ || quitReady_) return;
             nickname_ = message.params_[0];
             attempt_->registered_ = true;
-            attempt_->registrationDeadline_.cancel();
             connectBeginning_ = false;
-            updateConnection(ConnectionInfo::Connected);
-
-            onConnect(shared_from_this());
+            if(attempt_->nickServ_.password.empty()) readyForChannels();
+            else
+            {
+                attempt_->welcomeServer_ = message.prefix_;
+                attempt_->expectedAccount_ = attempt_->nickServ_.account.empty() ? nickname_ : attempt_->nickServ_.account;
+                updateConnection(ConnectionInfo::Connecting, "Waiting for NickServ identification.");
+                attempt_->registrationDeadline_.expires_after(registrationTimeout_);
+                attempt_->registrationDeadline_.async_wait([self = shared_from_this(), attempt = attempt_](const std::error_code &ec) {
+                    if(!ec && self->attempt_ == attempt && !self->quitReady_ && !attempt->expectedAccount_.empty())
+                        self->failConnection(true, "NickServ identification timed out. Check the account and password and retry.");
+                });
+                sendMessage(IrcMessage("PRIVMSG", {"NickServ", attempt_->nickServ_.identifyText()}));
+            }
             onServerMessage(ServerMessageArgs{shared_from_this(), message.command_, message.params_[0]});
         }
         else if(message.command_ == "005") // RPL_ISUPPORT

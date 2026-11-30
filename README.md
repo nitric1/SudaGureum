@@ -27,7 +27,9 @@ Use the Servers page to add an IRC server, connect it and join channels. Each ne
 
 The Servers page shows the state and failure reason for each connection. Temporary outages retry automatically. For a certificate verification failure or a refused nickname, correct the affected profile or its trust settings and select Retry. You can also select Retry during a temporary outage to reconnect immediately.
 
-For unattended connections, `Archive.db` stores IRC server passwords and channel keys as readable text. Restrict access to the data directory and its backups. Set, replace or remove a server password on the Servers page. Changes apply on the next connection attempt. Use TLS to protect the password in transit.
+For unattended connections, `Archive.db` stores IRC server passwords, NickServ passwords and channel keys as readable text. Restrict access to the data directory and its backups. Use TLS to protect credentials in transit. Set, replace or remove either password on the Servers page. Changes apply on the next connection attempt.
+
+Set a NickServ password to identify before joining saved channels. Leave the account field blank to identify for the nickname confirmed at registration. If the server refuses identification or sends no recognized confirmation within the connection timeout, check the profile and select Retry. See the [supported NickServ replies](Docs/implementation-plan-0.4.md#stage-8-identify-to-nickserv-before-automatic-join).
 
 Startup checks existing account and archive schemas before opening IRC or HTTPS. A schema error identifies the incompatible file and leaves both databases untouched. If the archive is incompatible, move it and any SQLite sidecar files aside while the server is stopped and restart to create a fresh archive. A compatible `User.db` keeps the existing account.
 
@@ -97,6 +99,7 @@ python -B Test/stage3_browser.py <executable>
 python -B Test/server_profiles.py <executable> --browser-channel chrome
 python -B Test/server_connections.py <executable> --browser-channel chrome
 python -B Test/server_password.py <executable> --browser-channel chrome
+python -B Test/nickserv.py <executable> --browser-channel chrome
 python -B Test/channel_routing.py <executable> --browser-channel chrome
 python -B Test/multiple_servers.py <executable> --browser-channel chrome
 python -B Test/server_status.py <executable> --browser-channel chrome

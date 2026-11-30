@@ -124,6 +124,32 @@ namespace SudaGureum
                 client->read();
                 return socket;
             };
+            // Deliver an already queued successful read after a replacement with the same nick and account.
+            auto startIdentification = [&]()
+            {
+                auto socket = install();
+                client->attempt_->registered_ = false;
+                client->attempt_->nickServ_ = {"Account", "fixture-password"};
+                socket->receive(":local 001 Collector :Welcome\r\n");
+                check(socket->write_.starts_with("PRIVMSG NickServ :IDENTIFY "), "Missing identification request");
+                socket->complete();
+                return socket;
+            };
+            auto previousLogin = startIdentification();
+            client->forceClose();
+            auto nextLogin = startIdentification();
+            const auto success = ":local 900 Collector Collector!u@host Account :Logged in\r\n";
+            previousLogin->receive(success);
+            client->ioc_.restart(); client->ioc_.poll();
+            check(client->connectionInfo().state_ == IrcClient::ConnectionInfo::Connecting,
+                "A late NickServ reply or canceled timeout affected the replacement");
+            nextLogin->receive(success);
+            check(client->connectionInfo().state_ == IrcClient::ConnectionInfo::Connected,
+                "The replacement did not accept its own confirmation");
+            client->forceClose();
+            nextLogin->readCallback_ = {};
+            std::cout << "PASS: only the current attempt can confirm NickServ identification\n";
+
             int nextId = 0;
             auto submit = [&](const std::string &text)
             {

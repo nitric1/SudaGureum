@@ -15,11 +15,18 @@ namespace SudaGureum
     class IrcClient : public std::enable_shared_from_this<IrcClient>
     {
     public:
+        struct NickServSettings
+        {
+            std::string account, password;
+            std::string identifyText() const;
+            void validate() const;
+        };
         struct ConnectionOptions
         {
             std::optional<std::string> caFile_;
             std::chrono::seconds registrationTimeout_{30};
             std::string serverPassword_;
+            NickServSettings nickServ_;
         };
 
         struct ConnectionInfo
@@ -197,7 +204,7 @@ namespace SudaGureum
         bool validJoinTarget(const std::string &channel, const std::string &key = {}, bool restoring = false) const;
         void dispatch(std::function<void(IrcClient &)> operation);
         void configureNextConnection(std::string host, uint16_t port, std::vector<std::string> nicknames, bool ssl,
-            std::string serverPassword);
+            ConnectionOptions options);
 
         // self
         void nickname(const std::string &nickname);
@@ -251,6 +258,9 @@ namespace SudaGureum
         void read();
         void sendMessage(const IrcMessage &message, std::shared_ptr<JoinRequest> joinRequest = {});
         std::string messageForLog(const IrcMessage &message) const;
+        bool handleNickServReply(const IrcMessage &message);
+        bool reflectsCredential(const IrcMessage &message) const;
+        void readyForChannels();
         IrcMessage messageForDisplay(const IrcMessage &message) const;
         void write();
         void finishResponseWindow(bool timeout);

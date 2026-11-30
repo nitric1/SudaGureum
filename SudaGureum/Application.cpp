@@ -267,6 +267,12 @@ namespace SudaGureum
           row.querySelector('[data-password-status]').textContent = server.password_set ? 'Set' : 'Not set';
           if (!fields.server_password.value && !fields.clear_password.checked)
             fields.password_revision.value = server.password_revision;
+          row.querySelector('[data-nickserv-password-status]').textContent = server.nickserv_password_set ? 'Set' : 'Not set';
+          if (!fields.nickserv_password.value && !fields.clear_nickserv_password.checked &&
+              fields.nickserv_account.value === fields.original_nickserv_account.value) {
+            fields.nickserv_account.value = fields.original_nickserv_account.value = server.nickserv_account;
+            fields.nickserv_revision.value = server.nickserv_revision;
+          }
           for (const [name, saved] of Object.entries(server.settings)) {
             const input = fields.namedItem(name), original = fields.namedItem('original_' + name);
             const current = name === 'tls' ? (input.checked ? '1' : '0') : input.value;
@@ -1195,6 +1201,9 @@ namespace SudaGureum
                     json.EndObject();
                     json.Key("password_set"); json.Bool(!server.connectionOptions_.serverPassword_.empty());
                     json.Key("password_revision"); json.String(server.passwordRevision_);
+                    json.Key("nickserv_account"); json.String(server.connectionOptions_.nickServ_.account);
+                    json.Key("nickserv_password_set"); json.Bool(!server.connectionOptions_.nickServ_.password.empty());
+                    json.Key("nickserv_revision"); json.String(server.nickServRevision_);
                 }
                 json.Key("desired_connection"); json.Bool(server.desiredConnection_);
                 json.Key("connection_state"); json.String(serverConnectionState(server.connectionInfo_));
@@ -1247,7 +1256,16 @@ namespace SudaGureum
                     std::string(server->connectionOptions_.serverPassword_.empty() ? "Not set" : "Set") +
                     "</span>. Leave blank to keep it.</p><input type=\"hidden\" name=\"password_revision\" value=\"" +
                     htmlText(server->passwordRevision_) + "\"><p><label><input type=\"checkbox\" name=\"clear_password\" value=\"1\">"
-                    " Remove saved password</label></p>" : "");
+                    " Remove saved password</label></p>" : "") +
+                "<p><label>NickServ account (optional) <input name=\"nickserv_account\" value=\"" +
+                htmlText(server ? server->connectionOptions_.nickServ_.account : "") + "\"></label></p>" +
+                "<p><label>NickServ password <input name=\"nickserv_password\" type=\"password\" autocomplete=\"new-password\"></label></p>" +
+                (server ? "<p>Saved NickServ password: <span data-nickserv-password-status>" +
+                    std::string(server->connectionOptions_.nickServ_.password.empty() ? "Not set" : "Set") +
+                    "</span>. Leave blank to keep it.</p><input type=\"hidden\" name=\"nickserv_revision\" value=\"" +
+                    htmlText(server->nickServRevision_) + "\"><input type=\"hidden\" name=\"original_nickserv_account\" value=\"" +
+                    htmlText(server->connectionOptions_.nickServ_.account) +
+                    "\"><p><label><input type=\"checkbox\" name=\"clear_nickserv_password\" value=\"1\"> Remove saved NickServ password</label></p>" : "");
         }
 
         std::string serverListRowHtml(const User::Server &server, const UserContext &context)
@@ -1742,7 +1760,7 @@ namespace SudaGureum
                 {
                     webResponse(response, 401, "<p>Sign in to add a server.</p>"); return true;
                 }
-                if(!request.queries_.empty() || !onlyParameters(request.form_, {"display_name", "host", "port", "tls", "nickname", "server_password", "csrf"}) ||
+                if(!request.queries_.empty() || !onlyParameters(request.form_, {"display_name", "host", "port", "tls", "nickname", "server_password", "nickserv_account", "nickserv_password", "csrf"}) ||
                     request.form_.count("display_name") != 1 || request.form_.count("host") != 1 ||
                     request.form_.count("port") != 1 || request.form_.count("nickname") != 1 || request.form_.count("csrf") != 1 ||
                     (request.form_.contains("tls") && request.form_.find("tls")->second != "1"))
@@ -1758,11 +1776,13 @@ namespace SudaGureum
                     Users::instance().user(context.userId())->addServer(request.form_.find("display_name")->second,
                         request.form_.find("host")->second, request.form_.find("port")->second,
                         request.form_.contains("tls"), request.form_.find("nickname")->second,
-                        request.form_.contains("server_password") ? request.form_.find("server_password")->second : "");
+                        request.form_.contains("server_password") ? request.form_.find("server_password")->second : "",
+                        {request.form_.contains("nickserv_account") ? request.form_.find("nickserv_account")->second : "",
+                         request.form_.contains("nickserv_password") ? request.form_.find("nickserv_password")->second : ""});
                     redirect(response, "/servers");
                 }
                 catch(const std::invalid_argument &)
-                { webResponse(response, 400, "<p>Check the display name, host, port and nickname. A server password must be valid UTF-8, at most 504 bytes, without control characters.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { webResponse(response, 400, "<p>Check the display name, host, port and nickname. A server password must be valid UTF-8, at most 504 bytes, without control characters. NickServ fields must be UTF-8 tokens without spaces or controls and fit one IRC line.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 catch(const std::exception &)
                 { webResponse(response, 503, "<p>The server could not be added. Try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 return true;
@@ -1782,8 +1802,18 @@ namespace SudaGureum
                 const auto password = form.find("server_password");
                 const bool replace = password != form.end() && !password->second.empty();
                 const bool clear = form.contains("clear_password");
+                const auto account = form.find("nickserv_account"), originalAccount = form.find("original_nickserv_account");
+                const auto secret = form.find("nickserv_password");
+                const bool replaceNickServ = secret != form.end() && !secret->second.empty();
+                const bool clearNickServ = form.contains("clear_nickserv_password");
+                const bool editNickServ = replaceNickServ || clearNickServ ||
+                    (account != form.end() && originalAccount != form.end() && account->second != originalAccount->second);
                 if(!request.queries_.empty() || !onlyParameters(form, {"server", "host", "port", "tls", "nickname", "csrf",
-                    "original_host", "original_port", "original_tls", "original_nickname", "server_password", "clear_password", "password_revision"}) ||
+                    "original_host", "original_port", "original_tls", "original_nickname", "server_password", "clear_password", "password_revision",
+                    "nickserv_account", "original_nickserv_account", "nickserv_password", "clear_nickserv_password", "nickserv_revision"}) ||
+                    ((account == form.end()) != (originalAccount == form.end())) ||
+                    (clearNickServ && (replaceNickServ || form.find("clear_nickserv_password")->second != "1")) ||
+                    (editNickServ && (account == form.end() || !form.contains("nickserv_revision"))) ||
                     (clear && (replace || form.find("clear_password")->second != "1")) ||
                     ((replace || clear) && !form.contains("password_revision")) ||
                     (originals != 0 && originals != 4) ||
@@ -1805,9 +1835,15 @@ namespace SudaGureum
                         form.find("original_tls")->second == "1", form.find("original_nickname")->second};
                     std::optional<User::PasswordEdit> passwordEdit;
                     if(replace || clear) passwordEdit = User::PasswordEdit{replace ? password->second : "", form.find("password_revision")->second};
+                    std::optional<User::NickServEdit> nickServ;
+                    if(editNickServ)
+                    {
+                        nickServ = User::NickServEdit{account->second, form.find("nickserv_revision")->second, std::nullopt};
+                        if(clearNickServ || replaceNickServ) nickServ->password = replaceNickServ ? secret->second : "";
+                    }
                     if(!Users::instance().user(context.userId())->editServer(form.find("server")->second,
                         {form.find("host")->second, form.find("port")->second, form.contains("tls"), form.find("nickname")->second},
-                        std::move(original), std::move(passwordEdit)))
+                        std::move(original), std::move(passwordEdit), std::move(nickServ)))
                     {
                         webResponse(response, 409, "<p>Another edit changed the same connection setting. "
                             "Open the current settings before applying your change.</p><p><a href=\"/servers\">Servers</a></p>");
@@ -1818,7 +1854,7 @@ namespace SudaGureum
                 catch(const std::out_of_range &)
                 { webResponse(response, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 catch(const std::invalid_argument &)
-                { webResponse(response, 400, "<p>Check the host, port and nickname. A server password must be valid UTF-8, at most 504 bytes, without control characters.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { webResponse(response, 400, "<p>Check the host, port and nickname. A server password must be valid UTF-8, at most 504 bytes, without control characters. NickServ fields must be UTF-8 tokens without spaces or controls and fit one IRC line.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 catch(const std::exception &)
                 { webResponse(response, 503, "<p>The connection settings could not be saved. Try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 return true;

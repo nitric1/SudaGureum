@@ -64,6 +64,7 @@ namespace SudaGureum
                 "encoding TEXT NOT NULL, nickname TEXT NOT NULL, tls INTEGER NOT NULL, caFile TEXT,"
                 "registrationTimeoutSec INTEGER NOT NULL, desiredConnection INTEGER NOT NULL, originalProfile INTEGER NOT NULL,"
                 "serverPassword TEXT NOT NULL DEFAULT '', passwordRevision TEXT NOT NULL DEFAULT '',"
+                "nickServAccount TEXT NOT NULL DEFAULT '', nickServPassword TEXT NOT NULL DEFAULT '', nickServRevision TEXT NOT NULL DEFAULT '',"
                 "PRIMARY KEY (userId, serverName))");
             db.exec("CREATE UNIQUE INDEX OriginalServerProfile ON ChannelServer (userId) WHERE originalProfile = 1");
             db.exec("CREATE TABLE Channel (idx INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -567,7 +568,7 @@ namespace SudaGureum
 
         UserServerInfoSet profiles;
         SQLite::Statement saved(db_, "SELECT serverName, displayName, host, port, encoding, nickname, tls, caFile,"
-            "registrationTimeoutSec, desiredConnection, originalProfile, serverPassword, passwordRevision"
+            "registrationTimeoutSec, desiredConnection, originalProfile, serverPassword, passwordRevision, nickServAccount, nickServPassword, nickServRevision"
             " FROM ChannelServer WHERE userId = ? ORDER BY serverName");
         saved.bind(1, userId);
         while(saved.executeStep())
@@ -587,6 +588,9 @@ namespace SudaGureum
             profile.connectionOptions_.serverPassword_ = saved.getColumn(11).getString();
             validateIrcServerPassword(profile.connectionOptions_.serverPassword_);
             profile.passwordRevision_ = saved.getColumn(12).getString();
+            profile.connectionOptions_.nickServ_ = {saved.getColumn(13).getString(), saved.getColumn(14).getString()};
+            profile.connectionOptions_.nickServ_.validate();
+            profile.nickServRevision_ = saved.getColumn(15).getString();
             if(!profiles.insert(std::move(profile)).second)
                 throw std::runtime_error("Saved IRC profiles have duplicate server keys");
         }
@@ -614,8 +618,8 @@ namespace SudaGureum
     {
         std::lock_guard<std::mutex> lock(lock_);
         SQLite::Statement insert(db_, "INSERT INTO ChannelServer(userId, serverName, initialChannel, displayName,"
-            "host, port, encoding, nickname, tls, caFile, registrationTimeoutSec, desiredConnection, originalProfile, serverPassword, passwordRevision)"
-            " VALUES(?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)");
+            "host, port, encoding, nickname, tls, caFile, registrationTimeoutSec, desiredConnection, originalProfile, serverPassword, passwordRevision, nickServAccount, nickServPassword, nickServRevision)"
+            " VALUES(?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)");
         insert.bind(1, userId); insert.bind(2, profile.name_); insert.bind(3, profile.displayName_);
         insert.bind(4, profile.host_); insert.bind(5, profile.port_); insert.bind(6, profile.encoding_);
         insert.bind(7, profile.nicknames_.front()); insert.bind(8, static_cast<int>(profile.ssl_));
@@ -623,19 +627,21 @@ namespace SudaGureum
         else insert.bind(9);
         insert.bind(10, static_cast<int64_t>(profile.connectionOptions_.registrationTimeout_.count()));
         insert.bind(11, profile.connectionOptions_.serverPassword_); insert.bind(12, profile.passwordRevision_);
+        insert.bind(13, profile.connectionOptions_.nickServ_.account); insert.bind(14, profile.connectionOptions_.nickServ_.password);
+        insert.bind(15, profile.nickServRevision_);
         insert.exec();
     }
 
-    void ArchiveDB::editServer(const std::string &userId, const std::string &serverName,
-        const std::string &host, uint16_t port, bool tls, const std::string &nickname,
-        const std::string &password, const std::string &passwordRevision)
+    void ArchiveDB::editServer(const std::string &userId, const UserServerInfo &profile)
     {
         std::lock_guard<std::mutex> lock(lock_);
-        SQLite::Statement update(db_, "UPDATE ChannelServer SET host = ?, port = ?, tls = ?, nickname = ?, serverPassword = ?, passwordRevision = ?"
+        SQLite::Statement update(db_, "UPDATE ChannelServer SET host = ?, port = ?, tls = ?, nickname = ?, serverPassword = ?, passwordRevision = ?,"
+            " nickServAccount = ?, nickServPassword = ?, nickServRevision = ?"
             " WHERE userId = ? AND serverName = ?");
-        update.bind(1, host); update.bind(2, port); update.bind(3, static_cast<int>(tls)); update.bind(4, nickname);
-        update.bind(5, password); update.bind(6, passwordRevision);
-        update.bind(7, userId); update.bind(8, serverName);
+        update.bind(1, profile.host_); update.bind(2, profile.port_); update.bind(3, static_cast<int>(profile.ssl_)); update.bind(4, profile.nicknames_.front());
+        update.bind(5, profile.connectionOptions_.serverPassword_); update.bind(6, profile.passwordRevision_);
+        update.bind(7, profile.connectionOptions_.nickServ_.account); update.bind(8, profile.connectionOptions_.nickServ_.password);
+        update.bind(9, profile.nickServRevision_); update.bind(10, userId); update.bind(11, profile.name_);
         if(update.exec() != 1) throw std::out_of_range("Server profile not found");
     }
 
