@@ -1,5 +1,6 @@
 const {chromium} = require('playwright');
 const {expect} = require('playwright/test');
+const {watchLiveView} = require('./live_view.cjs');
 
 const origin = 'https://localhost:44444';
 
@@ -11,12 +12,14 @@ async function run() {
         const [name, value] = process.env.SUDA_TEST_SESSION.split('=');
         await context.addCookies([{name, value, url: origin, secure: true, httpOnly: true}]);
         const tabs = [await context.newPage(), await context.newPage()];
+        const quiet = await Promise.all(tabs.map(watchLiveView));
         const row = tab => tab.locator('#server-list li').filter({has: tab.locator(
             'form[action="/server/connect"] input[name="server"][value="' + server + '"]')});
         for (const tab of tabs) {
             await tab.goto(origin + '/servers');
             await expect(row(tab).locator('[data-connection-status]')).toHaveText('Stopped');
         }
+        await Promise.all(quiet.map(check => check()));
         for (const [action, state] of [['Connect', 'Connected'], ['Stop', 'Stopped']]) {
             const url = origin + '/server/' + action.toLowerCase();
             const pending = [];
@@ -41,6 +44,7 @@ async function run() {
                         'link', {name: server + ' / ' + channelName, exact: true})});
                     await expect(membership.locator('[data-membership-channel]')).toHaveText('Joined', {timeout: 10000});
                 }
+                await quiet[0]();
                 await tabs[0].goto(origin + '/servers');
             }
         }

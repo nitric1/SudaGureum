@@ -104,6 +104,10 @@ def mention_case(executable, directory, browser_channel):
                 peer_a.send(f"New[Nick]: page {index}")
             for index in range(105):
                 peer_a.send(f"context line {index}")
+            # Establish the older-page boundary after A's full stream, across independent IRC workers.
+            with closing(sqlite3.connect(archive)) as db:
+                eventually(lambda: db.execute("SELECT 1 FROM Log WHERE message='context line 104'").fetchone(),
+                           "A's mention context did not commit before B's page boundary")
             peer_b.send("OtherNick: keep on B")
             cookie = login(values)
             token = csrf(cookie)

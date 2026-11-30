@@ -136,6 +136,37 @@ async function failures(page) {
     await expect(text(page, 'interrupted reply')).toHaveCount(1);
     assert.equal((await fixture('writes')).filter(line => line === 'PRIVMSG #send :interrupted reply').length, 1);
     await page.unroute('**/submission?**', interruptRead);
+
+    // Neither a lost POST nor a transient lookup error generates a conversation event.
+    // A quiet, healthy socket must still allow the saved attempt to be reconciled.
+    const connections = await page.evaluate(() => window.socketProbe.connections.length);
+    await draft.fill('lost before reaching the server');
+    await page.route('**/send', route => route.abort('connectionreset'), {times: 1});
+    await page.route('**/submission?**', route => route.fulfill({status: 503, json: {error: 'Unavailable'}}), {times: 1});
+    const missing = page.waitForResponse(r => new URL(r.url()).pathname === '/submission' && r.status() === 404);
+    await send.click();
+    await missing;
+    await expect(send).toBeEnabled();
+    await expect(draft).toHaveValue('lost before reaching the server');
+    assert.equal(await page.evaluate(() => window.socketProbe.connections.length), connections);
+    assert.ok(!(await fixture('writes')).includes('PRIVMSG #send :lost before reaching the server'));
+}
+
+async function disconnectWeb(page) {
+    const previous = await page.evaluate(() => {
+        window.socketProbe.outage = true;
+        const sockets = window.socketProbe.connections;
+        for (const socket of sockets) if (socket.readyState !== WebSocket.CLOSED) socket.close();
+        return sockets.length;
+    });
+    await expect.poll(() => page.evaluate(n => window.socketProbe.connections.slice(0, n).map(s => s.readyState),
+        previous)).toEqual(Array(previous).fill(3));
+    await page.context().setOffline(true);
+}
+
+async function restoreWeb(page) {
+    await page.evaluate(() => { window.socketProbe.outage = false; });
+    await page.context().setOffline(false);
 }
 
 async function reading(page, earlier) {
@@ -148,12 +179,11 @@ async function reading(page, earlier) {
     const initialTop = await top();
     const initialPassage = await anchor.textContent();
     await readySocket(page);
-    await page.context().setOffline(true);
+    await disconnectWeb(page);
     try {
-        await page.evaluate(() => window.socketProbe.connections.at(-1).close());
         await expect(page.locator('#live-status')).toContainText(/reconnecting/i);
         await fixture('messages', prefix + 1, prefix + 2, prefix + 3);
-        await page.context().setOffline(false);
+        await restoreWeb(page);
         await expect(arrivals(page)).toContainText(/\b3\b/);
         const saved = await page.evaluate(() => {
             const {latest} = window.socketProbe;
@@ -173,17 +203,16 @@ async function reading(page, earlier) {
         await expect(incoming.last()).toBeInViewport();
         await expect(page.locator('#draft')).toHaveValue('unfinished reply');
     } finally {
-        await page.context().setOffline(false);
+        await restoreWeb(page);
     }
 }
 
-async function catchUp(page, context) {
+async function catchUp(page) {
     await readySocket(page);
     const draft = page.locator('#draft');
     await draft.fill('draft while offline');
     await draft.focus();
-    await context.setOffline(true);
-    await page.evaluate(() => window.socketProbe.connections.at(-1).close());
+    await disconnectWeb(page);
     const messages = Array.from({length: 107}, (_, i) => 'offline peer ' + i);
     await fixture('messages', ...messages);
     await expect(page.locator('#live-status')).toContainText(/reconnecting/i);
@@ -193,7 +222,7 @@ async function catchUp(page, context) {
         window.scrollTo(0, document.documentElement.scrollHeight);
         await new Promise(requestAnimationFrame);
     });
-    await context.setOffline(false);
+    await restoreWeb(page);
     const latest = page.locator('tbody pre').filter({hasText: 'offline peer'});
     await expect(latest.last()).toHaveText(messages.at(-1));
     await expect(latest).toHaveText(messages);
@@ -268,7 +297,7 @@ async function main() {
             else {
                 await reading(page, false);
                 await reading(page, true);
-                await catchUp(page, context);
+                await catchUp(page);
                 await restoreHistory(page);
             }
             await privacy(page, context);

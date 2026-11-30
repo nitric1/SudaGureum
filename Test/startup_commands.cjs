@@ -37,9 +37,10 @@ async function run() {
         await stale.goto(page.url());
         await editor(stale).fill('MODE Collector +s');
         await editor(page).fill(process.env.SUDA_COMMANDS_NEW);
+        const refreshed = stale.waitForResponse(r => r.url().includes('/unread?') && r.ok());
         await save(page);
-        // Wait for polling in the dirty tab, then submit its still-unmerged list.
-        await stale.waitForResponse(r => r.url().includes('/unread?') && r.ok());
+        // An account edit token refreshes saved editor values while preserving the dirty list.
+        await refreshed;
         await expect(editor(stale)).toHaveValue('MODE Collector +s');
         const response = stale.waitForResponse(r => r.url() === url + '/server/edit');
         await save(stale);

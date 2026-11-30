@@ -1,6 +1,7 @@
 const {chromium} = require('playwright');
 const {expect} = require('playwright/test');
 const {randomUUID} = require('node:crypto');
+const {watchSocket, readySocket, holdSocketFrame} = require('./hold_socket.cjs');
 
 async function run() {
     const [channel, first, second, server, replacementPort] = process.argv.slice(2);
@@ -13,13 +14,26 @@ async function run() {
         await context.addCookies([{name, value, url: origin, secure: true, httpOnly: true}]);
         await page.goto(origin + '/servers');
         const listTab = await context.newPage();
+        await watchSocket(listTab);
         await listTab.goto(page.url());
+        await readySocket(listTab, 'account.open');
+        // Time out one request, exhaust two server failures, then recover explicitly on a quiet profile.
+        let failedEditorReads = 0;
+        await listTab.route('**/unread?settings=1**', route => {
+            if (++failedEditorReads === 1) return;
+            return route.fulfill({status: 503, body: '{}'});
+        }, {times: 3});
         const add = page.locator('form[action="/server/add"]');
         await add.locator('[name="display_name"]').fill('Browser profile');
         await add.locator('[name="host"]').fill('localhost');
         await add.locator('[name="port"]').fill('6667');
         await add.locator('[name="nickname"]').fill('BrowserNick');
         await add.getByRole('button').click();
+        const retrySettings = listTab.getByRole('button', {name: 'Retry saved settings', exact: true});
+        await expect(retrySettings).toBeVisible({timeout: 25000});
+        await listTab.waitForTimeout(3500);
+        expect(failedEditorReads).toBe(3);
+        await retrySettings.click();
         const added = listTab.locator('#server-list > li').filter({has: listTab.getByRole('heading', {name: 'Browser profile'})});
         await expect(added.getByRole('button', {name: 'Connect', exact: true})).toBeVisible({timeout: 12000});
         await expect(added.locator('form[action="/join"] [name="server"]')).toHaveValue(await added.getAttribute('data-server-key'));
@@ -27,6 +41,36 @@ async function run() {
         await settings.locator('[name="nickname"]').fill('EditedNick');
         const key = await added.getAttribute('data-server-key');
         const otherEditor = page.locator('li[data-server-key="' + key + '"] form[action="/server/edit"]');
+        // Let HTTPS see a newer edit before its account token reaches this tab.
+        let releaseSettings, settingsRequested;
+        const settingsGate = new Promise(resolve => { releaseSettings = resolve; });
+        const requestedSettings = new Promise(resolve => { settingsRequested = resolve; });
+        let settingsReads = 0;
+        const delaySettings = async route => {
+            if (++settingsReads === 1) { settingsRequested(); await settingsGate; }
+            await route.continue();
+        };
+        await listTab.route('**/unread?settings=1**', delaySettings);
+        let lateEdit;
+        try {
+            await otherEditor.locator('[name="port"]').fill('6668');
+            await otherEditor.getByRole('button').click();
+            await requestedSettings;
+            lateEdit = await holdSocketFrame(listTab, 'account.batch');
+            await otherEditor.locator('[name="port"]').fill('6669');
+            await otherEditor.getByRole('button').click();
+            await lateEdit.ready();
+            const fetched = listTab.waitForResponse(response => response.url().includes('/unread?settings=1'));
+            releaseSettings(); await fetched;
+            await listTab.waitForTimeout(3500);
+            expect(settingsReads).toBe(1);
+            await lateEdit.release(); lateEdit = null;
+            await expect(settings.locator('[name="port"]')).toHaveValue('6669');
+            expect(settingsReads).toBe(2);
+        } finally {
+            releaseSettings(); if (lateEdit) await lateEdit.release();
+            await listTab.unroute('**/unread?settings=1**', delaySettings);
+        }
         await otherEditor.locator('[name="port"]').fill('6699');
         await otherEditor.locator('[name="tls"]').uncheck();
         await otherEditor.getByRole('button').click();

@@ -313,315 +313,247 @@ namespace SudaGureum
 (() => {
   const unreadOnly = !!document.getElementById('unread-list');
   const list = document.getElementById(unreadOnly ? 'unread-list' : 'channel-list');
-  const serverList = document.getElementById('server-list');
-  const mentions = document.getElementById('mention-list');
+  const serverList = document.getElementById('server-list'), mentions = document.getElementById('mention-list');
   if (!list && !serverList && !mentions) return;
   const scope = (list || serverList || mentions).dataset.unreadScope;
-  const compareIds = (a, b) => a.length - b.length || a.localeCompare(b);
-  let revision = (list || mentions)?.dataset.unreadRevision || '0';
-  let fullRevision = revision;
-  const channelRevisions = new Map();
-  let knownThrough = '0', stopped = false, timer = null, active = null, polling = false, urgent = false, failures = 0;
-  const rows = new Map();
-  for (const row of list?.children || []) {
-    rows.set(row.dataset.channelId, row);
-    if (compareIds(row.dataset.channelId, knownThrough) > 0) knownThrough = row.dataset.channelId;
-  }
-  if (list) list.dataset.knownThrough = knownThrough;
-  const applyServerNames = (names, beforeChange) => {
-    if (!names) return;
-    for (const server of names) {
-      if (serverList && server.row_html && !Array.from(serverList.children).some(row => row.dataset.serverKey === server.key)) {
-        const template = document.createElement('template'); template.innerHTML = server.row_html;
-        beforeChange(); serverList.append(template.content.firstElementChild);
-      }
-      const joins = document.getElementById('server-joins');
-      if (joins && server.join_html && !Array.from(joins.children).some(row => row.dataset.serverJoin === server.key)) {
-        const template = document.createElement('template'); template.innerHTML = server.join_html;
-        beforeChange(); joins.append(template.content.firstElementChild);
-      }
-      const row = Array.from(serverList?.children || []).find(item => item.dataset.serverKey === server.key);
+  const compare = (a, b) => a.length - b.length || a.localeCompare(b);
+  const node = (tag, text) => { const value = document.createElement(tag); if (text !== undefined) value.textContent = text; return value; };
+  const rows = new Map(Array.from(list?.children || [], row => [row.dataset.channelId, row]));
+  const csrf = document.querySelector('input[name="csrf"]')?.value;
+  const history = document.getElementById('history-messages');
+  const joins = document.getElementById('server-joins');
+  let stopped = false, accountEpoch = null, state = null, readChannel = null, settingsRequest = null;
+  let fetchingSettings = false, settingsNeeded = false, settingsKey = null, settingsTimer = null, settingsFailures = 0, settingsVersion = 0;
+  const tokens = new Map(Array.from(serverList?.children || [], row => [row.dataset.serverKey, row.dataset.editRevision]));
+  const retrySettings = node('button', 'Retry saved settings'); retrySettings.type = 'button'; retrySettings.hidden = true;
+  if (serverList) serverList.after(retrySettings);
+  retrySettings.onclick = () => { settingsFailures = 0; settingsNeeded = true; retrySettings.hidden = true; fetchSettings(); };
+  const membershipText = membership => ({joined: 'Joined', refused: 'Join refused: ' + membership.reason,
+    leaving: 'Leaving', archived: 'Archived', stopped: 'Server stopped'})[membership.state] ||
+    (membership.reason ? 'Joining: ' + membership.reason + ' Retrying automatically.' : 'Joining');
+  const label = server => { const span = node('span', server.label); span.dataset.serverLabel = server.key; return span; };
+  const joinForm = (server, channel) => {
+    const form = node('form'); form.method = 'post'; form.action = '/join';
+    for (const [name, value] of Object.entries({csrf, server: server.key, ...(channel ? {name: channel.name} : {})})) {
+      const input = node('input'); input.type = 'hidden'; input.name = name; input.value = value; form.append(input);
+    }
+    if (channel) { form.dataset.joinChannel = channel.id; form.hidden = channel.membership.state !== 'refused'; }
+    else {
+      const text = node('label', 'Channel '), input = node('input'); input.name = 'name'; input.required = true;
+      input.autocomplete = 'off'; text.append(input); const paragraph = node('p'); paragraph.append(text); form.append(paragraph);
+    }
+    const text = node('label', 'Channel key (optional) '), key = node('input'); key.type = 'password'; key.name = 'key'; key.autocomplete = 'off';
+    text.append(key); const paragraph = node('p'); paragraph.append(text); form.append(paragraph);
+    const button = node('button', channel ? 'Retry join' : 'Join'); button.type = 'submit'; form.append(button); return form;
+  };
+  const serverRow = key => Array.from(serverList?.children || []).find(row => row.dataset.serverKey === key);
+  const updateSettings = (row, server) => {
+    const fields = row.querySelector('form[action="/server/edit"]').elements;
+    const commands = fields.startup_commands;
+    if (commands.value === commands.defaultValue || commands.value === server.startup_commands) {
+      commands.value = commands.defaultValue = server.startup_commands; fields.startup_revision.value = server.startup_revision;
+    }
+    row.querySelector('[data-password-status]').textContent = server.password_set ? 'Set' : 'Not set';
+    if (!fields.server_password.value && !fields.clear_password.checked) fields.password_revision.value = server.password_revision;
+    row.querySelector('[data-nickserv-password-status]').textContent = server.nickserv_password_set ? 'Set' : 'Not set';
+    if (!fields.nickserv_password.value && !fields.clear_nickserv_password.checked && fields.nickserv_account.value === fields.original_nickserv_account.value) {
+      fields.nickserv_account.value = fields.original_nickserv_account.value = server.nickserv_account;
+      fields.nickserv_revision.value = server.nickserv_revision;
+    }
+    for (const [name, saved] of Object.entries(server.settings)) {
+      const input = fields.namedItem(name), original = fields.namedItem('original_' + name);
+      const current = name === 'tls' ? (input.checked ? '1' : '0') : input.value;
+      if (current !== original.value && current !== saved) continue;
+      if (name === 'tls') input.checked = saved === '1'; else input.value = saved;
+      original.value = saved;
+    }
+    const {host, port, tls, nickname} = server.settings;
+    row.querySelector('[data-endpoint]').textContent = host + ':' + port + (tls === '1' ? ' (TLS)' : ' (plain TCP)');
+    row.querySelector('[data-preferred-nick]').textContent = nickname;
+  };
+  const updateCatalog = () => {
+    if (!state || stopped) return;
+    const before = history?.getBoundingClientRect().top;
+    const counts = new Map(state.unread.channels.map(row => [row.channel, row.count]));
+    const order = [];
+    let needSettings = false;
+    for (const server of state.servers) {
+      const row = serverRow(server.key);
+      if (serverList && (!row || tokens.get(server.key) !== server.edit_revision)) needSettings = true;
       if (row) {
-        if (server.settings) {
-          const fields = row.querySelector('form[action="/server/edit"]').elements;
-          const commands = fields.startup_commands;
-          if (commands.value === commands.defaultValue || commands.value === server.startup_commands) {
-            if (commands.value !== server.startup_commands) commands.value = server.startup_commands;
-            if (commands.defaultValue !== server.startup_commands) commands.defaultValue = server.startup_commands;
-            fields.startup_revision.value = server.startup_revision;
+        const status = row.querySelector('[data-connection-status]'); status.dataset.state = server.connection.state;
+        status.textContent = ({stopped: 'Stopped', connecting: 'Connecting', connected: 'Connected', waiting_to_retry: 'Waiting to retry', needs_attention: 'Needs attention'})[server.connection.state];
+        row.querySelector('[data-connection-diagnostic]').textContent = server.connection.diagnostic;
+        row.querySelector('[data-connection-choice]').textContent = server.desired_connection ? 'Connect on startup' : 'Stopped';
+        const retry = row.querySelector('[data-server-retry]'); retry.hidden = !server.connection.retry_eligible;
+        retry.elements.retry_token.value = server.connection.retry_token;
+        const name = row.querySelector('input[name="display_name"]');
+        if (name.defaultValue !== server.name) { if (name.value === name.defaultValue) name.value = server.name; name.defaultValue = server.name; }
+      }
+      if (joins && !Array.from(joins.children).some(item => item.dataset.serverJoin === server.key)) {
+        const item = node('div'); item.dataset.serverJoin = server.key; const title = node('h3', 'Join on ');
+        title.append(label(server)); item.append(title, joinForm(server)); joins.append(item);
+      }
+      if (!list) continue;
+      for (const channel of server.channels) {
+        const count = counts.get(channel.id) || '0'; let item = rows.get(channel.id);
+        if (unreadOnly && count === '0') { if (item) { item.remove(); rows.delete(channel.id); } continue; }
+        if (!item) {
+          item = node('li'); item.dataset.channelId = channel.id;
+          const link = node('a'); link.href = '/history?channel=' + channel.id; const channelName = node('span', channel.name); channelName.dataset.channelName = '';
+          link.append(label(server), document.createTextNode(' / '), channelName);
+          const unread = node('span'); unread.dataset.unreadChannel = channel.id;
+          item.append(link, document.createTextNode(' '), unread);
+          if (!unreadOnly) {
+            const member = node('span'); member.dataset.membershipChannel = channel.id;
+            item.append(document.createTextNode(' '), member, joinForm(server, channel));
           }
-          row.querySelector('[data-password-status]').textContent = server.password_set ? 'Set' : 'Not set';
-          if (!fields.server_password.value && !fields.clear_password.checked)
-            fields.password_revision.value = server.password_revision;
-          row.querySelector('[data-nickserv-password-status]').textContent = server.nickserv_password_set ? 'Set' : 'Not set';
-          if (!fields.nickserv_password.value && !fields.clear_nickserv_password.checked &&
-              fields.nickserv_account.value === fields.original_nickserv_account.value) {
-            fields.nickserv_account.value = fields.original_nickserv_account.value = server.nickserv_account;
-            fields.nickserv_revision.value = server.nickserv_revision;
-          }
-          for (const [name, saved] of Object.entries(server.settings)) {
-            const input = fields.namedItem(name), original = fields.namedItem('original_' + name);
-            const current = name === 'tls' ? (input.checked ? '1' : '0') : input.value;
-            if (current !== original.value && current !== saved) continue;
-            if (current !== saved) {
-              if (name === 'tls') input.checked = saved === '1';
-              else input.value = saved;
-            }
-            original.value = saved;
-          }
-          const {host, port, tls, nickname} = server.settings;
-          const endpoint = host + ':' + port + (tls === '1' ? ' (TLS)' : ' (plain TCP)');
-          const summary = row.querySelector('[data-endpoint]');
-          if (summary.textContent !== endpoint) summary.textContent = endpoint;
-          const nick = row.querySelector('[data-preferred-nick]');
-          if (nick.textContent !== nickname) nick.textContent = nickname;
+          rows.set(channel.id, item);
         }
-        const status = row.querySelector('[data-connection-status]');
-        const diagnostic = row.querySelector('[data-connection-diagnostic]');
-        const choice = row.querySelector('[data-connection-choice]');
-        if (status && server.connection_state !== undefined) {
-          if (status.dataset.state !== server.connection_state) status.dataset.state = server.connection_state;
-          if (status.textContent !== server.connection_status) status.textContent = server.connection_status;
+        const unread = item.querySelector('[data-unread-channel]');
+        if (unread.dataset.count !== count) { unread.dataset.count = count; unread.textContent = 'Unread: ' + count; }
+        if (!unreadOnly) {
+          const member = item.querySelector('[data-membership-channel]'), text = membershipText(channel.membership);
+          if (member.textContent !== text) member.textContent = text;
+          item.querySelector('[data-join-channel]').hidden = channel.membership.state !== 'refused';
         }
-        if (diagnostic && server.connection_diagnostic !== undefined && diagnostic.textContent !== server.connection_diagnostic)
-          diagnostic.textContent = server.connection_diagnostic;
-        if (choice && server.desired_connection !== undefined) {
-          const text = server.desired_connection ? 'Connect on startup' : 'Stopped';
-          if (choice.textContent !== text) choice.textContent = text;
-        }
-        const retry = row.querySelector('[data-server-retry]');
-        if (retry && server.retry_token !== undefined) {
-          retry.hidden = !server.desired_connection || !server.retry_token;
-          if (retry.elements.retry_token.value !== server.retry_token) retry.elements.retry_token.value = server.retry_token;
-        }
+        order.push(item);
       }
     }
-    const profiles = new Map(names.map(server => [server.key, server]));
-    for (const label of document.querySelectorAll('[data-server-label]')) {
-      const profile = profiles.get(label.dataset.serverLabel);
-      const name = profile?.label ?? profile?.name;
-      if (name !== undefined && label.textContent !== name) { beforeChange(); label.textContent = name; }
+    if (serverList) {
+      const order = state.servers.map(server => serverRow(server.key)).filter(Boolean);
+      for (const [index, row] of order.entries()) if (serverList.children[index] !== row) serverList.insertBefore(row, serverList.children[index] || null);
     }
-    for (const input of serverList?.querySelectorAll('input[name="display_name"]') || []) {
-      const name = profiles.get(input.form.elements.server.value)?.name;
-      if (name === undefined || input.defaultValue === name) continue;
-      if (input.value === input.defaultValue) input.value = name;
-      input.defaultValue = name;
+    if (list) {
+      const present = new Set(order);
+      for (const [id, row] of rows) if (!present.has(row)) { row.remove(); rows.delete(id); }
+      for (const [index, row] of order.entries()) if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
+      list.dataset.unreadRevision = state.unread.revision;
+      if (unreadOnly) document.getElementById('unread-empty').hidden = !!order.length;
     }
+    const profiles = new Map(state.servers.map(server => [server.key, server]));
+    for (const text of document.querySelectorAll('[data-server-label]')) {
+      const server = profiles.get(text.dataset.serverLabel); if (server && text.textContent !== server.label) text.textContent = server.label;
+    }
+    // Keep the same message and its viewport offset when navigation above it changes.
+    if (history && before < window.innerHeight) { const shift = history.getBoundingClientRect().top - before; if (shift) window.scrollBy(0, shift); }
+    if (needSettings) {
+      const key = JSON.stringify(state.servers.map(server => [server.key, server.edit_revision]));
+      if (key !== settingsKey) {
+        settingsKey = key; settingsFailures = 0; settingsNeeded = true;
+        clearTimeout(settingsTimer); retrySettings.hidden = true;
+      }
+      if (settingsNeeded) fetchSettings();
+    } else { clearTimeout(settingsTimer); retrySettings.hidden = true; }
   };
-  const applyMentions = result => {
-    if (result.rows_html !== undefined) {
-      // A full page predating a read acknowledgement can contain mentions it already cleared.
-      if (compareIds(result.unread_revision, revision) < 0) return;
-      const template = document.createElement('template');
-      template.innerHTML = result.rows_html;
-      const incoming = Array.from(template.content.children);
-      const existing = new Map(Array.from(mentions.children, row => [row.dataset.messageId, row]));
-      const present = new Set(incoming.map(row => row.dataset.messageId));
-      for (const [id, row] of existing) if (!present.has(id)) row.remove();
-      for (const [index, row] of incoming.entries()) {
-        const old = existing.get(row.dataset.messageId);
-        if (!old) mentions.insertBefore(row, mentions.children[index] || null);
-        else if (old.firstElementChild.textContent !== row.firstElementChild.textContent)
-          old.firstElementChild.textContent = row.firstElementChild.textContent;
-      }
-      const older = document.getElementById('older-mentions');
-      older.hidden = !result.older;
-      if (result.older) older.href = result.older;
-      else older.removeAttribute('href');
-    } else {
-      // Read positions only advance. Even a late acknowledgement still applies through its own message ID.
-      for (const row of Array.from(mentions.children))
-        if (row.dataset.channelId === result.channel && compareIds(row.dataset.messageId, result.read_position) <= 0)
-          row.remove();
-      requestPoll();
-    }
-    if (compareIds(result.unread_revision, revision) > 0) revision = result.unread_revision;
-    document.getElementById('mentions-empty').hidden = mentions.children.length !== 0;
-  };
-  const apply = result => {
-    if (stopped || result.unread_scope !== scope) return;
-    if (result.epoch && result.epoch !== window.SudaLive.epoch) return;
-    if (result.epoch && !window.SudaLive.acceptUnread(result.unread_revision)) return;
-    if (mentions) { applyMentions(result); return; }
-    const history = document.getElementById('history-messages');
-    let changed = false, oldTop = null;
-    const beforeChange = () => {
-      if (!changed) oldTop = history?.getBoundingClientRect().top;
-      changed = true;
-    };
-    const current = list && result.unread_revision;
-    if (current && compareIds(result.unread_revision, revision) > 0) {
-      revision = result.unread_revision; list.dataset.unreadRevision = revision;
-    }
-    const complete = Array.isArray(result.channels);
-    let states = [];
-    if (current) states = complete ? result.channels : [result];
-    const isCurrent = channel => compareIds(result.unread_revision, fullRevision) >= 0 &&
-      compareIds(result.unread_revision, channelRevisions.get(channel) || '0') >= 0;
-    for (const state of states) {
-      if (!isCurrent(state.channel)) continue;
-      channelRevisions.set(state.channel, result.unread_revision);
-      let row = rows.get(state.channel);
-      if (unreadOnly && state.unread === '0') {
-        if (row) { beforeChange(); row.remove(); rows.delete(state.channel); }
-        continue;
-      }
-      if (!row && state.row_html) {
-        const template = document.createElement('template'); template.innerHTML = state.row_html;
-        row = template.content.firstElementChild;
-        beforeChange(); list.append(row); rows.set(state.channel, row);
-        if (compareIds(state.channel, knownThrough) > 0) knownThrough = state.channel;
-      }
-      const count = row?.querySelector('[data-unread-channel]');
-      if (count && count.dataset.count !== state.unread) {
-        beforeChange(); count.dataset.count = state.unread; count.textContent = 'Unread: ' + state.unread;
-      }
-      if (row && state.membership_status !== undefined) {
-        const status = row.querySelector('[data-membership-channel]');
-        const retry = row.querySelector('[data-join-channel]');
-        if (status.textContent !== state.membership_status) {
-          beforeChange(); status.textContent = state.membership_status;
-        }
-        if (retry.hidden === state.join_retry) { beforeChange(); retry.hidden = !state.join_retry; }
-      }
-    }
-    if (current && complete) {
-      if (unreadOnly) {
-        const present = new Set(states.map(state => state.channel));
-        for (const [channel, row] of rows) {
-          if (present.has(channel) || !isCurrent(channel)) continue;
-          beforeChange(); row.remove(); rows.delete(channel);
-        }
-      }
-      // A complete filtered snapshot also orders channels it omitted, including IDs never rendered here.
-      if (compareIds(result.unread_revision, fullRevision) > 0) fullRevision = result.unread_revision;
-    }
-    if (unreadOnly) document.getElementById('unread-empty').hidden = rows.size !== 0;
-    if (list) list.dataset.knownThrough = knownThrough;
-    // Labels arrive through this page's single serial poll, independently of read acknowledgements.
-    applyServerNames(result.server_names, beforeChange);
-    // New navigation rows must not move the passage being read or pull a live view away from its end.
-    if (changed && history && oldTop < window.innerHeight) {
-      const shift = history.getBoundingClientRect().top - oldTop;
-      if (shift) window.scrollBy(0, shift);
-    }
-  };
-  let readChannel = null;
-  if (scope && typeof BroadcastChannel !== 'undefined') {
-    try { readChannel = new BroadcastChannel('sudagureum:read:' + scope); } catch (_) {}
-  }
-  const decimal = value => typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value);
-  if (readChannel) readChannel.onmessage = event => {
-    const result = event.data;
-    if (!result || result.unread_scope !== scope || result.channels !== undefined ||
-        !decimal(result.channel) || result.channel === '0' || !decimal(result.read_position) ||
-        !decimal(result.unread) || !decimal(result.unread_revision)) return;
-    apply(result);
-  };
-  document.addEventListener('sudagureum:unread', event => {
-    const result = event.detail;
-    apply(result);
-    // Share only a successful channel-scoped read acknowledgement within this signed-in session.
-    if (!stopped && readChannel && result.unread_scope === scope && !Array.isArray(result.channels))
-      readChannel.postMessage({unread_scope: scope, channel: result.channel, read_position: result.read_position,
-        unread: result.unread, unread_revision: result.unread_revision, epoch: result.epoch});
-  });
-  const stop = () => {
-    stopped = true; clearTimeout(timer); if (active) active.abort();
-    if (readChannel) { readChannel.close(); readChannel = null; }
-  };
-  window.addEventListener('pagehide', stop);
-  document.addEventListener('sudagureum:resume', () => { stopped = false; });
-  document.querySelectorAll('form[action="/logout"]').forEach(form => form.addEventListener('submit', stop));
-  // Conversation pages already receive the same snapshots through their single history poll.
-  if (document.getElementById('history-messages')) {
-    const csrf = document.getElementById('composer').elements.csrf.value;
-    const node = (tag, text) => { const result = document.createElement(tag); if (text !== undefined) result.textContent = text; return result; };
-    const join = (server, channel) => {
-      const form = node('form'); form.method = 'post'; form.action = '/join';
-      for (const [name, value] of Object.entries({csrf, server: server.key, ...(channel ? {name: channel.name} : {})})) {
-        const input = node('input'); input.type = 'hidden'; input.name = name; input.value = value; form.append(input);
-      }
-      if (channel) { form.dataset.joinChannel = channel.id; form.hidden = channel.membership.state !== 'refused'; }
-      else { const label = node('label', 'Channel '), input = node('input'); input.name = 'name'; input.required = true; label.append(input); form.append(label); }
-      const label = node('label', 'Channel key (optional) '), key = node('input'); key.type = 'password'; key.name = 'key'; label.append(key);
-      const button = node('button', channel ? 'Retry join' : 'Join'); button.type = 'submit'; form.append(label, button); return form;
-    };
-    let accountEpoch = null;
-    window.SudaLive.subscribe('account', {}, data => {
-      if (accountEpoch !== data.epoch) { accountEpoch = data.epoch; revision = fullRevision = '0'; channelRevisions.clear(); }
-      if (!window.SudaLive.acceptUnread(data.state.unread.revision)) return;
-      const counts = new Map(data.state.unread.channels.map(row => [row.channel, row.count]));
-      const before = document.getElementById('history-messages').getBoundingClientRect().top;
-      const profiles = new Map(data.state.servers.map(server => [server.key, server]));
-      const states = [];
-      for (const server of data.state.servers) {
-        const joins = document.getElementById('server-joins');
-        if (!Array.from(joins.children).some(row => row.dataset.serverJoin === server.key)) {
-          const row = node('div'); row.dataset.serverJoin = server.key;
-          const title = node('h3', 'Join on '), label = node('span', server.label); label.dataset.serverLabel = server.key;
-          title.append(label); row.append(title, join(server)); joins.append(row);
-        }
-        for (const channel of server.channels) {
-          if (!rows.has(channel.id)) {
-            const row = node('li'); row.dataset.channelId = channel.id;
-            const link = node('a'); link.href = '/history?channel=' + channel.id;
-            const label = node('span', server.label); label.dataset.serverLabel = server.key;
-            link.append(label, document.createTextNode(' / ' + channel.name));
-            const count = node('span'); count.dataset.unreadChannel = channel.id;
-            const membership = node('span'); membership.dataset.membershipChannel = channel.id;
-            row.append(link, document.createTextNode(' '), count, document.createTextNode(' '), membership, join(server, channel));
-            list.append(row); rows.set(channel.id, row);
-          }
-          const membership = channel.membership;
-          const labels = {joined: 'Joined', refused: 'Join refused: ' + membership.reason, leaving: 'Leaving', archived: 'Archived', stopped: 'Server stopped'};
-          states.push({channel: channel.id, unread: counts.get(channel.id) || '0', membership_status: labels[membership.state] ||
-            (membership.reason ? 'Joining: ' + membership.reason + ' Retrying automatically.' : 'Joining'), join_retry: membership.state === 'refused'});
-        }
-      }
-      apply({unread_scope: scope, unread_revision: data.state.unread.revision, channels: states, server_names: data.state.servers});
-      for (const label of document.querySelectorAll('[data-server-label]')) {
-        const profile = profiles.get(label.dataset.serverLabel); if (profile) label.textContent = profile.label;
-      }
-      const after = document.getElementById('history-messages').getBoundingClientRect().top;
-      if (before < window.innerHeight && after !== before) window.scrollBy(0, after - before);
-    });
-    return;
-  }
-  const poll = async () => {
-    if (stopped || polling) return;
-    polling = true; urgent = false; active = new AbortController();
-    const deadline = setTimeout(() => active.abort(), 15000);
-    let delay = 1500;
+  const fetchSettings = async () => {
+    if (stopped || !serverList || fetchingSettings || !settingsNeeded) return;
+    fetchingSettings = true; settingsNeeded = false;
+    const version = settingsVersion, selectedEpoch = accountEpoch, selected = new Map(state.servers.map(server => [server.key, server.edit_revision]));
+    const controller = new AbortController(); settingsRequest = controller;
+    const deadline = setTimeout(() => controller.abort(), 15000);
+    let applied = false, failed = false;
     try {
-      const target = mentions ? '/mentions/updates' + window.location.search :
-        unreadOnly ? '/unread-channels/updates' : '/unread?' + new URLSearchParams({known_through: knownThrough,
-        known_servers: (serverList || document.getElementById('server-joins'))?.children.length || 0,
-        ...(serverList ? {settings: '1'} : {})});
-      const response = await fetch(target,
-        {cache: 'no-store', signal: active.signal});
-      if (response.status === 401) { stop(); return; }
-      if (!response.ok) throw new Error('Channel counts are temporarily unavailable.');
+      const response = await fetch('/unread?settings=1&known_servers=0&known_through=0', {cache: 'no-store', signal: controller.signal});
+      if (stopped || version !== settingsVersion) return;
+      if (controller.signal.aborted) throw new Error('Saved settings request timed out.');
+      if (response.status === 401) { window.SudaLive.expire(); return; }
+      if (!response.ok) throw new Error('Saved settings are unavailable.');
       const result = await response.json();
-      if (result.unread_scope !== scope) { stop(); return; }
-      if (!stopped) apply(result);
-      failures = 0;
-    } catch (_) {
-      delay = Math.min(1500 * 2 ** Math.min(++failures, 5), 30000);
-    } finally {
-      clearTimeout(deadline); active = null; polling = false;
-      if (!stopped) timer = setTimeout(poll, urgent ? 0 : delay);
+      if (stopped || version !== settingsVersion || accountEpoch !== selectedEpoch || result.unread_scope !== scope) return;
+      if (controller.signal.aborted) throw new Error('Saved settings request timed out.');
+      const current = new Map(state.servers.map(server => [server.key, server.edit_revision]));
+      for (const server of result.server_names) {
+        if (current.get(server.key) !== selected.get(server.key) || server.edit_revision !== selected.get(server.key) ||
+            tokens.get(server.key) === server.edit_revision) continue;
+        let row = serverRow(server.key);
+        if (!row) {
+          // Management forms come only from the authenticated HTTPS editor, never from IRC or WS text.
+          const template = document.createElement('template'); template.innerHTML = server.row_html;
+          row = template.content.firstElementChild; serverList.append(row);
+        }
+        updateSettings(row, server); tokens.set(server.key, server.edit_revision); applied = true;
+      }
+    } catch (_) { failed = !stopped && version === settingsVersion; }
+    finally {
+      clearTimeout(deadline); if (settingsRequest === controller) settingsRequest = null; fetchingSettings = false;
+      if (stopped) return;
+      if (version !== settingsVersion) { if (settingsNeeded) fetchSettings(); return; }
+      if (applied) updateCatalog();
+      // Retry only this invalidation, with a bounded budget. A newer account token starts its own refresh.
+      if (settingsNeeded) fetchSettings();
+      else if (failed) {
+        if (++settingsFailures < 3) settingsTimer = setTimeout(() => { settingsNeeded = true; fetchSettings(); }, 1500 * 2 ** (settingsFailures - 1));
+        else retrySettings.hidden = false;
+      }
     }
   };
-  const requestPoll = () => {
-    if (stopped) return;
-    clearTimeout(timer);
-    if (polling) urgent = true; else timer = setTimeout(poll, 0);
+  const updateMentions = () => {
+    if (!mentions || !state) return;
+    const existing = new Map(Array.from(mentions.children, row => [row.dataset.messageId, row]));
+    const profiles = new Map(state.servers.map(server => [server.key, server]));
+    const present = new Set();
+    for (const [index, entry] of state.mentions.entries.entries()) {
+      present.add(entry.message); let row = existing.get(entry.message);
+      if (!row) { row = node('li'); row.dataset.messageId = entry.message; row.dataset.channelId = entry.channel; row.append(node('a')); }
+      const server = profiles.get(entry.server), channel = server?.channels.find(channel => channel.id === entry.channel);
+      const link = row.firstElementChild; link.href = entry.target;
+      let action = entry.text.startsWith('\x01') ? entry.text.slice(1).replace(/\x01$/, '') : null;
+      const preview = action !== null && !action.includes('\x01') && /^ACTION(?: |$)/i.test(action) ? '* ' + entry.sender + action.slice(6) : entry.sender + ': ' + entry.text;
+      const text = (server?.label || entry.server) + ' / ' + (channel?.name || '') + ' — ' + preview;
+      if (link.textContent !== text) link.textContent = text;
+      if (mentions.children[index] !== row) mentions.insertBefore(row, mentions.children[index] || null);
+    }
+    for (const [id, row] of existing) if (!present.has(id)) row.remove();
+    document.getElementById('mentions-empty').hidden = !!mentions.children.length;
+    const older = document.getElementById('older-mentions'), last = state.mentions.entries.at(-1);
+    older.hidden = !state.mentions.more || !last;
+    if (!older.hidden) older.href = '/mentions?before=' + last.message; else older.removeAttribute('href');
   };
-  window.addEventListener('online', requestPoll);
-  document.addEventListener('visibilitychange', requestPoll);
-  poll();
+  const applyRead = result => {
+    if (stopped || !state || result.unread_scope !== scope || result.epoch !== accountEpoch ||
+        !window.SudaLive.acceptUnread(result.unread_revision)) return;
+    const channel = state.unread.channels.find(row => row.channel === result.channel);
+    if (channel && compare(result.read_position, channel.read_position) >= 0) {
+      channel.read_position = result.read_position; channel.count = result.unread;
+      state.unread.revision = result.unread_revision;
+      state.mentions.entries = state.mentions.entries.filter(entry => entry.channel !== result.channel || compare(entry.message, result.read_position) > 0);
+      updateCatalog(); updateMentions();
+    }
+  };
+  const connectReadChannel = () => {
+    if (scope && typeof BroadcastChannel !== 'undefined') {
+      try { readChannel = new BroadcastChannel('sudagureum:read:' + scope); } catch (_) {}
+    }
+    if (readChannel) readChannel.onmessage = event => {
+      const result = event.data, decimal = value => typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value);
+      if (result && decimal(result.channel) && decimal(result.read_position) && decimal(result.unread) && decimal(result.unread_revision)) applyRead(result);
+    };
+  };
+  connectReadChannel();
+  document.addEventListener('sudagureum:unread', event => {
+    applyRead(event.detail);
+    if (!stopped && readChannel && event.detail.unread_scope === scope) readChannel.postMessage(event.detail);
+  });
+  const stop = () => { stopped = true; ++settingsVersion; clearTimeout(settingsTimer); if (settingsRequest) settingsRequest.abort(); if (readChannel) { readChannel.close(); readChannel = null; } };
+  window.addEventListener('pagehide', stop);
+  document.querySelectorAll('form[action="/logout"]').forEach(form => form.addEventListener('submit', stop));
+  document.addEventListener('sudagureum:resume', () => { stopped = false; settingsKey = null; connectReadChannel(); });
+  const status = document.getElementById('web-status') || node('p');
+  if (!status.id && !history) { status.id = 'web-status'; status.setAttribute('role', 'status'); document.body.prepend(status); }
+  document.addEventListener('sudagureum:transport', event => {
+    if (event.detail.startsWith('Session expired')) stop();
+    if (!history) status.textContent = event.detail;
+  });
+  const before = mentions && new URLSearchParams(window.location.search).get('before');
+  window.SudaLive.subscribe('account', before ? {mentions_before: before} : {}, data => {
+    if (stopped || data.scope !== scope) return;
+    if (accountEpoch !== data.epoch) { accountEpoch = data.epoch; state = null; }
+    const accepted = window.SudaLive.acceptUnread(data.state.unread.revision);
+    if (!state || accepted) state = data.state;
+    else state = {...data.state, unread: state.unread, mentions: state.mentions};
+    updateCatalog(); updateMentions(); if (!history) status.textContent = 'Live updates are connected.';
+  });
 })();)JS";
 
         const std::string HistoryScript = R"JS('use strict';
@@ -676,9 +608,10 @@ namespace SudaGureum
   const gapList = document.getElementById('collection-gaps');
   const gaps = new Map(Array.from(gapList.children, node => [node.dataset.gapId, node]));
   const compareIds = (a, b) => a.length - b.length || a.localeCompare(b);
-  let lookingUp = false;
+  let lookingUp = false, lookupTimer = null, lookupRequest = null, lookupFailures = 0;
+  const checkSubmission = document.getElementById('check-submission');
   let readTimer = null, readFrame = null, reading = false, activeRead = null, readFailures = 0;
-  let confirmedRead = '0', readRejected = false, liveCaughtUp = !earlier;
+  let confirmedRead = '0', readRejected = false, liveCaughtUp = false;
   const rows = new Set(Array.from(table.querySelectorAll('[data-archive-id]'), row => row.dataset.archiveId));
   const outcomes = new Map(), recoveries = new Set();
   const registerOutcomes = root => root.querySelectorAll('[data-submission-id]').forEach(node => {
@@ -701,7 +634,8 @@ namespace SudaGureum
   const show = value => { feedback.textContent = value; };
   const unknown = 'Send outcome unknown';
   const stop = () => {
-    stopped = true; available = false; clearTimeout(readTimer);
+    stopped = true; available = false; clearTimeout(readTimer); clearTimeout(lookupTimer);
+    if (lookupRequest) lookupRequest.abort();
     if (readFrame !== null) cancelAnimationFrame(readFrame);
     if (activeRead) activeRead.abort();
     updateSend();
@@ -814,7 +748,7 @@ namespace SudaGureum
       show(result.state === 'unknown' ? unknown + (result.detail && result.detail !== unknown ? '. ' + result.detail : '') : result.detail || 'Send failed');
       retainAttempt(attempt);
     }
-    pending = null; save(); updateSend();
+    pending = null; clearTimeout(lookupTimer); checkSubmission.hidden = true; save(); updateSend();
   };
   draft.addEventListener('input', () => { ++revision; save(); });
   document.querySelectorAll('[data-recover-id]').forEach(button => {
@@ -828,23 +762,33 @@ namespace SudaGureum
     });
   });
   const lookupPending = async () => {
+    clearTimeout(lookupTimer);
     if (stopped || posting || lookingUp || !pending) return;
-    const id = pending.id; lookingUp = true;
+    const id = pending.id; lookingUp = true; checkSubmission.hidden = true;
+    const controller = new AbortController(); lookupRequest = controller;
+    const deadline = setTimeout(() => controller.abort(), 15000);
     try {
-      const result = await readResult(await fetch('/submission?' + new URLSearchParams({channel, id}), {cache: 'no-store'}));
-      if (!stopped) settle(result);
+      const result = await readResult(await fetch('/submission?' + new URLSearchParams({channel, id}),
+        {cache: 'no-store', signal: controller.signal}));
+      if (!stopped) { lookupFailures = 0; settle(result); }
     } catch (error) {
-      if (!stopped && error.status === 404 && pending?.id === id) {
-        show(unknown + '. The submitted text is retained.'); retainAttempt(pending); pending = null; save(); updateSend();
+      if (!stopped && pending?.id === id) {
+        show(unknown + '. The submitted text is retained.');
+        if (error.status === 404) { retainAttempt(pending); pending = null; save(); updateSend(); }
+        else if (++lookupFailures < 3) lookupTimer = setTimeout(lookupPending, 1500 * 2 ** (lookupFailures - 1));
+        else checkSubmission.hidden = false;
       }
-    } finally { lookingUp = false; }
+    } finally {
+      clearTimeout(deadline); if (lookupRequest === controller) lookupRequest = null; lookingUp = false;
+    }
   };
+  checkSubmission.onclick = () => { lookupFailures = 0; lookupPending(); };
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (pending || stopped || !available) return;
     const bytes = crypto.getRandomValues(new Uint8Array(16));
     pending = {id: Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''), text: draft.value, revision};
-    posting = true; save(); updateSend(); show('Sending…');
+    posting = true; lookupFailures = 0; checkSubmission.hidden = true; save(); updateSend(); show('Sending…');
     try {
       const result = await readResult(await fetch('/send', {method: 'POST', cache: 'no-store',
         body: new URLSearchParams({channel, id: pending.id, text: pending.text, csrf: form.elements.csrf.value})}));
@@ -887,7 +831,9 @@ namespace SudaGureum
       if (gap.after_message === '0') item.firstChild.textContent += 'Before the first archived message.';
       else {
         const link = node('a', 'Messages before this ' + (gap.reason === 'planned_absence' ? 'absence' : 'interruption'));
-        link.href = '/history?' + new URLSearchParams({channel, before: String(BigInt(gap.after_message) + 1n)}); item.append(link);
+        const query = {channel};
+        if (gap.after_message !== '9223372036854775807') query.before = String(BigInt(gap.after_message) + 1n);
+        link.href = '/history?' + new URLSearchParams(query); item.append(link);
       }
       gaps.set(gap.id, item); gapList.append(item);
     }
@@ -1339,6 +1285,7 @@ namespace SudaGureum
             {
                 json.StartObject();
                 writeServerLabel(json, server);
+                json.Key("edit_revision"); json.String(server.editRevision_);
                 if(includeSettings)
                 {
                     json.Key("settings"); json.StartObject();
@@ -1423,7 +1370,8 @@ namespace SudaGureum
 
         std::string serverListRowHtml(const User::Server &server, const UserContext &context)
         {
-                std::string rows = "<li data-server-key=\"" + htmlText(server.name_) + "\"><h3>" + serverLabelHtml(server) +
+                std::string rows = "<li data-server-key=\"" + htmlText(server.name_) + "\" data-edit-revision=\"" +
+                    htmlText(server.editRevision_) + "\"><h3>" + serverLabelHtml(server) +
                     "</h3><p data-endpoint>" + htmlText(server.host_) + ":" + std::to_string(server.port_) +
                     (server.ssl_ ? " (TLS)" : " (plain TCP)") + "</p><p>Preferred nickname: <span data-preferred-nick>" +
                     htmlText(server.nicknames_.front()) + "</span></p><p>" +
@@ -1555,6 +1503,7 @@ namespace SudaGureum
                 "<p id=\"channel-feedback\" role=\"status\"></p>"
                 "<p id=\"send-status\" role=\"status\" aria-live=\"polite\"></p></form>"
                 "<button id=\"recover-attempt\" type=\"button\" hidden>Restore submitted text for editing</button>"
+                "<button id=\"check-submission\" type=\"button\" hidden>Check saved send result</button>"
                 "<div id=\"updated-attempts\" aria-live=\"polite\"></div>"
                 "<noscript><p>Enable JavaScript to send a message.</p></noscript></section>"
                 "<script src=\"/history.js\" defer></script>";

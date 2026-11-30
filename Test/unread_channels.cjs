@@ -3,12 +3,13 @@ const readline = require('node:readline');
 const {chromium} = require('playwright');
 const {expect: baseExpect} = require('playwright/test');
 const {holdResponse} = require('./hold_response.cjs');
+const {readySocket, lastFrame, replayFrame} = require('./hold_socket.cjs');
+const {watchLiveView} = require('./live_view.cjs');
 
 const expect = baseExpect.configure({timeout: 15000});
 const replies = readline.createInterface({input: process.stdin});
 const input = replies[Symbol.asyncIterator]();
 const origin = 'https://localhost:44444';
-const updates = '/unread-channels/updates';
 
 async function fixture(command) {
     console.log(command);
@@ -42,18 +43,16 @@ async function liveChanges(list, row, first, second) {
     await expect(row(second).getByRole('link')).toHaveText('B & <friends> / #dev');
     await expect(row(second).getByRole('link')).toBeFocused();
     const reader = await list.context().newPage();
-    const oldPoll = await holdResponse(list, updates);
-    await oldPoll.ready();
+    const oldSnapshot = await lastFrame(list, 'account.open');
     try {
         await reader.goto(origin + '/history?channel=' + second);
         await reader.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
         await expect(row(second)).toHaveCount(0);
         await watchRows(list, second);
     } finally {
-        await oldPoll.release();
+        await replayFrame(list, {type: 'event', event: 'account.batch', data: oldSnapshot.data});
     }
-    await list.waitForResponse(origin + updates);
-    assert.ok(!(await list.evaluate(() => window.rowChanges)).includes('added'), 'Delayed poll restored a cleared channel');
+    assert.ok(!(await list.evaluate(() => window.rowChanges)).includes('added'), 'Delayed account snapshot restored a cleared channel');
 
     const oldRead = await holdResponse(reader, '/read');
     await fixture('message acknowledged by delayed response');
@@ -65,8 +64,9 @@ async function liveChanges(list, row, first, second) {
         await fixture('message newer than acknowledgement');
         await expect(row(second).locator('[data-count]')).toHaveAttribute('data-count', '1');
         await watchRows(list, second);
+        await reader.evaluate(() => { window.lateReadApplied = new Promise(resolve => document.addEventListener('sudagureum:unread', resolve, {once: true})); });
         await oldRead.release();
-        await list.waitForResponse(origin + updates);
+        await reader.evaluate(() => window.lateReadApplied);
         assert.ok(!(await list.evaluate(() => window.rowChanges)).includes('removed'), 'Delayed read cleared a newer message');
         await expect(row(first).locator('[data-count]')).toHaveAttribute('data-count', '2');
     } finally {
@@ -77,7 +77,7 @@ async function liveChanges(list, row, first, second) {
     await reader.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await expect(list.locator('#unread-list li')).toHaveCount(0);
     await expect(list.locator('#unread-empty')).toBeVisible();
-    console.error('PASS: two tabs, returning unread channels, delayed poll and delayed acknowledgement');
+    console.error('PASS: two tabs, returning unread channels, delayed account snapshot and delayed acknowledgement');
 }
 
 async function run() {
@@ -86,11 +86,13 @@ async function run() {
     try {
         const context = await browser.newContext({ignoreHTTPSErrors: true, viewport: {width: 1200, height: 1400}});
         const page = await context.newPage();
+        const quiet = await watchLiveView(page);
         await page.goto(origin + '/channels');
         await page.getByLabel('User ID').fill(process.env.SUDA_TEST_USER);
         await page.getByLabel('Password').fill(process.env.SUDA_TEST_PASSWORD);
         await page.getByRole('button', {name: 'Sign in'}).click();
         await page.getByRole('link', {name: 'Unread channels', exact: true}).click();
+        await quiet();
         const row = id => page.locator('#unread-list [data-channel-id="' + id + '"]');
         await expect(row(first).getByRole('link')).toHaveText(name + ' / #dev');
         await expect(row(second).getByRole('link')).toHaveText('Network B / #dev');
@@ -105,7 +107,7 @@ async function run() {
         const history = await row(second).getByRole('link').getAttribute('href');
         await page.goto(origin + history + '&before=' + latest);
         await expect(page.locator('tbody')).toContainText('first on B');
-        await page.waitForResponse(response => response.url().includes('/updates?'));
+        await readySocket(page);
         await page.getByRole('link', {name: 'Unread channels', exact: true}).click();
         await expect(row(second).locator('[data-count]')).toHaveAttribute('data-count', '3');
         await row(second).getByRole('link').click();

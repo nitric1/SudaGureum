@@ -39,7 +39,7 @@ Startup checks existing account and archive schemas before opening IRC or HTTPS.
 
 ## Conversation API
 
-Authenticated WSS discovery is available at `/ws`. See the [client reference](Docs/conversation-api.md) for the protocol and independent Python client.
+Authenticated WSS account and conversation subscriptions are available at `/ws`. See the [client reference](Docs/conversation-api.md) for the protocol and independent Python client.
 
 ## Testing
 
@@ -75,6 +75,7 @@ python -B Test/stage5_reconnect.py <executable>
 python -B Test/stage5_history.py <executable>
 python -B Test/http_connections.py <executable>
 python -B Test/conversation_wss.py <executable> --native-check x64/WebSocketCheck/Release/WebSocketCheck.exe
+python -B Test/account_wss.py <executable>
 python -B Test/stage1_send.py <executable>
 python -B Test/stage1_echo.py <executable>
 python -B Test/stage2_availability.py <executable>

@@ -10,6 +10,10 @@ async function watchSocket(page) {
                 super(...args);
                 probe.connections.push(this);
                 const operations = new Map();
+                this.addEventListener('open', event => {
+                    // Chrome's offline emulation can still complete a loopback WSS upgrade.
+                    if (probe.outage) { event.stopImmediatePropagation(); this.close(); }
+                });
                 this.send = data => {
                     const request = JSON.parse(data);
                     operations.set(request.id, request.op);
@@ -18,6 +22,7 @@ async function watchSocket(page) {
                 this.addEventListener('message', event => {
                     // Replay uses dispatchEvent, so it must not replace the captured network frame.
                     if (!event.isTrusted) return;
+                    if (probe.outage) { event.stopImmediatePropagation(); return; }
                     const frame = JSON.parse(event.data);
                     const name = frame.event || operations.get(frame.id);
                     if (!name) return;
