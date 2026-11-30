@@ -107,3 +107,9 @@ Run the [seven product scenarios](product-plan-0.5.md#acceptance-criteria) on on
 | 5. End a web session | 1–5 | Idle sockets close on logout and expiry, queued updates stop, commands lose access and both IRC connections keep collecting. |
 | 6. Use the API independently | 1–5 | Standalone client transcript covering discovery through recovery, typed errors and a fresh-state response. |
 | 7. Notify once | 3, 5, 6 | One notification across tabs and replay, correct message on click, mention still accessible with permission denied. |
+
+The [upgrade scenario](../Test/release_upgrade.py) creates its fixtures by running a 0.4 executable. Two peers send traffic to identically named channels. The 0.5 executable reopens the databases and serves the saved conversations to [two Chrome tabs](../Test/release_upgrade.cjs) and an independent WSS client. The scenario checks the original credentials, schemas, submission identity and read position, interrupts an in-flight send on one IRC network, and verifies that both networks continue collecting through logout and session expiry.
+
+The [browser recovery suite](../Test/stage3_browser.py) checks idle traffic, pending replies, drafts and scroll positions. The [conversation API suite](../Test/conversation_wss.py) covers the snapshot boundary and paged replay. The [notification suite](../Test/mention_notifications.py) counts native Chrome notification requests across tabs and invokes the click handler to verify the destination.
+
+All seven product scenarios passed on one x64 Release build. The sequential run passed all 50 integration, browser and native test invocations, including the upgrade from databases written by 0.4.

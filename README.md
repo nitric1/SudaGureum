@@ -131,6 +131,12 @@ python -B Test/mentions.py <executable> --browser-channel chrome
 python -B Test/mention_notifications.py <executable> --browser-channel chrome
 ```
 
+To check compatibility with 0.4, supply the current executable and a 0.4 executable. The fixture uses the older program to create an account, two servers with identically named channels, history, a tracked send and a saved read position. It then opens those same databases with the current program.
+
+```text
+python -B Test/release_upgrade.py <executable> --previous-executable <0.4-executable> --browser-channel chrome
+```
+
 ## Plans
 
 See the [0.1 product plan](Docs/product-plan-0.1.md) and [implementation plan](Docs/implementation-plan-0.1.md).
