@@ -104,7 +104,7 @@ Run the [seven product scenarios](product-plan-0.5.md#acceptance-criteria) on on
 | 2. Recover a conversation | 2, 4 | Chrome reports three recovered incoming messages while preserving an older passage and draft. At the live end it reports 107 across multiple batches. History resumes after navigation and through the persisted-page lifecycle. IRC collection remains continuous during a web outage. |
 | 3. Resolve an interrupted send | 2, 5 | One peer receipt, stored outcome and reply, retained uncertain text without retransmission. |
 | 4. Keep views consistent | 2–5 | Held delivery and send result stay in their conversation, and both tabs agree on unread and mention state. |
-| 5. End a web session | 1–5 | Idle sockets close on logout and expiry, queued updates stop, commands lose access and both IRC connections keep collecting. |
+| 5. End a web session | 1–5 | After logout and after expiry, old sockets close and receive no new private updates. Valid send and read commands on those connections leave the IRC transcript, submission records and saved read position unchanged. Both IRC connections keep collecting. |
 | 6. Use the API independently | 1–5 | Standalone client transcript covering discovery through recovery, typed errors and a fresh-state response. |
 | 7. Notify once | 3, 5, 6 | Concurrent opt-ins stay enabled. A focused conversation suppresses notifications even while its tab reconnects. Other eligible mentions notify once, open the exact message on click and remain listed with notifications disabled or permission denied. |
 

@@ -41,15 +41,43 @@ def wait_archived(archive, text):
 
 def verify_collection_after_session(end, base, context, values, archive, conversations):
     cookie = sign_in(base, values["user_id"], PASSWORD, context)
-    idle = Client(base, cookie, context)
-    check(idle.command("catalog.list")["type"] == "result", "Idle client could not discover channels")
-    if end == "logout":
-        sign_out(cookie)
-    expect_closed(idle)
-    for server, _, peer in conversations:
-        text = f"{server} after {end}"
-        peer.send(text)
-        wait_archived(archive, text)
+    (first_server, first, peer_a), (second_server, second, _) = conversations
+    attempt = uuid.uuid4().hex
+    with ExitStack() as stack:
+        clients = []
+        for _ in range(3):
+            client = Client(base, cookie, context)
+            stack.callback(client.dispose)
+            clients.append(client)
+        idle, sender, reader = clients
+        check(idle.command("catalog.list")["type"] == "result", "Idle client could not discover channels")
+        opened(reader, "old-view", second_server, second, end)
+        with closing(sqlite3.connect(archive)) as db:
+            saved_read = db.execute("SELECT readPosition FROM Channel WHERE idx=?", (second,)).fetchone()[0]
+        if end == "logout":
+            sign_out(cookie)
+        expect_closed(idle)
+        for server, _, peer in conversations:
+            text = f"{server} after {end}"
+            peer.send(text)
+            wait_archived(archive, text)
+        displayed = row_id(archive, f"{second_server} after {end}")
+        check(int(displayed) > saved_read, "Fixture needs a message beyond the saved read position")
+        for client, operation, params in (
+            (sender, "submission.send", dict(server=first_server, channel=first, id=attempt, text=attempt)),
+            (reader, "conversation.read", dict(server=second_server, channel=second, displayed=displayed)),
+        ):
+            try:
+                client.send_request("after-" + end, operation, params=params)
+            except (ConnectionError, ssl.SSLEOFError):
+                pass
+            expect_closed(client)
+        with closing(sqlite3.connect(archive)) as db:
+            check(db.execute("SELECT readPosition FROM Channel WHERE idx=?", (second,)).fetchone()[0] == saved_read,
+                  f"Read position advanced after {end}")
+            check(not db.execute("SELECT 1 FROM OutgoingSubmission WHERE submissionId=?", (attempt,)).fetchone(),
+                  f"A submission was reserved after {end}")
+        check(not any(line.endswith(" :" + attempt) for line in peer_a.transcript), f"IRC send escaped {end}")
     with closing(Client(base, sign_in(base, values["user_id"], PASSWORD, context), context)) as fresh:
         for server, channel, _ in conversations:
             history = opened(fresh, "history-" + channel, server, channel, "after-" + end)
