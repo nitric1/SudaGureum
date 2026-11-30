@@ -6,6 +6,7 @@
 #include "Configure.h"
 #include "Default.h"
 #include "Log.h"
+#include "Session.h"
 #include "Utility.h"
 #include "WebSocketServer.h"
 
@@ -449,6 +450,7 @@ namespace SudaGureum
     HttpServer::HttpServer(uint16_t port, bool ssl)
         : ssl_(ssl)
         , acceptor_(ioc_)
+        , sessionExpiryTimer_(ioc_)
     {
         try
         {
@@ -518,6 +520,18 @@ namespace SudaGureum
         {
             acceptNext();
         }
+        scheduleSessionExpiry();
+    }
+
+    void HttpServer::scheduleSessionExpiry()
+    {
+        sessionExpiryTimer_.expires_after(std::chrono::seconds(1));
+        sessionExpiryTimer_.async_wait([this](const std::error_code &ec)
+        {
+            if(ec) return;
+            UserSessions::instance().expire();
+            scheduleSessionExpiry();
+        });
     }
 
     void HttpServer::acceptNext()

@@ -87,6 +87,7 @@ namespace SudaGureum
     private:
         void acceptNext();
         void acceptNextSsl();
+        void scheduleSessionExpiry();
 
     private:
         void handleAccept(const std::error_code &ec);
@@ -98,6 +99,7 @@ namespace SudaGureum
         std::shared_ptr<asio::ssl::context> ctx_;
         std::shared_ptr<HttpConnection> nextConn_;
         std::unordered_map<std::string, ResourceProcessorFunc> processors_;
+        asio::steady_timer sessionExpiryTimer_;
 
         friend class HttpConnection;
         friend class WebSocketConnection;

@@ -12,10 +12,11 @@ import ssl
 import subprocess
 import tempfile
 import threading
+import time
 from urllib.parse import urlencode
 
 from stage1_integration import certificate, check, config_text, launch, signal_child, write_config
-from stage2_integration import MappingIrc, ping
+from stage2_integration import MappingIrc, eventually, ping, rows, sender
 from stage3_setup import PASSWORD, accounts, setup
 
 
@@ -173,6 +174,38 @@ def auth_case(executable, directory, openssl):
     print("      concurrent lookup/logout, cross-session isolation, restart invalidation, secret-free logs and IRC PING")
 
 
+def expiry_case(executable, directory, certificates):
+    irc = MappingIrc()
+    values = config_text(directory, irc.port, False, "Expiry", "#expiry")
+    values.update(web_session_lifetime_sec="4", ssl_certificate_file=str(certificates / "cert.pem"),
+                  ssl_private_key_file=str(certificates / "key.pem"))
+    write_config(directory / "test.conf", values)
+    check(setup(executable, directory, PASSWORD + "\n" + PASSWORD + "\n").returncode == 0, "Setup failed")
+    archive = Path(values["data_path"]) / "Archive.db"
+    try:
+        with web_server(executable, directory, irc, values) as conn:
+            first = login(values)
+            check(signed_in(first), "New session was unusable")
+            with sender(irc, "Peer") as send:
+                send("#expiry", "before session expiry")
+                time.sleep(2.5)
+                other = login(values)
+                eventually(lambda: not signed_in(first), "Session did not expire")
+                check(signed_in(other), "Expiry revoked another session")
+                check(request(path="/history", cookie=first)[0] == 303, "Expired session could read history")
+                check(request("POST", "/read", {"csrf": "expired", "channel": "1", "displayed": "1"}, first)[0] == 401,
+                      "Expired session retained mutation access")
+                send("#expiry", "after session expiry")
+                sign_out(other)
+                check(not signed_in(other), "Explicit logout no longer works")
+                check(signed_in(login(values)), "Signing in again did not restore access")
+                eventually(lambda: len(rows(archive)) == 2, "Session revocation interrupted IRC archiving")
+            ping(irc, conn, values["irc_nickname"], "expiry-finished")
+    finally:
+        irc.close()
+    print("PASS: HTTPS expiry removes reads and mutations, isolated sessions, logout/re-sign-in and continuous IRC archive")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("executable", type=Path)
@@ -184,6 +217,9 @@ def main():
         directory = Path(temporary)
         executable = args.executable.resolve()
         auth_case(executable, directory, args.openssl)
+        expiry = directory / "expiry"
+        expiry.mkdir()
+        expiry_case(executable, expiry, directory)
         limits = directory / "limits"
         limits.mkdir()
         irc = MappingIrc()

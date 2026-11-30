@@ -10,6 +10,7 @@ namespace SudaGureum
         std::string userId_;
         std::string csrfToken_;
         std::string unreadScope_; // Public cross-tab scope; never accepted for authentication or mutations.
+        std::chrono::steady_clock::time_point expiresAt_;
     };
 
     typedef boost::multi_index_container<
@@ -27,13 +28,20 @@ namespace SudaGureum
         std::string generateSessionKey();
 
     public:
+        using Clock = std::function<std::chrono::steady_clock::time_point()>;
+        explicit UserSessions(Clock clock = [] { return std::chrono::steady_clock::now(); });
+        void setLifetime(std::chrono::seconds lifetime);
         UserSession alloc(std::string userId);
         std::optional<UserSession> get(const std::string &sessionKey);
         bool remove(const std::string &sessionKey);
+        void expire();
 
     private:
+        bool revoke(const std::string &sessionKey); // Caller holds sessionsLock_.
         std::mutex sessionsLock_;
         UserSessionSet sessions_;
+        Clock clock_;
+        std::chrono::seconds lifetime_{std::chrono::hours(24)};
 
         friend class Singleton<UserSessions>;
     };

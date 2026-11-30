@@ -1681,6 +1681,8 @@ namespace SudaGureum
             UserDB::checkExistingSchema();
             ArchiveDB::instance();
             IrcClientPool pool;
+            UserSessions::instance().setLifetime(std::chrono::seconds(
+                Configure::instance().getAs<int64_t>("web_session_lifetime_sec", 86400)));
             HttpServer server(44444, true);
             registerHttpResourceProcessors(server);
 

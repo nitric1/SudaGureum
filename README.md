@@ -19,6 +19,8 @@ Account setup prompts for a password; do not put it in command arguments or conf
 
 Open `https://localhost:44444/`, or use your server's hostname remotely. Use a certificate trusted by the browser. Stop with Ctrl+C, Ctrl+Break on Windows, or SIGTERM on systems that support it.
 
+Web sessions expire 24 hours after sign-in, without renewal from activity. Set `web_session_lifetime_sec` to a lifetime from 1 to 31536000 seconds to override this. Expiry and logout revoke the session on the server. Sign in again to continue. Restarting the process also invalidates sessions. IRC collection continues independently.
+
 ## Data
 
 The configured `data_path` contains `User.db` for the web account and `Archive.db` for IRC server profiles, channels and their history. On first startup for the configured user, the IRC settings supply the first server and channel. Later starts use the saved connection settings and channel choices. Keep `user_id` stable to access the same conversations. IRC text uses UTF-8.
@@ -93,6 +95,8 @@ python -B Test/stage1_transport.py x64/IrcSend/Debug/IrcSend.exe
 ```
 
 Substitute `Release` for `Debug` when using a Release build.
+
+For deterministic session expiry checks with a controlled clock, build and run `Test/SessionCheck.vcxproj` using the same configuration. The executable is `x64/SessionCheck/Debug/SessionCheck.exe`.
 
 To exercise the signed-in page in a real browser, make the Node.js `playwright` package available to Node and run the browser suite with an installed Chrome browser:
 
