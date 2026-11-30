@@ -16,6 +16,7 @@ Place angle-bracket includes (`#include <...>`) used by the SudaGureum applicati
 
 ## Commit scope and verification
 
+- Start each commit subject with a capitalized English verb in the imperative mood. Omit Conventional Commit prefixes such as `feat:` and `fix:`.
 - Each implementation commit should complete the smallest feature or fix that can be built and tested independently. Include the caller changes and tests needed for that behavior in the same commit.
 - Split a plan item into separate commits when it contains behaviors that can be verified independently. Checking out any commit must give a working build with all features delivered up to that point accessible through their normal entry points. Each commit must stand on its own, including when later commits and unstaged files are absent.
 - Before each implementation commit, build the project from the sources that will be committed. Run the relevant tests or exercise the changed behavior and any existing behavior it affects. If a check fails, fix the issue and repeat the check before committing.
