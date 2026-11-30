@@ -1,11 +1,13 @@
 const {chromium} = require('playwright');
 const {expect} = require('playwright/test');
+const {watchSocket, readySocket, holdSocketFrame} = require('./hold_socket.cjs');
 
 async function run() {
     const browser = await chromium.launch({channel: process.argv[2]});
     try {
         const context = await browser.newContext({ignoreHTTPSErrors: true});
         const page = await context.newPage();
+        await watchSocket(page);
         await page.goto('https://localhost:44444/channels');
         await page.getByLabel('User ID').fill(process.env.SUDA_TEST_USER);
         await page.getByLabel('Password').fill(process.env.SUDA_TEST_PASSWORD);
@@ -19,24 +21,17 @@ async function run() {
         await expect(page.locator('#send')).toBeEnabled();
         await expect(page.locator('#draft')).toHaveValue('');
 
-        let release, sent;
-        const hold = new Promise(resolve => { release = resolve; });
-        const submitted = new Promise(resolve => { sent = resolve; });
-        await page.route('**/send', async route => {
-            const response = await route.fetch();
-            sent();
-            await hold;
-            await route.fulfill({response});
-        }, {times: 1});
+        await readySocket(page);
+        const held = await holdSocketFrame(page, 'submission.send');
         await page.locator('#draft').fill('message in new channel');
         await page.locator('#send').click();
         try {
-            await submitted;
+            await held.ready();
             await channel('#send').click();
             await expect(page.locator('#draft')).toHaveValue('keep this draft');
             await expect(page.locator('tbody')).not.toContainText('message in new channel');
         } finally {
-            release();
+            await held.release();
         }
         await channel('#browser').click();
         await expect(page.locator('tbody pre').filter({hasText: 'message in new channel'})).toHaveCount(1);

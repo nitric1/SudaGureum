@@ -186,6 +186,12 @@ namespace SudaGureum
     void WebSocketConnection::dispatch(const SudaGureumRequest &request)
     {
         if(closing_ || !validSession()) return;
+        if(request.valid_ && (request.operation_ == "submission.send" || request.operation_ == "submission.get"))
+        {
+            try { submissionRequest(request); }
+            catch(const std::exception &) { error(request, "unavailable"); }
+            return;
+        }
         if(request.valid_ && request.operation_ == "account.open")
         {
             try { openAccount(request); }
@@ -250,6 +256,54 @@ namespace SudaGureum
         }
         json.EndObject();
         if(validSession()) queue(WebSocketFrameOpcode::Text, std::vector<uint8_t>(buffer.GetString(), buffer.GetString() + buffer.GetSize()));
+    }
+
+    void WebSocketConnection::submissionRequest(const SudaGureumRequest &request)
+    {
+        rapidjson::Document envelope;
+        if(request.parameters_.empty() || envelope.Parse<rapidjson::kParseIterativeFlag>(request.parameters_.c_str()).HasParseError())
+        { error(request, "invalid_request"); return; }
+        const auto &params = envelope["params"];
+        const bool sending = request.operation_ == "submission.send";
+        std::set<std::string> fields;
+        for(auto member = params.MemberBegin(); member != params.MemberEnd(); ++member)
+            if(!fields.emplace(member->name.GetString(), member->name.GetStringLength()).second || !member->value.IsString())
+            { error(request, "invalid_request"); return; }
+        auto expected = std::set<std::string>{"server", "channel", "id"};
+        if(sending) expected.insert("text");
+        if(fields != expected) { error(request, "invalid_request"); return; }
+        auto value = [&](const char *key) { return std::string(params[key].GetString(), params[key].GetStringLength()); };
+        int64_t channelId = 0;
+        const auto id = value("id"), serverName = value("server");
+        if(serverName.empty() || !counter(params["channel"], channelId) || channelId <= 0 || !Submission::validId(id))
+        { error(request, "invalid_request"); return; }
+        auto user = Users::instance().user(session_.userId_);
+        const auto servers = user->servers();
+        const auto server = servers.find(serverName);
+        if(server == servers.end() || server->name_ != serverName) { error(request, "conversation_not_found"); return; }
+        const auto channel = std::ranges::find(server->catalog_.channels_, channelId, &ChannelRecord::id_);
+        if(channel == server->catalog_.channels_.end()) { error(request, "conversation_not_found"); return; }
+        std::optional<Submission> submission;
+        if(sending)
+        {
+            const auto text = value("text");
+            if(!Submission::validText(channel->channel_, text))
+            { error(request, "invalid_content"); return; }
+            // The transport validates UTF-8. Resolve ownership and recheck revocation before reserving any send.
+            if(!validSession()) return;
+            const auto reserved = user->submit(*server, *channel, id, text);
+            if(reserved.conflict_) { error(request, "submission_conflict"); return; }
+            submission = reserved.submission_;
+        }
+        else submission = user->submission(serverName, channel->channel_, id);
+        if(!submission) { error(request, "submission_not_found"); return; }
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+        json.StartObject();
+        json.Key("server"); json.String(serverName);
+        json.Key("channel"); json.String(std::to_string(channelId));
+        submission->writeResult(json);
+        json.EndObject(); result(request, {buffer.GetString(), buffer.GetSize()});
     }
 
     void WebSocketConnection::error(const SudaGureumRequest &request, const char *code)

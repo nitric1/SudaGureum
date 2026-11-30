@@ -10,6 +10,7 @@ async function run() {
     try {
         const context = await browser.newContext({ignoreHTTPSErrors: true});
         const page = await context.newPage();
+        await watchSocket(page);
         const [name, value] = process.env.SUDA_TEST_SESSION.split('=');
         await context.addCookies([{name, value, url: origin, secure: true, httpOnly: true}]);
         await page.goto(origin + '/servers');
@@ -93,23 +94,16 @@ async function run() {
         await expect(page.locator('#draft')).toHaveValue('');
         await expect(page.locator('tbody')).toContainText('only on B');
         await page.locator('#draft').fill('browser send on B');
-        let release, accepted;
-        const hold = new Promise(resolve => { release = resolve; });
-        const sent = new Promise(resolve => { accepted = resolve; });
-        await page.route('**/send', async route => {
-            const response = await route.fetch();
-            accepted({status: response.status(), id: new URLSearchParams(route.request().postData()).get('id')});
-            await hold;
-            await route.fulfill({response}).catch(() => {});
-        });
+        await readySocket(page);
+        const heldSend = await holdSocketFrame(page, 'submission.send');
         await page.locator('#send').click();
-        const submission = await sent;
-        expect([200, 202]).toContain(submission.status);
+        await heldSend.ready();
+        const submission = await page.evaluate(() => window.socketProbe.latest['submission.send'].data);
         try {
             await select(first);
             await expect(page.locator('#draft')).toHaveValue('draft for A');
         } finally {
-            release();
+            await heldSend.release();
         }
         await expect(page.locator('tbody')).not.toContainText('browser send on B');
         await select(second);

@@ -31,22 +31,15 @@ const arrivals = page => page.getByRole('button', {name: /new messages/i});
 async function exchange(page) {
     const send = page.locator('#send');
     await page.locator('#draft').fill('A from browser');
-    // Hold the POST response until the user has pressed Send a second time.
-    let release;
-    const held = new Promise(resolve => { release = resolve; });
-    await page.route('**/send', async route => {
-        const response = await route.fetch();
-        await held;
-        await route.fulfill({response});
-    }, {times: 1});
+    await readySocket(page);
+    const held = await holdSocketFrame(page, 'submission.send');
     await send.click();
     try {
+        await held.ready();
         await expect(send).toBeDisabled();
         await send.evaluate(button => button.click());
         assert.equal(await fixture('receipt', 'A from browser'), 1);
-    } finally {
-        release();
-    }
+    } finally { await held.release(); }
     await fixture('messages', 'B from peer');
     await expect(text(page, 'B from peer')).toHaveCount(1);
     await expect(page.locator('#send-status')).toHaveText('Sent to IRC.');
@@ -112,44 +105,42 @@ async function failures(page) {
     await expect(draft).toHaveValue('moderated reply');
     await expect(rows(page).filter({hasText: 'moderated reply'})).toContainText(/moderated.*moderated/is);
 
-    // Lose the POST response after the server receives it, and hold result reads across the loss.
+    // Lose the WSS result after IRC received it. Conversation delivery is lost with it.
     await draft.fill('interrupted reply');
-    let disconnected = true;
-    const interruptRead = route => disconnected ? route.abort('internetdisconnected') : route.continue();
     await page.evaluate(() => { window.socketProbe.drop = 'conversation.batch'; });
-    await page.route('**/submission?**', interruptRead);
-    await page.route('**/send', async route => {
-        await route.fetch();
-        await route.abort('internetdisconnected');
-    }, {times: 1});
+    const held = await holdSocketFrame(page, 'submission.send');
     await send.click();
-    await expect(page.locator('#send-status')).toContainText(/outcome unknown/i);
-    await expect(draft).toHaveValue('interrupted reply');
+    await held.ready();
     assert.equal(await fixture('receipt', 'interrupted reply'), 1);
-    disconnected = false;
-    // A fresh subscription must recover the saved send result without posting it again.
     await page.evaluate(() => {
-        window.socketProbe.drop = null;
+        window.socketProbe.outage = true;
         window.socketProbe.connections.at(-1).close();
     });
+    await expect(page.locator('#send-status')).toContainText(/outcome unknown/i);
+    await expect(draft).toHaveValue('interrupted reply');
+    await fixture('messages', 'reply during interrupted send');
+    await page.evaluate(() => { window.socketProbe.drop = null; window.socketProbe.outage = false; });
     await expect(draft).toHaveValue('');
     await expect(text(page, 'interrupted reply')).toHaveCount(1);
+    await expect(text(page, 'reply during interrupted send')).toHaveCount(1);
     assert.equal((await fixture('writes')).filter(line => line === 'PRIVMSG #send :interrupted reply').length, 1);
-    await page.unroute('**/submission?**', interruptRead);
+    assert.ok(await page.evaluate(() => window.socketProbe.requests.some(r => r.op === 'submission.get')));
 
-    // Neither a lost POST nor a transient lookup error generates a conversation event.
-    // A quiet, healthy socket must still allow the saved attempt to be reconciled.
+    // A failed reservation and one temporary lookup failure on a quiet healthy socket retain text.
     const connections = await page.evaluate(() => window.socketProbe.connections.length);
     await draft.fill('lost before reaching the server');
-    await page.route('**/send', route => route.abort('connectionreset'), {times: 1});
-    await page.route('**/submission?**', route => route.fulfill({status: 503, json: {error: 'Unavailable'}}), {times: 1});
-    const missing = page.waitForResponse(r => new URL(r.url()).pathname === '/submission' && r.status() === 404);
+    await page.evaluate(() => {
+        window.socketProbe.errors['submission.send'] = ['unavailable'];
+        window.socketProbe.errors['submission.get'] = ['unavailable'];
+    });
     await send.click();
-    await missing;
+    await expect.poll(() => page.evaluate(() => window.socketProbe.latest['submission.get']?.error?.code))
+        .toBe('submission_not_found');
     await expect(send).toBeEnabled();
     await expect(draft).toHaveValue('lost before reaching the server');
     assert.equal(await page.evaluate(() => window.socketProbe.connections.length), connections);
     assert.ok(!(await fixture('writes')).includes('PRIVMSG #send :lost before reaching the server'));
+
 }
 
 async function disconnectWeb(page) {

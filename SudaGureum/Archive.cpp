@@ -6,9 +6,35 @@
 #include "DB.h"
 #include "Default.h"
 #include "User.h"
+#include "Utility.h"
 
 namespace SudaGureum
 {
+    bool Submission::validId(const std::string &id)
+    {
+        return id.size() == 32 && std::ranges::all_of(id, [](char c)
+            { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+    }
+
+    bool Submission::validText(const std::string &channel, const std::string &text)
+    {
+        if(text.empty() || text.find_first_of(std::string("\0\r\n\x01", 4)) != std::string::npos ||
+            std::string("PRIVMSG ").size() + channel.size() + 2 + text.size() + 2 > 512) return false;
+        try { decodeUtf8(text); } catch(const std::exception &) { return false; }
+        return true;
+    }
+
+    void Submission::writeResult(rapidjson::Writer<rapidjson::StringBuffer> &json) const
+    {
+        json.Key("id"); json.String(id_);
+        json.Key("text"); json.String(text_);
+        json.Key("state"); json.String(state_ == Pending ? "pending" : state_ == Sent || state_ == AwaitingFeedback ? "sent" :
+            state_ == Failed ? "failed" : "unknown");
+        json.Key("feedback_pending"); json.Bool(state_ == AwaitingFeedback);
+        json.Key("detail"); json.String(error_);
+        json.Key("archive_id"); if(archiveId_) json.String(std::to_string(*archiveId_)); else json.Null();
+    }
+
     uint64_t Archive::observe(std::string server, std::string channel, std::function<void()> changed)
     {
         std::lock_guard<std::mutex> lock(observersLock_);

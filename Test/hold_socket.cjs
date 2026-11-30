@@ -4,7 +4,7 @@ const {expect} = require('playwright/test');
 async function watchSocket(page) {
     await page.addInitScript(() => {
         const NativeSocket = window.WebSocket;
-        const probe = window.socketProbe = {latest: {}, connections: [], hold: null};
+        const probe = window.socketProbe = {latest: {}, requests: [], connections: [], hold: null, errors: {}};
         window.WebSocket = class extends NativeSocket {
             constructor(...args) {
                 super(...args);
@@ -16,7 +16,15 @@ async function watchSocket(page) {
                 });
                 this.send = data => {
                     const request = JSON.parse(data);
+                    probe.requests.push(request);
                     operations.set(request.id, request.op);
+                    if (probe.errors[request.op]) {
+                        const code = probe.errors[request.op].shift();
+                        if (!probe.errors[request.op].length) delete probe.errors[request.op];
+                        setTimeout(() => this.dispatchEvent(new MessageEvent('message', {data: JSON.stringify({
+                            type: 'error', id: request.id, error: {code}})})), 0);
+                        return;
+                    }
                     super.send(data);
                 };
                 this.addEventListener('message', event => {

@@ -82,15 +82,7 @@ namespace SudaGureum
 
         void writeSubmission(rapidjson::Writer<rapidjson::StringBuffer> &json, const Submission &value)
         {
-            json.Key("id"); json.String(value.id_);
-            json.Key("text"); json.String(value.text_);
-            json.Key("state"); json.String(value.state_ == Submission::Pending ? "pending" :
-                value.state_ == Submission::Sent || value.state_ == Submission::AwaitingFeedback ? "sent" :
-                value.state_ == Submission::Failed ? "failed" : "unknown");
-            json.Key("feedback_pending"); json.Bool(value.state_ == Submission::AwaitingFeedback);
-            json.Key("detail"); json.String(value.error_);
-            json.Key("archive_id");
-            if(value.archiveId_) json.String(std::to_string(*value.archiveId_)); else json.Null();
+            value.writeResult(json);
         }
 
         void submissionResponse(HttpResponse &response, uint16_t status, const std::optional<Submission> &submission,
@@ -105,12 +97,6 @@ namespace SudaGureum
             webResponse(response, status, "");
             response.headers_["Content-Type"] = "application/json; charset=UTF-8";
             response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
-        }
-
-        bool validSubmissionId(const std::string &id)
-        {
-            return id.size() == 32 && std::ranges::all_of(id, [](char c)
-                { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
         }
 
         bool onlyParameters(const HttpRequest::Queries &parameters, const std::set<std::string, LessCaseInsensitive> &allowed)
@@ -217,8 +203,12 @@ namespace SudaGureum
   let epoch = null, unreadRevision = '0', probe = null, connectionVersion = 0;
   const emit = (name, detail) => document.dispatchEvent(new CustomEvent('sudagureum:' + name, {detail}));
   const status = text => emit('transport', text);
+  const cancelRequests = () => {
+    for (const request of requests.values()) if (typeof request !== 'string') request.reject(new Error('Live connection interrupted.'));
+    requests.clear();
+  };
   const stop = () => {
-    stopped = true; ++connectionVersion; clearTimeout(timer); requests.clear(); if (probe) probe.abort();
+    stopped = true; ++connectionVersion; clearTimeout(timer); cancelRequests(); if (probe) probe.abort();
     const old = socket; socket = null; if (old) old.close(1000);
   };
   const failSession = () => { expired = true; stop(); status('Session expired. Sign in again to continue.'); };
@@ -252,7 +242,7 @@ namespace SudaGureum
     const current = new WebSocket('wss://' + window.location.host + '/ws'); socket = current;
     current.onopen = () => {
       if (socket !== current || stopped) return;
-      failures = 0; requests.clear();
+      failures = 0; cancelRequests();
       for (const [kind, selected] of subscriptions) open(kind, selected);
       emit('connected', null);
     };
@@ -266,6 +256,17 @@ namespace SudaGureum
         } else {
           const kind = requests.get(envelope.id); if (!kind) return;
           requests.delete(envelope.id);
+          if (typeof kind !== 'string') {
+            if (envelope.type === 'error') {
+              const code = envelope.error.code;
+              const messages = {invalid_content: 'Enter one nonempty line within the IRC byte limit, without protocol or CTCP delimiters.',
+                submission_conflict: 'This submission ID already belongs to different text.',
+                submission_not_found: 'Submission not found.', conversation_not_found: 'Channel not found.',
+                invalid_request: 'The request was rejected.', unavailable: 'The saved result is temporarily unavailable.'};
+              const error = new Error(messages[code] || code); error.code = code; kind.reject(error);
+            } else kind.resolve(envelope.data);
+            return;
+          }
           if (envelope.type === 'error') throw new Error(envelope.error.code);
           deliver(kind, envelope.data);
         }
@@ -273,7 +274,7 @@ namespace SudaGureum
     };
     current.onclose = async () => {
       if (socket !== current || stopped) return;
-      socket = null; requests.clear(); status('Live updates paused. Reconnecting…');
+      socket = null; cancelRequests(); status('Live updates paused. Reconnecting…');
       emit('disconnected', null);
       // Browsers hide an upgrade's HTTP status. Probe only after a failed transport, never while idle.
       const controller = new AbortController(); probe = controller;
@@ -288,6 +289,17 @@ namespace SudaGureum
     current.onerror = () => {};
   };
   window.SudaLive = {
+    request(op, params) {
+      if (stopped || socket?.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Live connection unavailable.'));
+      return new Promise((resolve, reject) => {
+        const id = String(++serial);
+        const deadline = setTimeout(() => { requests.delete(id); reject(new Error('Live request timed out.')); }, 15000);
+        requests.set(id, {resolve: data => { clearTimeout(deadline); resolve(data); },
+          reject: error => { clearTimeout(deadline); reject(error); }});
+        try { socket.send(JSON.stringify({type: 'request', id, op, params})); }
+        catch (error) { requests.delete(id); clearTimeout(deadline); reject(error); }
+      });
+    },
     subscribe(kind, params, apply, position = null) {
       const selected = {params, apply, position}; subscriptions.set(kind, selected);
       if (socket?.readyState === WebSocket.OPEN) open(kind, selected);
@@ -608,7 +620,7 @@ namespace SudaGureum
   const gapList = document.getElementById('collection-gaps');
   const gaps = new Map(Array.from(gapList.children, node => [node.dataset.gapId, node]));
   const compareIds = (a, b) => a.length - b.length || a.localeCompare(b);
-  let lookingUp = false, lookupTimer = null, lookupRequest = null, lookupFailures = 0;
+  let lookingUp = false, lookupTimer = null, lookupFailures = 0;
   const checkSubmission = document.getElementById('check-submission');
   let readTimer = null, readFrame = null, reading = false, activeRead = null, readFailures = 0;
   let confirmedRead = '0', readRejected = false, liveCaughtUp = false;
@@ -621,7 +633,8 @@ namespace SudaGureum
   });
   registerOutcomes(document);
   const save = () => {
-    try { sessionStorage.setItem(storageKey, JSON.stringify({draft: draft.value, pending, lastAttempt, revision})); } catch (_) {}
+    try { sessionStorage.setItem(storageKey, JSON.stringify({draft: draft.value, pending, lastAttempt, revision})); return true; }
+    catch (_) { return false; }
   };
   try {
     const saved = JSON.parse(sessionStorage.getItem(storageKey));
@@ -635,7 +648,6 @@ namespace SudaGureum
   const unknown = 'Send outcome unknown';
   const stop = () => {
     stopped = true; available = false; clearTimeout(readTimer); clearTimeout(lookupTimer);
-    if (lookupRequest) lookupRequest.abort();
     if (readFrame !== null) cancelAnimationFrame(readFrame);
     if (activeRead) activeRead.abort();
     updateSend();
@@ -755,7 +767,7 @@ namespace SudaGureum
     recoveries.add(button.dataset.recoverId);
     button.addEventListener('click', async () => {
       try {
-        const result = await readResult(await fetch('/submission?' + new URLSearchParams({channel, id: button.dataset.recoverId}), {cache: 'no-store'}));
+        const result = await window.SudaLive.request('submission.get', {server: form.dataset.server, channel, id: button.dataset.recoverId});
         if (stopped) return;
         draft.value = result.text; ++revision; save(); draft.focus();
       } catch (error) { show(error.message); }
@@ -765,21 +777,18 @@ namespace SudaGureum
     clearTimeout(lookupTimer);
     if (stopped || posting || lookingUp || !pending) return;
     const id = pending.id; lookingUp = true; checkSubmission.hidden = true;
-    const controller = new AbortController(); lookupRequest = controller;
-    const deadline = setTimeout(() => controller.abort(), 15000);
     try {
-      const result = await readResult(await fetch('/submission?' + new URLSearchParams({channel, id}),
-        {cache: 'no-store', signal: controller.signal}));
+      const result = await window.SudaLive.request('submission.get', {server: form.dataset.server, channel, id});
       if (!stopped) { lookupFailures = 0; settle(result); }
     } catch (error) {
       if (!stopped && pending?.id === id) {
         show(unknown + '. The submitted text is retained.');
-        if (error.status === 404) { retainAttempt(pending); pending = null; save(); updateSend(); }
+        if (error.code === 'submission_not_found') { retainAttempt(pending); pending = null; save(); updateSend(); }
         else if (++lookupFailures < 3) lookupTimer = setTimeout(lookupPending, 1500 * 2 ** (lookupFailures - 1));
         else checkSubmission.hidden = false;
       }
     } finally {
-      clearTimeout(deadline); if (lookupRequest === controller) lookupRequest = null; lookingUp = false;
+      lookingUp = false;
     }
   };
   checkSubmission.onclick = () => { lookupFailures = 0; lookupPending(); };
@@ -788,15 +797,15 @@ namespace SudaGureum
     if (pending || stopped || !available) return;
     const bytes = crypto.getRandomValues(new Uint8Array(16));
     pending = {id: Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''), text: draft.value, revision};
+    if (!save()) { pending = null; show('The attempt could not be saved in this tab. Keep your draft and retry.'); return; }
     posting = true; lookupFailures = 0; checkSubmission.hidden = true; save(); updateSend(); show('Sending…');
     try {
-      const result = await readResult(await fetch('/send', {method: 'POST', cache: 'no-store',
-        body: new URLSearchParams({channel, id: pending.id, text: pending.text, csrf: form.elements.csrf.value})}));
+      const result = await window.SudaLive.request('submission.send', {server: form.dataset.server, channel, id: pending.id, text: pending.text});
       posting = false;
       if (!stopped) settle(result);
     } catch (error) {
       if (stopped) { show(error.message); return; }
-      if (!error.status || error.status >= 500) show(unknown + '. Checking the saved result…');
+      if (!error.code || error.code === 'unavailable') show(unknown + '. Checking the saved result…');
       else { show(error.message); retainAttempt(pending); pending = null; save(); updateSend(); }
     } finally { posting = false; lookupPending(); }
   });
@@ -2399,7 +2408,7 @@ namespace SudaGureum
                 for(const auto &[key, value] : request.queries_)
                 {
                     if(key == "channel" || key == "known_through" || key == "known_servers") continue;
-                    if(key == "pending") { pending = value; valid = valid && validSubmissionId(value); }
+                    if(key == "pending") { pending = value; valid = valid && Submission::validId(value); }
                     else if(key == "after" || key == "revision" || key == "collection_after")
                     {
                         auto &number = key == "after" ? after : key == "revision" ? revision : collectionAfter;
@@ -2589,10 +2598,7 @@ namespace SudaGureum
                 const auto conversation = resolveConversation(*user, request.form_, response);
                 if(!conversation) return true;
                 const auto &channel = conversation->channel_.channel_;
-                bool valid = validSubmissionId(id) && !text.empty() &&
-                    text.find_first_of(std::string("\0\r\n\x01", 4)) == std::string::npos;
-                try { decodeUtf8(text); } catch(const std::exception &) { valid = false; }
-                if(!valid || std::string("PRIVMSG ").size() + channel.size() + 2 + text.size() + 2 > 512)
+                if(!Submission::validId(id) || !Submission::validText(channel, text))
                 {
                     submissionResponse(response, 400, std::nullopt,
                         "Enter one nonempty UTF-8 line within the IRC byte limit, without protocol or CTCP delimiters."); return true;
@@ -2619,7 +2625,7 @@ namespace SudaGureum
                     submissionResponse(response, 401, std::nullopt, "Sign in to read a send result."); return true;
                 }
                 if(!onlyParameters(request.queries_, {"channel", "id"}) || request.queries_.count("id") != 1 ||
-                    !validSubmissionId(request.queries_.find("id")->second))
+                    !Submission::validId(request.queries_.find("id")->second))
                 {
                     submissionResponse(response, 400, std::nullopt, "Provide one submission ID."); return true;
                 }

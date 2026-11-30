@@ -28,6 +28,7 @@ namespace SudaGureum
         void dispatch(const SudaGureumRequest &request);
         void openConversation(const SudaGureumRequest &request);
         void openAccount(const SudaGureumRequest &request);
+        void submissionRequest(const SudaGureumRequest &request);
         void clearAccount();
         void pumpSubscriptions();
         void pumpAccount();

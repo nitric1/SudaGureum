@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const {createInterface} = require('node:readline');
 const {chromium} = require('playwright');
 const {expect} = require('playwright/test');
+const {watchSocket, readySocket} = require('./hold_socket.cjs');
 
 const origin = 'https://localhost:44444';
 const replies = createInterface({input: process.stdin});
@@ -25,14 +26,16 @@ async function run() {
     try {
         const context = await browser.newContext({ignoreHTTPSErrors: true});
         const reader = await context.newPage();
+        await watchSocket(reader);
         await signIn(reader);
         await reader.goto(origin + '/channels');
         await reader.getByRole('link', {name: / \/ #send$/}).click();
         const bookmark = reader.url();
         await reader.locator('#draft').fill('send before rename');
-        const sent = reader.waitForRequest(req => req.method() === 'POST' && new URL(req.url()).pathname === '/send');
+        await readySocket(reader);
         await reader.locator('#send').click();
-        const id = new URLSearchParams((await sent).postData()).get('id');
+        await expect.poll(() => reader.evaluate(() => window.socketProbe.requests.some(r => r.op === 'submission.send'))).toBe(true);
+        const id = await reader.evaluate(() => window.socketProbe.requests.find(r => r.op === 'submission.send').params.id);
         const outcome = async () => (await context.request.get(origin + '/submission?channel=' + channel + '&id=' + id)).json();
         const position = async () => {
             const snapshot = await (await context.request.get(origin + '/unread')).json();

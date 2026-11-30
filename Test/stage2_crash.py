@@ -6,6 +6,7 @@ from contextlib import closing
 from pathlib import Path
 import socket
 import sqlite3
+import ssl
 import tempfile
 import uuid
 
@@ -15,9 +16,10 @@ from stage2_integration import ping
 from stage3_auth import certificate, login, request, web_server
 from stage3_history import prepare
 from stage5_collection import application
+from wss_client import Client
 
 
-def crash_case(executable, directory, openssl):
+def crash_case(executable, directory, openssl, transport="https"):
     certificate(directory, openssl)
     irc = SendingIrc()
     try:
@@ -30,6 +32,10 @@ def crash_case(executable, directory, openssl):
             ping(irc, irc.connections[0], 'Collector', 'ready-to-send')
             cookie = login(values)
             token = csrf(cookie)
+            client = Client('https://127.0.0.1:44444', cookie, ssl._create_unverified_context()) if transport == 'wss' else None
+            if client:
+                client.send_request('catalog')
+                channel = client.result('catalog')['data']['servers'][0]['channels'][0]['id']
             with closing(sqlite3.connect(archive)) as db:
                 # Briefly widen the final transaction so the peer can terminate the process
                 # before commit, independent of HTTP response timing. Only the test DB is affected.
@@ -45,7 +51,8 @@ def crash_case(executable, directory, openssl):
                 peer.sendall(b'USER peer 0 * :peer\r\nNICK Peer\r\nJOIN #send\r\n')
                 irc.wait('Peer', 'JOIN #send')
                 with peer.makefile('rb') as stream, ThreadPoolExecutor(max_workers=1) as worker:
-                    post = worker.submit(submit, cookie, token, text, identifier)
+                    post = worker.submit(client.send_submission, values['irc_server_name'], channel, identifier, text) if client else \
+                        worker.submit(submit, cookie, token, text, identifier)
                     for raw in stream:
                         if raw.decode().rstrip('\r\n') == f':Collector!test@localhost PRIVMSG #send :{text}':
                             process.kill()
@@ -54,9 +61,12 @@ def crash_case(executable, directory, openssl):
                     else:
                         raise AssertionError('The peer disconnected before receiving the submission')
                     try:
-                        check(post.result()[0] in (200, 202), 'The submission was rejected')
-                    except OSError:
+                        outcome = post.result()
+                        check(outcome['type'] == 'result' if client else outcome[0] in (200, 202), 'The submission was rejected')
+                    except (OSError, EOFError):
                         pass  # The process can exit before the HTTP response reaches the browser.
+            if client:
+                client.dispose()
             check(len(irc.wire_messages()) == 1, 'Submission was transmitted more than once')
         with closing(sqlite3.connect(archive)) as db:
             row = db.execute('SELECT state, archiveId FROM OutgoingSubmission WHERE submissionId=?',
@@ -68,7 +78,12 @@ def crash_case(executable, directory, openssl):
             db.commit()
         with web_server(executable, directory, irc, values):
             cookie = login(values)
-            result = completed(cookie, identifier, 'unknown')
+            if transport == 'wss':
+                with closing(Client('https://127.0.0.1:44444', cookie, ssl._create_unverified_context())) as client:
+                    result = client.get_submission(values['irc_server_name'], channel, identifier)['data']
+                    check(result['state'] == 'unknown', result)
+            else:
+                result = completed(cookie, identifier, 'unknown')
             check(result['text'] == text, 'The draft was lost on restart')
             status, _, body = request(path='/history', cookie=cookie)
             check(status == 200 and text in body and 'unknown' in body.lower(),
@@ -87,7 +102,10 @@ def main():
     with socket.socket() as probe:
         check(probe.connect_ex(('127.0.0.1', 44444)) != 0, 'Port 44444 must be unused')
     with tempfile.TemporaryDirectory(prefix='sudagureum-send-crash-') as temporary:
-        crash_case(args.executable.resolve(), Path(temporary), args.openssl)
+        for transport in ('https', 'wss'):
+            directory = Path(temporary) / transport
+            directory.mkdir()
+            crash_case(args.executable.resolve(), directory, args.openssl, transport)
 
 
 if __name__ == '__main__':

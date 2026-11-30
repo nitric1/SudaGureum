@@ -31,6 +31,7 @@ class Client:
         self.stream = self.socket.makefile("rb")
         self.results = {}
         self.events = []
+        self.command_serial = 0
         self.closed = False
         key = base64.b64encode(os.urandom(16)).decode("ascii")
         headers = [f"GET {path} HTTP/1.1", f"Host: {url.netloc}", "Connection: Upgrade", "Upgrade: websocket",
@@ -140,6 +141,19 @@ class Client:
             else:
                 raise ValueError("Unknown response envelope")
         return self.results.pop(ident)
+
+    def command(self, operation, **params):
+        """Issue once and correlate the reply. A failed transport never replays a mutation."""
+        self.command_serial += 1
+        ident = f"command-{self.command_serial}"
+        self.send_request(ident, operation, params=params)
+        return self.result(ident)
+
+    def send_submission(self, server, channel, identifier, text):
+        return self.command("submission.send", server=server, channel=channel, id=identifier, text=text)
+
+    def get_submission(self, server, channel, identifier):
+        return self.command("submission.get", server=server, channel=channel, id=identifier)
 
     def close(self):
         if self.closed:
@@ -258,7 +272,14 @@ def main():
     parser.add_argument("--position-file", type=Path, help="Resume/save a conversation position between runs")
     parser.add_argument("--account", action="store_true", help="Follow public account state on the same socket")
     parser.add_argument("--mentions-before", help="Follow mentions older than this message ID; requires --account")
+    parser.add_argument("--send", help="Send this single line once; requires --server, --channel and --submission-id")
+    parser.add_argument("--submission-id", help="Saved 32-character lowercase hex attempt ID; use again only for lookup")
+    parser.add_argument("--lookup", action="store_true", help="Look up --submission-id without sending")
     args = parser.parse_args()
+    if (args.send is not None or args.lookup) and not (args.server and args.channel and args.submission_id):
+        parser.error("--send/--lookup require --server, --channel and --submission-id")
+    if args.send is not None and args.lookup:
+        parser.error("Choose either --send or --lookup")
     context = ssl.create_default_context(cafile=args.ca_file)
     cookie = sign_in(args.base_url, args.user_id, getpass.getpass("Password: "), context)
     client = Client(args.base_url, cookie, context)
@@ -301,6 +322,10 @@ def main():
             applied(result)
             if result["type"] == "error":
                 return
+            if args.send is not None or args.lookup:
+                outcome = client.send_submission(args.server, args.channel, args.submission_id, args.send) if args.send is not None else \
+                    client.get_submission(args.server, args.channel, args.submission_id)
+                print(json.dumps(outcome, ensure_ascii=False), flush=True)
             client.socket.settimeout(None)
             try:
                 while True:
