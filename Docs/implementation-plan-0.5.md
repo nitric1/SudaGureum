@@ -100,13 +100,13 @@ Run the [seven product scenarios](product-plan-0.5.md#acceptance-criteria) on on
 
 | Product criterion | Stages | Observable evidence |
 | --- | --- | --- |
-| 1. Read without polling | 1–4 | Network trace per tab, snapshot-boundary message once, topic and server changes while idle. |
-| 2. Recover a conversation | 2, 4 | Three recovered entries, retained draft and passage, continuous collection during a web outage and a gap on the interrupted IRC server. |
+| 1. Read without polling | 1–4 | The conversation and unread tabs each retain one WSS connection with no background HTTP reads during the idle observation. A snapshot-boundary message appears once, and quiet topic and server changes reach their views. |
+| 2. Recover a conversation | 2, 4 | Chrome reports three recovered incoming messages while preserving an older passage and draft. At the live end it reports 107 across multiple batches. History resumes after navigation and through the persisted-page lifecycle. IRC collection remains continuous during a web outage. |
 | 3. Resolve an interrupted send | 2, 5 | One peer receipt, stored outcome and reply, retained uncertain text without retransmission. |
 | 4. Keep views consistent | 2–5 | Held delivery and send result stay in their conversation, and both tabs agree on unread and mention state. |
 | 5. End a web session | 1–5 | Idle sockets close on logout and expiry, queued updates stop, commands lose access and both IRC connections keep collecting. |
 | 6. Use the API independently | 1–5 | Standalone client transcript covering discovery through recovery, typed errors and a fresh-state response. |
-| 7. Notify once | 3, 5, 6 | One notification across tabs and replay, correct message on click, mention still accessible with permission denied. |
+| 7. Notify once | 3, 5, 6 | Concurrent opt-ins stay enabled. A focused conversation suppresses notifications even while its tab reconnects. Other eligible mentions notify once, open the exact message on click and remain listed with notifications disabled or permission denied. |
 
 The [upgrade scenario](../Test/release_upgrade.py) creates its fixtures by running a 0.4 executable. Two peers send traffic to identically named channels. The 0.5 executable reopens the databases and serves the saved conversations to [two Chrome tabs](../Test/release_upgrade.cjs) and an independent WSS client. The scenario checks the original credentials, schemas, submission identity and read position, interrupts an in-flight send on one IRC network, and verifies that both networks continue collecting through logout and session expiry.
 

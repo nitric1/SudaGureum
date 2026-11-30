@@ -228,6 +228,16 @@ async function catchUp(page) {
 
 async function restoreHistory(page) {
     await page.locator('#draft').fill('draft before leaving this page');
+    // Chrome can choose a reload on Back. Exercise the persisted-document handlers as well.
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true})));
+    await expect.poll(() => page.evaluate(() => window.socketProbe.connections.at(-1).readyState)).toBe(3);
+    await fixture('messages', 'received while history was suspended');
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true})));
+    await expect(text(page, 'received while history was suspended')).toHaveCount(1);
+    await expect(page.locator('#live-status')).toContainText('Recovered 1 incoming message.');
+    await expect(page.locator('#draft')).toHaveValue('draft before leaving this page');
+    await expect(page.locator('#send')).toBeEnabled();
+    assert.equal(await page.evaluate(() => window.socketProbe.connections.filter(s => s.readyState === 1).length), 1);
     await page.goto('about:blank');
     await fixture('messages', 'received while away from history');
     await page.goBack();

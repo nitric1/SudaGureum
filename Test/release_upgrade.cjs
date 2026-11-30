@@ -17,10 +17,12 @@ async function run() {
         const history = await context.newPage(), mentions = await context.newPage();
         const quietHistory = await watchLiveView(history), quietMentions = await watchLiveView(mentions);
         await history.goto(origin + '/history?channel=' + first);
-        await mentions.goto(origin + '/mentions');
+        await mentions.goto(origin + '/unread-channels');
         await expect(history.locator('tbody')).toContainText('sent from 0.4');
-        await expect(mentions.locator('#mention-list')).toContainText('OtherNick: saved on 0.4');
+        await expect(mentions.locator('#unread-list [data-channel-id="' + second + '"]')).toContainText('Unread: 1');
         await Promise.all([quietHistory(), quietMentions()]);
+        await mentions.goto(origin + '/mentions');
+        await expect(mentions.locator('#mention-list')).toContainText('OtherNick: saved on 0.4');
         const commands = input[Symbol.asyncIterator]();
         const line = commands.next();
         console.log('ready');

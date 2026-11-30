@@ -10,16 +10,17 @@ async function watchLiveView(page) {
     page.on('framenavigated', frame => { if (frame === page.mainFrame()) active.clear(); });
     page.on('websocket', socket => { active.add(socket); socket.on('close', () => active.delete(socket)); });
     page.on('request', request => {
-        const path = new URL(request.url()).pathname;
-        if (['/updates', '/unread', '/mentions/updates', '/unread-channels/updates'].includes(path)) reads.push(path);
+        if (['fetch', 'xhr', 'eventsource'].includes(request.resourceType())) reads.push(new URL(request.url()).pathname);
     });
     return async () => {
         await readySocket(page, 'account.open');
         await expect.poll(() => active.size).toBe(1);
+        const [connection] = active;
         const before = reads.length;
         await page.waitForTimeout(3500);
         assert.equal(active.size, 1, 'Live view did not retain one actual WSS transport');
-        assert.equal(await page.evaluate(() => window.socketProbe.connections.filter(socket => socket.readyState === 1).length), 1);
+        assert.ok(active.has(connection), 'Quiet live view replaced its WSS connection');
+        assert.equal(await page.evaluate(() => window.socketProbe.connections.length), 1, 'Page opened another WSS connection');
         assert.deepEqual(reads.slice(before), [], 'Quiet live view performed periodic HTTP update reads');
     };
 }
