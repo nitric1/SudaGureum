@@ -176,6 +176,7 @@ async function reading(page, earlier) {
         await fixture('messages', prefix + 1, prefix + 2, prefix + 3);
         await restoreWeb(page);
         await expect(arrivals(page)).toContainText(/\b3\b/);
+        await expect(page.locator('#live-status')).toContainText('Recovered 3 incoming messages');
         const saved = await page.evaluate(() => {
             const {latest} = window.socketProbe;
             return [latest['conversation.open'], latest['conversation.batch']].find(
@@ -217,6 +218,7 @@ async function catchUp(page) {
     const latest = page.locator('tbody pre').filter({hasText: 'offline peer'});
     await expect(latest.last()).toHaveText(messages.at(-1));
     await expect(latest).toHaveText(messages);
+    await expect(page.locator('#live-status')).toContainText('Recovered 107 incoming messages');
     await expect(latest.last()).toBeInViewport();
     await expect(draft).toBeFocused();
     await expect(draft).toHaveValue('draft while offline');

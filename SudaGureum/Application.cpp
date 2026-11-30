@@ -786,6 +786,11 @@ namespace SudaGureum
   const checkSubmission = document.getElementById('check-submission');
   let readTimer = null, readFrame = null, reading = false, readFailures = 0;
   let confirmedRead = '0', readRejected = false, liveCaughtUp = false;
+  let recovering = false, recoveredIncoming = 0;
+  const beginRecovery = () => {
+    if (!recovering) recoveredIncoming = 0;
+    recovering = true;
+  };
   const rows = new Set(Array.from(table.querySelectorAll('[data-archive-id]'), row => row.dataset.archiveId));
   const outcomes = new Map(), recoveries = new Set();
   const registerOutcomes = root => root.querySelectorAll('[data-submission-id]').forEach(node => {
@@ -814,7 +819,7 @@ namespace SudaGureum
     updateSend();
   };
   window.addEventListener('pagehide', () => { save(); stop(); });
-  document.addEventListener('sudagureum:resume', () => { stopped = false; });
+  document.addEventListener('sudagureum:resume', () => { stopped = false; beginRecovery(); });
   document.getElementById('sign-out').addEventListener('submit', stop);
   document.getElementById('leave-channel')?.addEventListener('submit', () => {
     save(); stop(); availability.textContent = 'Leaving the channel. Your draft remains editable.';
@@ -1003,6 +1008,7 @@ namespace SudaGureum
       // A vanished boundary explicitly replaces recent history; an older HTTPS passage stays readable.
       if (!earlier) { table.tBodies[0].replaceChildren(); rows.clear(); }
       received = '0';
+      recovering = false; recoveredIncoming = 0;
     }
     topic.dataset.state = state.topic.state; topic.dataset.revision = state.topic.revision;
     document.getElementById('topic-status').textContent = state.topic.state === 'current' ? 'Current topic.' :
@@ -1047,13 +1053,16 @@ namespace SudaGureum
       if (position?.element.isConnected) window.scrollBy(0, position.element.getBoundingClientRect().top - position.top);
     }
     showArrivals(); queueRead(); updateSend();
-    liveStatus.textContent = result.more ? 'Catching up…' : 'History is up to date.';
+    if (recovering) { recoveredIncoming += arrived; recovering = result.more; }
+    liveStatus.textContent = result.more ? 'Catching up…' : recoveredIncoming ?
+      'Recovered ' + recoveredIncoming + ' incoming message' + (recoveredIncoming === 1 ? '.' : 's.') : 'History is up to date.';
   };
   document.addEventListener('sudagureum:transport', event => {
     liveStatus.textContent = event.detail;
     if (event.detail.startsWith('Session expired')) { stop(); availability.textContent = event.detail; }
   });
   document.addEventListener('sudagureum:disconnected', () => {
+    beginRecovery();
     available = false; updateSend(); liveCaughtUp = false;
     availability.textContent = 'Connection status unavailable. Your draft remains editable.';
     if (pending) show(unknown + '. The submitted text is retained.');
