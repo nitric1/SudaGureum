@@ -13,6 +13,12 @@ namespace SudaGureum
 {
     namespace
     {
+        struct NotifyConversation
+        {
+            Archive &archive;
+            std::string server, channel;
+            ~NotifyConversation() { try { archive.publish(server, channel); } catch(...) {} }
+        };
         std::string newProfileToken()
         {
             std::array<uint8_t, 16> bytes;
@@ -111,6 +117,7 @@ namespace SudaGureum
             if(!phase->compare_exchange_strong(queued, 1)) return;
             try
             {
+                NotifyConversation notify{self->archive_, serverName};
                 Server profile;
                 {
                     std::lock_guard<std::mutex> lock(self->serversLock_);
@@ -182,6 +189,7 @@ namespace SudaGureum
             if(!phase->compare_exchange_strong(queued, 1)) return;
             try
             {
+                NotifyConversation notify{self->archive_, serverName};
                 std::shared_ptr<IrcClient> client;
                 {
                     std::lock_guard<std::mutex> lock(self->serversLock_);
@@ -243,6 +251,7 @@ namespace SudaGureum
             if(!phase->compare_exchange_strong(queued, 1)) return;
             try
             {
+                NotifyConversation notify{self->archive_, serverName};
                 std::lock_guard<std::mutex> lock(self->serversLock_);
                 const auto server = self->servers_.find(serverName);
                 if(server == self->servers_.end() || server->name_ != serverName)
@@ -341,6 +350,7 @@ namespace SudaGureum
             if(!phase->compare_exchange_strong(queued, 1)) return;
             try
             {
+                NotifyConversation notify{self->archive_, serverName};
                 ChannelRecord record;
                 Server updated;
                 bool added = false;
@@ -446,6 +456,7 @@ namespace SudaGureum
             if(!phase->compare_exchange_strong(queued, 1)) return;
             try
             {
+                NotifyConversation notify{self->archive_, serverName};
                 ChannelRecord record;
                 {
                     std::lock_guard<std::mutex> lock(self->serversLock_);
@@ -508,6 +519,13 @@ namespace SudaGureum
     {
         std::lock_guard<std::mutex> lock(collectionStateLock_);
         return topics_[{serverName, channel}];
+    }
+
+    User::ConversationState User::conversationState(const std::string &serverName, const std::string &channel)
+    {
+        std::lock_guard<std::mutex> lock(collectionStateLock_);
+        const auto key = std::make_pair(serverName, channel);
+        return {topics_[key], memberships_[key], sendAvailability_[key], sendStates_[key].feedback_, sendStates_[key].revision_};
     }
 
     void User::markTopicStale(const std::string &serverName, const std::string &channel)
@@ -594,6 +612,7 @@ namespace SudaGureum
         auto finish = [self = shared_from_this(), serverName = server.name_, channel, id](IrcClient::WriteOutcome outcome,
             const std::string &nickname, const std::string &error)
         {
+            NotifyConversation notify{self->archive_, serverName, channel};
             try
             {
                 std::lock_guard<std::mutex> lock(self->collectionStateLock_);
@@ -807,6 +826,8 @@ namespace SudaGureum
             return;
         }
 
+        NotifyConversation notify{archive_, info->name_};
+
         for(const auto &channel: info->catalog_.channels_)
         {
             if(channel.desiredMembership_)
@@ -840,6 +861,7 @@ namespace SudaGureum
         {
             const auto record = std::ranges::find(info->catalog_.channels_, args.rejectedChannelId_, &ChannelRecord::id_);
             if(record == info->catalog_.channels_.end()) return;
+            NotifyConversation notify{archive_, info->name_, record->channel_};
             try
             {
                 std::lock_guard<std::mutex> lock(collectionStateLock_);
@@ -859,6 +881,7 @@ namespace SudaGureum
         const auto record = membershipRecord(*info, *client, args.target_);
         if(record)
         {
+            NotifyConversation notify{archive_, info->name_, record->channel_};
             std::lock_guard<std::mutex> lock(collectionStateLock_);
             sendStates_[{info->name_, record->channel_}].feedback_ = "IRC channel feedback (not attributed to a send): " + args.text_;
         }
@@ -877,6 +900,7 @@ namespace SudaGureum
                 { return client->sameChannel(entry.channel_, args.channel_); })) client->part(args.channel_, "Leaving");
             return;
         }
+        NotifyConversation notify{archive_, info->name_, record->channel_};
         const auto &channel = record->channel_;
         collectingChannels_.emplace(info->name_, channel);
         updateCollection(*info, channel, true);
@@ -897,6 +921,7 @@ namespace SudaGureum
         if(!info) return;
         const auto record = membershipRecord(*info, *client, args.channel_);
         if(!record) return;
+        NotifyConversation notify{archive_, info->name_, record->channel_};
         const auto &channel = record->channel_;
         collectingChannels_.erase({info->name_, channel});
         updateCollection(*info, channel, false);
@@ -914,6 +939,7 @@ namespace SudaGureum
         if(!info) return;
         const auto record = membershipRecord(*info, *client, args.channel_);
         if(!record) return;
+        NotifyConversation notify{archive_, info->name_, record->channel_};
         std::lock_guard<std::mutex> lock(collectionStateLock_);
         markTopicStale(info->name_, record->channel_);
         memberships_[{info->name_, record->channel_}] = record->desiredMembership_ ?
@@ -928,6 +954,7 @@ namespace SudaGureum
         if(!info) return;
         const auto record = membershipRecord(*info, *client, args.channel_);
         if(!record || !record->desiredMembership_) return;
+        NotifyConversation notify{archive_, info->name_, record->channel_};
         std::lock_guard<std::mutex> lock(collectionStateLock_);
         const auto key = std::make_pair(info->name_, record->channel_);
         auto &topic = topics_[key];
@@ -946,6 +973,7 @@ namespace SudaGureum
         auto client = ircClient.lock();
         auto info = client ? serverInfo(client.get()) : std::nullopt;
         if(!info) return;
+        NotifyConversation notify{archive_, info->name_};
         try { archive_.discardSubmissionEchoes(info->name_); }
         catch(const std::exception &failure)
         {

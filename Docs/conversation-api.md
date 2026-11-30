@@ -90,7 +90,21 @@ The initial result contains at most 50 recent archived messages in increasing ar
 
 Apply a complete batch before advancing its position. A successful open replaces the previous subscription; discard any event whose generation differs from the selected view. Invalid requests and unknown conversations preserve the current subscription. If a valid open fails with `unavailable`, reopen the selected conversation: the server detaches its subscription. Saved history is available for stopped or archived memberships. Opening a conversation does not mark it read.
 
-`catalog.list` accepts no params. `conversation.open` requires exactly the three fields above, all strings; duplicate or unknown fields are invalid. The server registers interest before reading, drains committed entries after the snapshot boundary, and serializes results and events on the connection. A notification only schedules work outside IRC and archive locks. Notifications coalesce while delivery waits. Conversation continuation and state fields are extended as they become available.
+`catalog.list` accepts no params. `conversation.open` requires exactly the three fields above, all strings; duplicate or unknown fields are invalid. Server keys are limited only by the transport request bound. The server registers interest before reading, drains committed entries after the snapshot boundary, and serializes results and events on the connection. A notification only schedules work outside IRC and archive locks. Notifications coalesce while delivery waits.
+
+Every conversation batch also includes `state` and additional position fields:
+
+```json
+{"state":{"topic":{"text":"Work","state":"current","revision":"1"},"membership":{"state":"joined","reason":""},"send":{"available":true,"feedback":""},"collection":{"state":"collecting","more":false,"gaps":[]},"submissions":{"more":false,"changes":[]}},"position":{"message":"9007199254741020","submission":"12","gap":"0","send":"2"}}
+```
+
+Replace topic, membership, send availability/feedback and collection state on every batch. Topic state is `waiting` (text null), `current`, or `last_known`; an empty current text means no topic. Membership is `joining`, `joined`, `refused`, `leaving`, `archived`, or `stopped`. Collection is `waiting`, `collecting`, `interrupted`, `unknown`, or `absent`. A web transport outage alone creates no IRC collection gap.
+
+Upsert `collection.gaps` by `id`. A gap has decimal string `id` and `after_message`, Unix millisecond `stopped_at`, nullable `resumed_at`, boolean `uncertain_start`, `reason` (`outage` or `planned_absence`) and nullable `left_at`. Subsequent batches repeat the most recent gap so its resume time can be updated in place. A batch contains at most 100 gaps; `more` continues in following batches.
+
+Upsert `submissions.changes` by submission `id`. Each record includes `text`, `state` (`pending`, `awaiting_feedback`, `sent`, `failed`, `unknown`), `sender`, nullable archived `message` ID and `error`. Repeated records can reflect changes to an already rendered outgoing entry. Changes may overlap; the latest delivered record wins. At most 50 submission changes appear per batch. Outcomes from the HTTPS send form are included even when no chat message was archived.
+
+Positions include the durable submission change revision (`submission`), last collection gap (`gap`), and process-local send change revision (`send`). These are progress markers, not counts. Reconcile a complete batch before saving them. Initial opens page through saved submission changes and gaps while showing recent messages. Topic, membership, availability, feedback, collection and outcome changes wake the subscription without requiring chat text. Identical idle state does not produce a periodic stream.
 
 ## Transport and lifecycle
 

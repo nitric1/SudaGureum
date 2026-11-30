@@ -113,6 +113,15 @@ namespace SudaGureum
             uint64_t revision_ = 0;
         };
         TopicInfo topicInfo(const std::string &serverName, const std::string &channel);
+        struct ConversationState
+        {
+            TopicInfo topic_;
+            MembershipInfo membership_;
+            bool sendAvailable_;
+            std::string feedback_;
+            uint64_t sendRevision_;
+        };
+        ConversationState conversationState(const std::string &serverName, const std::string &channel);
 
     public:
         void connectToServers();

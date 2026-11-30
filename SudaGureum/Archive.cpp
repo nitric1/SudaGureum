@@ -29,7 +29,7 @@ namespace SudaGureum
         {
             std::lock_guard<std::mutex> lock(observersLock_);
             for(const auto &[id, observer] : observers_)
-                if(observer.server_ == server && observer.channel_ == channel) callbacks.push_back(observer.changed_);
+                if(observer.server_ == server && (channel.empty() || observer.channel_ == channel)) callbacks.push_back(observer.changed_);
         }
         for(const auto &callback : callbacks) callback();
     }
@@ -112,6 +112,7 @@ namespace SudaGureum
         const CollectionTransition &transition)
     {
         ArchiveDB::instance().updateCollection(userId_, serverName, channel, transition);
+        publish(serverName, channel);
     }
 
     std::vector<LogLine> Archive::readLaterMessages(const std::string &serverName, const std::string &channel,
@@ -140,7 +141,9 @@ namespace SudaGureum
     SubmissionReservation Archive::reserveSubmission(const std::string &serverName, const std::string &channel,
         const std::string &id, const std::string &text)
     {
-        return ArchiveDB::instance().reserveSubmission(userId_, serverName, channel, id, text);
+        auto result = ArchiveDB::instance().reserveSubmission(userId_, serverName, channel, id, text);
+        if(result.created_) publish(serverName, channel);
+        return result;
     }
 
     void Archive::recoverSubmissions()
@@ -162,7 +165,7 @@ namespace SudaGureum
         Submission::State state, const std::string &nickname, const std::string &error)
     {
         auto result = ArchiveDB::instance().finishSubmission(userId_, serverName, channel, id, state, nickname, error);
-        if(result) publish(serverName, channel);
+        publish(serverName, channel);
         return result;
     }
 

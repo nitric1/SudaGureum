@@ -241,11 +241,12 @@ namespace SudaGureum
         {
             const auto &member = *iterator;
             if(!keys.emplace(member.name.GetString(), member.name.GetStringLength()).second || !member.value.IsString() ||
-                !member.value.GetStringLength() || member.value.GetStringLength() > 256)
+                !member.value.GetStringLength())
             { error(request, "invalid_request"); return; }
         }
         if(!keys.contains("server") || !keys.contains("channel") || !keys.contains("generation"))
         { error(request, "invalid_request"); return; }
+        if(params["generation"].GetStringLength() > 256) { error(request, "invalid_request"); return; }
         auto value = [&](const char *key) { return std::string(params[key].GetString(), params[key].GetStringLength()); };
         const auto requestedServer = value("server"), requestedChannel = value("channel");
         int64_t id = 0;
@@ -262,6 +263,7 @@ namespace SudaGureum
         clearConversation();
         user_ = std::move(user); server_ = requestedServer; channel_ = channel->channel_;
         channelId_ = id; generation_ = value("generation"); messageId_ = 0;
+        submissionRevision_ = gapId_ = 0; sendRevision_ = 0; lastState_.clear();
         const auto subscription = subscription_;
         const std::weak_ptr<WebSocketConnection> weak = shared_from_this();
         const auto pending = std::make_shared<std::atomic<bool>>(false);
@@ -273,7 +275,7 @@ namespace SudaGureum
         });
         const auto entries = user_->archive().readRecentMessages(server_, channel_, BatchSize);
         if(!entries.empty()) messageId_ = entries.back().id_;
-        const auto data = conversationData(entries);
+        const auto data = conversationData(entries, conversationState());
         rapidjson::StringBuffer buffer;
         rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
         json.StartObject(); json.Key("type"); json.String("result"); json.Key("id"); json.String(*request.id_);
@@ -289,7 +291,57 @@ namespace SudaGureum
         pumpConversation();
     }
 
-    std::string WebSocketConnection::conversationData(const std::vector<LogLine> &entries)
+    std::string WebSocketConnection::conversationState()
+    {
+        const auto state = user_->conversationState(server_, channel_);
+        const auto submissions = user_->submissionChanges(server_, channel_, submissionRevision_, BatchSize);
+        const auto collection = user_->collectionInfo(server_, channel_, gapId_);
+        submissionRevision_ = submissions.revision_;
+        sendRevision_ = state.sendRevision_;
+        if(!collection.gaps_.empty()) gapId_ = collection.gaps_.back().id_;
+        stateMore_ = submissions.more_ || collection.more_;
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+        auto timestamp = [&](const auto &time)
+        { json.String(std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch()).count())); };
+        json.StartObject(); json.Key("topic"); json.StartObject();
+        json.Key("text"); if(state.topic_.text_) json.String(*state.topic_.text_); else json.Null();
+        json.Key("state"); json.String(state.topic_.current_ ? "current" : state.topic_.text_ ? "last_known" : "waiting");
+        json.Key("revision"); json.String(std::to_string(state.topic_.revision_)); json.EndObject();
+        constexpr const char *membership[] = {"joining", "joined", "refused", "leaving", "archived", "stopped"};
+        json.Key("membership"); json.StartObject(); json.Key("state"); json.String(membership[state.membership_.state_]);
+        json.Key("reason"); json.String(state.membership_.reason_); json.EndObject();
+        json.Key("send"); json.StartObject(); json.Key("available"); json.Bool(state.sendAvailable_);
+        json.Key("feedback"); json.String(state.feedback_); json.EndObject();
+        constexpr const char *collectionStates[] = {"waiting", "collecting", "interrupted", "unknown", "absent"};
+        json.Key("collection"); json.StartObject(); json.Key("state"); json.String(collectionStates[collection.state_]);
+        json.Key("more"); json.Bool(collection.more_); json.Key("gaps"); json.StartArray();
+        for(const auto &gap : collection.gaps_)
+        {
+            json.StartObject(); json.Key("id"); json.String(std::to_string(gap.id_));
+            json.Key("after_message"); json.String(std::to_string(gap.afterMessageId_));
+            json.Key("stopped_at"); timestamp(gap.stoppedAt_);
+            json.Key("resumed_at"); if(gap.resumedAt_) timestamp(*gap.resumedAt_); else json.Null();
+            json.Key("uncertain_start"); json.Bool(gap.uncertainStart_);
+            json.Key("reason"); json.String(gap.reason_ == CollectionGap::Outage ? "outage" : "planned_absence");
+            json.Key("left_at"); if(gap.leftAt_) timestamp(*gap.leftAt_); else json.Null(); json.EndObject();
+        }
+        json.EndArray(); json.EndObject();
+        constexpr const char *outcomes[] = {"pending", "sent", "failed", "unknown", "awaiting_feedback"};
+        json.Key("submissions"); json.StartObject(); json.Key("more"); json.Bool(submissions.more_);
+        json.Key("changes"); json.StartArray();
+        for(const auto &submission : submissions.submissions_)
+        {
+            json.StartObject(); json.Key("id"); json.String(submission.id_); json.Key("text"); json.String(submission.text_);
+            json.Key("state"); json.String(outcomes[submission.state_]); json.Key("sender"); json.String(submission.nickname_);
+            json.Key("message"); if(submission.archiveId_) json.String(std::to_string(*submission.archiveId_)); else json.Null();
+            json.Key("error"); json.String(submission.error_); json.EndObject();
+        }
+        json.EndArray(); json.EndObject(); json.EndObject();
+        return {buffer.GetString(), buffer.GetSize()};
+    }
+
+    std::string WebSocketConnection::conversationData(const std::vector<LogLine> &entries, const std::string &state)
     {
         rapidjson::StringBuffer buffer;
         rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
@@ -305,8 +357,13 @@ namespace SudaGureum
             json.Key("direction"); json.String(entry.incoming_ ? "incoming" : "outgoing");
             json.Key("text"); json.String(entry.message_); json.EndObject();
         }
-        json.EndArray(); json.Key("position"); json.StartObject();
-        json.Key("message"); json.String(std::to_string(messageId_)); json.EndObject(); json.EndObject();
+        json.EndArray(); json.Key("state"); json.RawValue(state.data(), state.size(), rapidjson::kObjectType);
+        json.Key("position"); json.StartObject();
+        json.Key("message"); json.String(std::to_string(messageId_));
+        json.Key("submission"); json.String(std::to_string(submissionRevision_));
+        json.Key("gap"); json.String(std::to_string(gapId_));
+        json.Key("send"); json.String(std::to_string(sendRevision_)); json.EndObject(); json.EndObject();
+        lastState_ = state;
         return {buffer.GetString(), buffer.GetSize()};
     }
 
@@ -317,11 +374,12 @@ namespace SudaGureum
         try
         {
             const auto entries = user_->archive().readLaterMessages(server_, channel_, messageId_, BatchSize);
-            if(entries.empty()) return;
-            messageId_ = entries.back().id_;
-            const auto data = conversationData(entries);
+            const auto state = conversationState();
+            if(entries.empty() && state == lastState_) return;
+            if(!entries.empty()) messageId_ = entries.back().id_;
+            const auto data = conversationData(entries, state);
             const auto envelope = std::string("{\"type\":\"event\",\"event\":\"conversation.batch\",\"data\":") + data + "}";
-            dirty_ = entries.size() == BatchSize;
+            dirty_ = entries.size() == BatchSize || stateMore_;
             if(validSession()) queue(WebSocketFrameOpcode::Text, {envelope.begin(), envelope.end()});
         }
         catch(const std::exception &) { stop(); }

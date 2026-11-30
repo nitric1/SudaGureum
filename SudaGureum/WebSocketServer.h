@@ -30,7 +30,8 @@ namespace SudaGureum
         void clearConversation();
         void changed(uint64_t subscription);
         void pumpConversation();
-        std::string conversationData(const std::vector<LogLine> &entries);
+        std::string conversationState();
+        std::string conversationData(const std::vector<LogLine> &entries, const std::string &state);
         void error(const SudaGureumRequest &request, const char *code);
 
         asio::strand<asio::io_context::executor_type> strand_;
@@ -41,6 +42,10 @@ namespace SudaGureum
         uint64_t conversationObserver_ = 0, subscription_ = 0;
         std::string server_, channel_, generation_;
         int64_t channelId_ = 0, messageId_ = 0;
+        int64_t submissionRevision_ = 0, gapId_ = 0;
+        uint64_t sendRevision_ = 0;
+        std::string lastState_;
+        bool stateMore_ = false;
         bool dirty_ = false;
         static constexpr size_t BatchSize = 50;
         std::atomic<bool> revoked_{false};
