@@ -48,6 +48,7 @@ async function exchange(page) {
     }
     await fixture('messages', 'B from peer');
     await expect(text(page, 'B from peer')).toHaveCount(1);
+    await expect(page.locator('#send-status')).toHaveText('Sent to IRC.');
     await checkExchange(page);
     assert.equal(await fixture('receipt', 'A from browser'), 1);
     await page.reload();
@@ -60,6 +61,7 @@ async function exchange(page) {
 async function checkExchange(page) {
     const exchange = rows(page).filter({has: page.locator('pre', {hasText: /^(A from browser|B from peer)$/})});
     await expect(exchange.locator('pre')).toHaveText(['A from browser', 'B from peer']);
+    await expect(exchange.locator('[data-submission-id]')).toBeHidden();
     await expect(exchange.locator('td:nth-child(2)')).toHaveText(['Collector', 'Peer']);
 }
 
@@ -193,9 +195,12 @@ async function catchUp(page, context) {
     await fixture('messages', ...messages);
     await expect(page.locator('#live-status')).toContainText(/reconnecting/i);
     await expect(page.locator('tbody pre').filter({hasText: 'offline peer'})).toHaveCount(0);
+    // Establish follow mode before reconnecting can deliver the backlog.
+    await page.evaluate(async () => {
+        window.scrollTo(0, document.documentElement.scrollHeight);
+        await new Promise(requestAnimationFrame);
+    });
     await context.setOffline(false);
-    // Some screen layouts put the composer above the live end.
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     const latest = page.locator('tbody pre').filter({hasText: 'offline peer'});
     await expect(latest.last()).toHaveText(messages.at(-1));
     await expect(latest).toHaveText(messages);

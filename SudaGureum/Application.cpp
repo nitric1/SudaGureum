@@ -618,10 +618,17 @@ namespace SudaGureum
       if (next && compareIds(next, confirmedRead) > 0) queueRead(retryDelay);
     }
   };
+  const outcomeText = result => {
+    if (result.feedback_pending) return 'Waiting for IRC feedback…';
+    if (result.state === 'sent') return result.detail || '';
+    if (result.state === 'failed') return result.detail || 'Send failed';
+    return result.state === 'unknown' ? unknown : 'Sending…';
+  };
   const present = result => {
+    const text = outcomeText(result);
     for (const node of outcomes.get(result.id) || []) {
-      node.textContent = result.state === 'sent' ? (result.detail || 'Written to IRC; delivery is not confirmed.') :
-        result.state === 'failed' ? (result.detail || 'Send failed') : result.state === 'unknown' ? unknown : 'Sending…';
+      node.textContent = text;
+      node.hidden = !text;
     }
   };
   const showAttempt = result => {
@@ -649,11 +656,11 @@ namespace SudaGureum
     if (!pending || pending.id !== result.id || posting) return;
     const attempt = pending;
     if (result.state === 'pending' || result.feedback_pending) {
-      show(result.state === 'pending' ? 'Sending…' : 'Written to IRC. Waiting for server feedback…'); return;
+      show(outcomeText(result)); return;
     }
     if (result.state === 'sent') {
       if (revision === attempt.revision && draft.value === attempt.text) draft.value = '';
-      show('Written to IRC; delivery is not confirmed.'); lastAttempt = null;
+      show(result.detail || 'Sent to IRC.'); lastAttempt = null;
     } else {
       show(result.state === 'unknown' ? unknown + (result.detail && result.detail !== unknown ? '. ' + result.detail : '') : result.detail || 'Send failed');
       retainAttempt(attempt);
@@ -817,10 +824,19 @@ namespace SudaGureum
         {
             std::string outcome;
             if(message.sendState_)
-                outcome = "<p data-submission-id=\"" + htmlText(message.submissionId_) + "\">" +
-                    htmlText(*message.sendState_ == Submission::Unknown ? "Send outcome unknown" :
-                        *message.sendState_ == Submission::Failed ? "Send failed: " + message.sendError_ :
-                        message.sendError_.empty() ? "Written to IRC; delivery is not confirmed." : message.sendError_) + "</p>";
+            {
+                std::string status;
+                switch(*message.sendState_)
+                {
+                case Submission::Pending: status = "Sending…"; break;
+                case Submission::AwaitingFeedback: status = "Waiting for IRC feedback…"; break;
+                case Submission::Failed: status = "Send failed: " + message.sendError_; break;
+                case Submission::Unknown: status = "Send outcome unknown"; break;
+                case Submission::Sent: status = message.sendError_; break;
+                }
+                outcome = "<p data-submission-id=\"" + htmlText(message.submissionId_) +
+                    (status.empty() ? "\" hidden>" : "\">") + htmlText(status) + "</p>";
+            }
             return "<tr id=\"message-" + std::to_string(message.id_) + "\" data-archive-id=\"" + std::to_string(message.id_) + "\"><td>" +
                 std::format("{:%F %T}", std::chrono::floor<std::chrono::seconds>(message.time_)) +
                 "</td><td>" + htmlText(message.nickname_) + "</td><td><pre>" + historyMessageHtml(message) + "</pre>" + outcome + "</td></tr>";
