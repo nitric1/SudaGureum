@@ -175,6 +175,12 @@ Results and events are sent as unfragmented text messages. One active result can
 
 For a normal client shutdown, send a WebSocket close frame with status 1000, read the server's close response and release the transport. The server closes an unresponsive close handshake after the configured `websocket_server_close_timeout_sec`.
 
+## Built-in browser client
+
+Conversation pages use one WSS connection per tab for both account and conversation subscriptions. The initial HTTPS page, older history and exact message links remain available. The browser continues from the rendered page's latest message boundary, applies complete structured batches by stable identity and resumes from its last applied position. It preserves drafts, pending HTTPS submissions, the visible passage and latest-follow mode during web recovery. Navigating away closes subscriptions; returning through the page cache resumes them.
+
+The browser keeps web reconnect progress separate from IRC connection and collection state. After a failed transport it checks `GET /session` (204 for a current session, 401 otherwise), with a bounded request deadline. A rejected session ends reconnection until sign-in. Connected conversation pages perform no periodic HTTP update reads. Send, saved-submission lookup and visible read acknowledgements still use their authenticated HTTPS routes in this stage.
+
 ## Independent client
 
 The standard-library client in [Test/wss_client.py](../Test/wss_client.py) prompts for the password, signs in over HTTPS, opens WSS, submits concurrent discovery requests, matches responses by ID, checks a typed unknown-operation error and closes normally:

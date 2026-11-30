@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const readline = require('node:readline');
 const {chromium} = require('playwright');
 const {expect: baseExpect} = require('playwright/test');
+const {watchSocket, readySocket, replayFrame, holdSocketFrame} = require('./hold_socket.cjs');
 const expect = baseExpect.configure({timeout: 15000});
 const fixtureInput = readline.createInterface({input: process.stdin});
 const input = fixtureInput[Symbol.asyncIterator]();
@@ -66,41 +67,28 @@ async function checkExchange(page) {
 }
 
 async function snapshotRaces(page) {
-    // A real arrival after the HTML snapshot belongs in the first incremental read.
-    await page.route(home, async route => {
-        const snapshot = await route.fetch();
+    // The document has its HTTPS snapshot, but its deferred client has not opened the socket yet.
+    await page.route('**/live.js', async route => {
         await fixture('messages', 'arrived during page load');
-        await route.fulfill({response: snapshot});
+        await route.continue();
     }, {times: 1});
     await page.goto(home);
     await expect(text(page, 'arrived during page load')).toHaveCount(1);
 
-    let complete;
-    const held = new Promise(resolve => { complete = resolve; });
-    let active = 0, maximum = 0, received = false;
-    const hold = async route => {
-        maximum = Math.max(maximum, ++active);
-        try {
-            const snapshot = await route.fetch();
-            received = true;
-            await held;
-            await route.fulfill({response: snapshot});
-        } finally {
-            --active;
-        }
-    };
-    await page.route('**/updates?**', hold);
+    await readySocket(page);
+    await readySocket(page, 'account.open');
+    const held = await holdSocketFrame(page, 'conversation.batch');
     try {
-        await expect.poll(() => received).toBe(true);
-        await fixture('messages', 'arrived during pending poll');
-        // Keep the response open across two normal polling intervals.
-        await new Promise(resolve => setTimeout(resolve, 3250));
-        assert.equal(maximum, 1, 'History polls overlapped');
+        await fixture('messages', 'arrived during pending delivery');
+        await held.ready();
+        await expect(text(page, 'arrived during pending delivery')).toHaveCount(0);
     } finally {
-        complete();
+        await held.release();
     }
-    await expect(text(page, 'arrived during pending poll')).toHaveCount(1);
-    await page.unroute('**/updates?**', hold);
+    await expect(text(page, 'arrived during pending delivery')).toHaveCount(1);
+    // Remain idle for more than two of the old polling intervals.
+    await new Promise(resolve => setTimeout(resolve, 3500));
+    assert.deepEqual(await page.evaluate(() => window.socketProbe.connections.map(s => s.readyState)), [1]);
 }
 
 async function failures(page) {
@@ -128,7 +116,7 @@ async function failures(page) {
     await draft.fill('interrupted reply');
     let disconnected = true;
     const interruptRead = route => disconnected ? route.abort('internetdisconnected') : route.continue();
-    await page.route('**/updates?**', interruptRead);
+    await page.evaluate(() => { window.socketProbe.drop = 'conversation.batch'; });
     await page.route('**/submission?**', interruptRead);
     await page.route('**/send', async route => {
         await route.fetch();
@@ -139,10 +127,14 @@ async function failures(page) {
     await expect(draft).toHaveValue('interrupted reply');
     assert.equal(await fixture('receipt', 'interrupted reply'), 1);
     disconnected = false;
+    // A fresh subscription must recover the saved send result without posting it again.
+    await page.evaluate(() => {
+        window.socketProbe.drop = null;
+        window.socketProbe.connections.at(-1).close();
+    });
     await expect(draft).toHaveValue('');
     await expect(text(page, 'interrupted reply')).toHaveCount(1);
     assert.equal((await fixture('writes')).filter(line => line === 'PRIVMSG #send :interrupted reply').length, 1);
-    await page.unroute('**/updates?**', interruptRead);
     await page.unroute('**/submission?**', interruptRead);
 }
 
@@ -155,24 +147,23 @@ async function reading(page, earlier) {
     const top = () => anchor.evaluate(el => el.getBoundingClientRect().top);
     const initialTop = await top();
     const initialPassage = await anchor.textContent();
-    let saved, replayed = false;
-    const repeat = async route => {
-        if (saved && !replayed) {
-            replayed = true;
-            return route.fulfill({status: 200, contentType: 'application/json', body: saved});
-        }
-        const response = await route.fetch();
-        const body = await response.text();
-        if (body.includes(prefix + '1')) saved = body;
-        await route.fulfill({response});
-    };
-    await page.route('**/updates?**', repeat);
+    await readySocket(page);
+    await page.context().setOffline(true);
     try {
-        for (let i = 1; i <= 3; ++i) {
-            await fixture('messages', prefix + i);
-            await expect(arrivals(page)).toContainText(new RegExp('\\b' + i + '\\b'));
-        }
-        assert.equal(replayed, true, 'Duplicate update response was not exercised');
+        await page.evaluate(() => window.socketProbe.connections.at(-1).close());
+        await expect(page.locator('#live-status')).toContainText(/reconnecting/i);
+        await fixture('messages', prefix + 1, prefix + 2, prefix + 3);
+        await page.context().setOffline(false);
+        await expect(arrivals(page)).toContainText(/\b3\b/);
+        const saved = await page.evaluate(() => {
+            const {latest} = window.socketProbe;
+            return [latest['conversation.open'], latest['conversation.batch']].find(
+                m => m?.data.entries.some(e => e.text.endsWith('arrival 3')));
+        });
+        assert.ok(saved, 'Expected recovered entries in a conversation result or event');
+        // A queued event with the same position must not count those messages twice.
+        await replayFrame(page, {type: 'event', event: 'conversation.batch', data: saved.data});
+        await expect(arrivals(page)).toContainText(/\b3\b/);
         assert.equal(await anchor.textContent(), initialPassage);
         assert.ok(Math.abs(await top() - initialTop) <= 2, 'Visible passage moved');
         await arrivals(page).click();
@@ -182,15 +173,17 @@ async function reading(page, earlier) {
         await expect(incoming.last()).toBeInViewport();
         await expect(page.locator('#draft')).toHaveValue('unfinished reply');
     } finally {
-        await page.unroute('**/updates?**', repeat);
+        await page.context().setOffline(false);
     }
 }
 
 async function catchUp(page, context) {
+    await readySocket(page);
     const draft = page.locator('#draft');
     await draft.fill('draft while offline');
     await draft.focus();
     await context.setOffline(true);
+    await page.evaluate(() => window.socketProbe.connections.at(-1).close());
     const messages = Array.from({length: 107}, (_, i) => 'offline peer ' + i);
     await fixture('messages', ...messages);
     await expect(page.locator('#live-status')).toContainText(/reconnecting/i);
@@ -211,6 +204,19 @@ async function catchUp(page, context) {
     await expect(page.locator('tbody em')).toContainText('* Peer <hello> & goodbye');
 }
 
+async function restoreHistory(page) {
+    await page.locator('#draft').fill('draft before leaving this page');
+    await page.goto('about:blank');
+    await fixture('messages', 'received while away from history');
+    await page.goBack();
+    await readySocket(page);
+    await expect(text(page, 'received while away from history')).toHaveCount(1);
+    await expect(page.locator('#draft')).toHaveValue('draft before leaving this page');
+    await fixture('messages', 'received after returning to history');
+    await expect(text(page, 'received after returning to history')).toHaveCount(1);
+    assert.equal(await page.evaluate(() => window.socketProbe.connections.filter(s => s.readyState === 1).length), 1);
+}
+
 async function privacy(page, context) {
     const second = await context.newPage();
     await second.goto(home);
@@ -227,11 +233,18 @@ async function privacy(page, context) {
 }
 
 async function main() {
-    const browser = await chromium.launch({channel: process.argv[3]});
+    const browser = await chromium.launch({channel: process.argv[3], ignoreDefaultArgs: ['--disable-back-forward-cache']});
     try {
         const context = await browser.newContext({ignoreHTTPSErrors: true, viewport: {width: 1000, height: 700}});
         const page = await context.newPage();
         page.setDefaultTimeout(15000);
+        await watchSocket(page);
+        const polls = [];
+        page.on('request', request => {
+            const path = new URL(request.url()).pathname;
+            if (['/updates', '/unread', '/unread-channels/updates', '/mentions/updates'].includes(path))
+                polls.push(path);
+        });
         await signIn(page);
         if (mode === 'reopened') {
             if (!await text(page, 'A from browser').count()) {
@@ -256,9 +269,11 @@ async function main() {
                 await reading(page, false);
                 await reading(page, true);
                 await catchUp(page, context);
+                await restoreHistory(page);
             }
             await privacy(page, context);
         }
+        assert.deepEqual(polls, [], 'Conversation page issued periodic HTTP update requests');
         console.error('PASS Chromium live history (' + mode + ')');
     } finally {
         await browser.close();

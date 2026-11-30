@@ -208,6 +208,107 @@ namespace SudaGureum
             json.EndObject();
         }
 
+        const std::string LiveScript = R"JS('use strict';
+(() => {
+  if (window.SudaLive) return;
+  const subscriptions = new Map(), requests = new Map();
+  const compare = (a, b) => a.length - b.length || a.localeCompare(b);
+  let socket = null, timer = null, serial = 0, failures = 0, stopped = false, expired = false;
+  let epoch = null, unreadRevision = '0', probe = null, connectionVersion = 0;
+  const emit = (name, detail) => document.dispatchEvent(new CustomEvent('sudagureum:' + name, {detail}));
+  const status = text => emit('transport', text);
+  const stop = () => {
+    stopped = true; ++connectionVersion; clearTimeout(timer); requests.clear(); if (probe) probe.abort();
+    const old = socket; socket = null; if (old) old.close(1000);
+  };
+  const failSession = () => { expired = true; stop(); status('Session expired. Sign in again to continue.'); };
+  const deliver = (kind, data) => {
+    const selected = subscriptions.get(kind);
+    if (!selected || data.generation !== selected.generation) return;
+    if (kind === 'account') {
+      if (selected.epoch === data.epoch && compare(data.revision, selected.revision || '0') <= 0) return;
+      if (epoch !== data.epoch) { epoch = data.epoch; unreadRevision = '0'; }
+      selected.apply(data);
+      selected.epoch = data.epoch; selected.revision = data.revision;
+    } else {
+      // Reject an older complete delivery even when a fixture or proxy delays its application.
+      const previous = selected.position;
+      if (data.mode === 'live' && previous?.epoch === data.position.epoch && ['message', 'submission', 'gap', 'send'].some(
+          key => compare(data.position[key], previous[key]) < 0)) return;
+      selected.apply(data);
+      selected.position = data.position;
+    }
+  };
+  const open = (kind, selected) => {
+    selected.generation = kind + '-' + crypto.randomUUID(); selected.revision = '0'; selected.epoch = null;
+    const id = String(++serial), params = {...selected.params, generation: selected.generation};
+    if (kind === 'conversation' && selected.position) params.position = selected.position;
+    requests.set(id, kind); socket.send(JSON.stringify({type: 'request', id, op: kind + '.open', params}));
+  };
+  const reconnect = () => {
+    if (stopped || socket || !subscriptions.size) return;
+    status(failures ? 'Live updates paused. Reconnecting…' : 'Connecting to live history…');
+    const version = ++connectionVersion;
+    const current = new WebSocket('wss://' + window.location.host + '/ws'); socket = current;
+    current.onopen = () => {
+      if (socket !== current || stopped) return;
+      failures = 0; requests.clear();
+      for (const [kind, selected] of subscriptions) open(kind, selected);
+      emit('connected', null);
+    };
+    current.onmessage = event => {
+      if (socket !== current || stopped) return;
+      try {
+        const envelope = JSON.parse(event.data);
+        if (envelope.type === 'event') {
+          if (envelope.event === 'account.batch') deliver('account', envelope.data);
+          else if (envelope.event === 'conversation.batch') deliver('conversation', envelope.data);
+        } else {
+          const kind = requests.get(envelope.id); if (!kind) return;
+          requests.delete(envelope.id);
+          if (envelope.type === 'error') throw new Error(envelope.error.code);
+          deliver(kind, envelope.data);
+        }
+      } catch (_) { current.close(); }
+    };
+    current.onclose = async () => {
+      if (socket !== current || stopped) return;
+      socket = null; requests.clear(); status('Live updates paused. Reconnecting…');
+      emit('disconnected', null);
+      // Browsers hide an upgrade's HTTP status. Probe only after a failed transport, never while idle.
+      const controller = new AbortController(); probe = controller;
+      const deadline = setTimeout(() => controller.abort(), 15000);
+      try {
+        const response = await fetch('/session', {cache: 'no-store', signal: controller.signal});
+        if (version !== connectionVersion || stopped) return;
+        if (response.status === 401) { failSession(); return; }
+      } catch (_) {} finally { clearTimeout(deadline); if (probe === controller) probe = null; }
+      if (!stopped && version === connectionVersion) timer = setTimeout(reconnect, Math.min(1500 * 2 ** Math.min(failures++, 5), 30000));
+    };
+    current.onerror = () => {};
+  };
+  window.SudaLive = {
+    subscribe(kind, params, apply, position = null) {
+      const selected = {params, apply, position}; subscriptions.set(kind, selected);
+      if (socket?.readyState === WebSocket.OPEN) open(kind, selected);
+      else if (!socket && !stopped) { clearTimeout(timer); timer = setTimeout(reconnect, 0); }
+    },
+    get epoch() { return epoch; },
+    get unreadRevision() { return unreadRevision; },
+    acceptUnread(revision) {
+      if (compare(revision, unreadRevision) < 0) return false;
+      unreadRevision = revision; return true;
+    },
+    stop, expire: failSession
+  };
+  window.addEventListener('pagehide', stop);
+  window.addEventListener('pageshow', event => {
+    if (event.persisted && !expired) { stopped = false; emit('resume', null); reconnect(); }
+  });
+  window.addEventListener('online', () => { if (!stopped && !socket) { clearTimeout(timer); reconnect(); } });
+  document.querySelectorAll('form[action="/logout"]').forEach(form => form.addEventListener('submit', stop));
+})();)JS";
+
         const std::string ChannelsScript = R"JS('use strict';
 (() => {
   const unreadOnly = !!document.getElementById('unread-list');
@@ -340,6 +441,8 @@ namespace SudaGureum
   };
   const apply = result => {
     if (stopped || result.unread_scope !== scope) return;
+    if (result.epoch && result.epoch !== window.SudaLive.epoch) return;
+    if (result.epoch && !window.SudaLive.acceptUnread(result.unread_revision)) return;
     if (mentions) { applyMentions(result); return; }
     const history = document.getElementById('history-messages');
     let changed = false, oldTop = null;
@@ -422,17 +525,70 @@ namespace SudaGureum
     // Share only a successful channel-scoped read acknowledgement within this signed-in session.
     if (!stopped && readChannel && result.unread_scope === scope && !Array.isArray(result.channels))
       readChannel.postMessage({unread_scope: scope, channel: result.channel, read_position: result.read_position,
-        unread: result.unread, unread_revision: result.unread_revision});
+        unread: result.unread, unread_revision: result.unread_revision, epoch: result.epoch});
   });
   const stop = () => {
     stopped = true; clearTimeout(timer); if (active) active.abort();
     if (readChannel) { readChannel.close(); readChannel = null; }
   };
   window.addEventListener('pagehide', stop);
-  window.addEventListener('pageshow', event => { if (event.persisted) window.location.reload(); });
+  document.addEventListener('sudagureum:resume', () => { stopped = false; });
   document.querySelectorAll('form[action="/logout"]').forEach(form => form.addEventListener('submit', stop));
   // Conversation pages already receive the same snapshots through their single history poll.
-  if (document.getElementById('history-messages')) return;
+  if (document.getElementById('history-messages')) {
+    const csrf = document.getElementById('composer').elements.csrf.value;
+    const node = (tag, text) => { const result = document.createElement(tag); if (text !== undefined) result.textContent = text; return result; };
+    const join = (server, channel) => {
+      const form = node('form'); form.method = 'post'; form.action = '/join';
+      for (const [name, value] of Object.entries({csrf, server: server.key, ...(channel ? {name: channel.name} : {})})) {
+        const input = node('input'); input.type = 'hidden'; input.name = name; input.value = value; form.append(input);
+      }
+      if (channel) { form.dataset.joinChannel = channel.id; form.hidden = channel.membership.state !== 'refused'; }
+      else { const label = node('label', 'Channel '), input = node('input'); input.name = 'name'; input.required = true; label.append(input); form.append(label); }
+      const label = node('label', 'Channel key (optional) '), key = node('input'); key.type = 'password'; key.name = 'key'; label.append(key);
+      const button = node('button', channel ? 'Retry join' : 'Join'); button.type = 'submit'; form.append(label, button); return form;
+    };
+    let accountEpoch = null;
+    window.SudaLive.subscribe('account', {}, data => {
+      if (accountEpoch !== data.epoch) { accountEpoch = data.epoch; revision = fullRevision = '0'; channelRevisions.clear(); }
+      if (!window.SudaLive.acceptUnread(data.state.unread.revision)) return;
+      const counts = new Map(data.state.unread.channels.map(row => [row.channel, row.count]));
+      const before = document.getElementById('history-messages').getBoundingClientRect().top;
+      const profiles = new Map(data.state.servers.map(server => [server.key, server]));
+      const states = [];
+      for (const server of data.state.servers) {
+        const joins = document.getElementById('server-joins');
+        if (!Array.from(joins.children).some(row => row.dataset.serverJoin === server.key)) {
+          const row = node('div'); row.dataset.serverJoin = server.key;
+          const title = node('h3', 'Join on '), label = node('span', server.label); label.dataset.serverLabel = server.key;
+          title.append(label); row.append(title, join(server)); joins.append(row);
+        }
+        for (const channel of server.channels) {
+          if (!rows.has(channel.id)) {
+            const row = node('li'); row.dataset.channelId = channel.id;
+            const link = node('a'); link.href = '/history?channel=' + channel.id;
+            const label = node('span', server.label); label.dataset.serverLabel = server.key;
+            link.append(label, document.createTextNode(' / ' + channel.name));
+            const count = node('span'); count.dataset.unreadChannel = channel.id;
+            const membership = node('span'); membership.dataset.membershipChannel = channel.id;
+            row.append(link, document.createTextNode(' '), count, document.createTextNode(' '), membership, join(server, channel));
+            list.append(row); rows.set(channel.id, row);
+          }
+          const membership = channel.membership;
+          const labels = {joined: 'Joined', refused: 'Join refused: ' + membership.reason, leaving: 'Leaving', archived: 'Archived', stopped: 'Server stopped'};
+          states.push({channel: channel.id, unread: counts.get(channel.id) || '0', membership_status: labels[membership.state] ||
+            (membership.reason ? 'Joining: ' + membership.reason + ' Retrying automatically.' : 'Joining'), join_retry: membership.state === 'refused'});
+        }
+      }
+      apply({unread_scope: scope, unread_revision: data.state.unread.revision, channels: states, server_names: data.state.servers});
+      for (const label of document.querySelectorAll('[data-server-label]')) {
+        const profile = profiles.get(label.dataset.serverLabel); if (profile) label.textContent = profile.label;
+      }
+      const after = document.getElementById('history-messages').getBoundingClientRect().top;
+      if (before < window.innerHeight && after !== before) window.scrollBy(0, after - before);
+    });
+    return;
+  }
   const poll = async () => {
     if (stopped || polling) return;
     polling = true; urgent = false; active = new AbortController();
@@ -519,9 +675,8 @@ namespace SudaGureum
   let topicRevision = topic.dataset.revision;
   const gapList = document.getElementById('collection-gaps');
   const gaps = new Map(Array.from(gapList.children, node => [node.dataset.gapId, node]));
-  const gapHtml = new Map(Array.from(gapList.children, node => [node.dataset.gapId, node.outerHTML]));
   const compareIds = (a, b) => a.length - b.length || a.localeCompare(b);
-  let timer = null, polling = false, urgent = false, failures = 0, activePoll = null;
+  let lookingUp = false;
   let readTimer = null, readFrame = null, reading = false, activeRead = null, readFailures = 0;
   let confirmedRead = '0', readRejected = false, liveCaughtUp = !earlier;
   const rows = new Set(Array.from(table.querySelectorAll('[data-archive-id]'), row => row.dataset.archiveId));
@@ -546,21 +701,20 @@ namespace SudaGureum
   const show = value => { feedback.textContent = value; };
   const unknown = 'Send outcome unknown';
   const stop = () => {
-    stopped = true; available = false; clearTimeout(timer); clearTimeout(readTimer);
+    stopped = true; available = false; clearTimeout(readTimer);
     if (readFrame !== null) cancelAnimationFrame(readFrame);
-    if (activePoll) activePoll.abort();
     if (activeRead) activeRead.abort();
     updateSend();
   };
   window.addEventListener('pagehide', () => { save(); stop(); });
-  window.addEventListener('pageshow', event => { if (event.persisted) window.location.reload(); });
+  document.addEventListener('sudagureum:resume', () => { stopped = false; });
   document.getElementById('sign-out').addEventListener('submit', stop);
   document.getElementById('leave-channel')?.addEventListener('submit', () => {
     save(); stop(); availability.textContent = 'Leaving the channel. Your draft remains editable.';
   });
   const readResult = async response => {
     if (response.status === 401) {
-      stop();
+      stop(); window.SudaLive.expire();
       throw new Error('Session expired. Sign in again to continue.');
     }
     const result = await response.json();
@@ -594,14 +748,15 @@ namespace SudaGureum
     activeRead = new AbortController();
     const deadline = setTimeout(() => activeRead.abort(), 15000);
     let retryDelay = 0;
+    const readEpoch = window.SudaLive.epoch;
     try {
       const result = await readResult(await fetch('/read', {method: 'POST', cache: 'no-store', signal: activeRead.signal,
         body: new URLSearchParams({channel, displayed, csrf: form.elements.csrf.value})}));
-      if (stopped) return;
+      if (stopped || readEpoch !== window.SudaLive.epoch) return;
       if (result.channel !== channel || compareIds(result.read_position, displayed) < 0)
         throw new Error('Reading progress was not confirmed.');
       if (compareIds(result.read_position, confirmedRead) > 0) confirmedRead = result.read_position;
-      document.dispatchEvent(new CustomEvent('sudagureum:unread', {detail: result}));
+      document.dispatchEvent(new CustomEvent('sudagureum:unread', {detail: {...result, epoch: readEpoch}}));
       readFailures = 0;
     } catch (error) {
       if (error.status && error.status < 500) readRejected = true;
@@ -672,11 +827,17 @@ namespace SudaGureum
       } catch (error) { show(error.message); }
     });
   });
-  const requestPoll = () => {
-    if (stopped) return;
-    clearTimeout(timer);
-    if (polling) urgent = true;
-    else timer = setTimeout(poll, 0);
+  const lookupPending = async () => {
+    if (stopped || posting || lookingUp || !pending) return;
+    const id = pending.id; lookingUp = true;
+    try {
+      const result = await readResult(await fetch('/submission?' + new URLSearchParams({channel, id}), {cache: 'no-store'}));
+      if (!stopped) settle(result);
+    } catch (error) {
+      if (!stopped && error.status === 404 && pending?.id === id) {
+        show(unknown + '. The submitted text is retained.'); retainAttempt(pending); pending = null; save(); updateSend();
+      }
+    } finally { lookingUp = false; }
   };
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -693,116 +854,118 @@ namespace SudaGureum
       if (stopped) { show(error.message); return; }
       if (!error.status || error.status >= 500) show(unknown + '. Checking the saved result…');
       else { show(error.message); retainAttempt(pending); pending = null; save(); updateSend(); }
-    } finally { posting = false; requestPoll(); }
+    } finally { posting = false; lookupPending(); }
   });
-  const poll = async () => {
-    if (stopped || polling) return;
-    polling = true; urgent = false;
-    let delay = 1500;
-    activePoll = new AbortController();
-    const deadline = setTimeout(() => activePoll.abort(), 15000);
-    const requestedPending = !posting && pending ? pending.id : '';
-    try {
-      const query = new URLSearchParams({channel, after: cursor, revision: sendRevision, collection_after: collectionCursor,
-        known_through: document.getElementById('channel-list').dataset.knownThrough,
-        known_servers: document.getElementById('server-joins').children.length});
-      if (requestedPending) query.set('pending', requestedPending);
-      const result = await readResult(await fetch('/updates?' + query, {cache: 'no-store', signal: activePoll.signal}));
-      if (stopped) return;
-      if (result.channel !== channel || compareIds(result.cursor, cursor) < 0 || compareIds(result.revision, sendRevision) < 0 ||
-          compareIds(result.collection_cursor, collectionCursor) < 0 ||
-          compareIds(result.topic.revision, topicRevision) < 0) { delay = 0; return; }
-      document.dispatchEvent(new CustomEvent('sudagureum:unread', {detail: result}));
-      const followAtApply = following && atLiveEnd();
-      const position = followAtApply ? null : capturePosition();
-      if (result.topic.revision !== topicRevision) {
-        topic.dataset.state = result.topic.state;
-        document.getElementById('topic-status').textContent = result.topic.state === 'current' ? 'Current topic.' :
-          result.topic.state === 'last_known' ? 'Last known topic.' : 'Waiting for topic from IRC.';
-        const topicText = document.getElementById('topic-text');
-        topicText.hidden = result.topic.text === null;
-        topicText.textContent = result.topic.text === null ? '' : result.topic.text || 'No topic is set.';
-        topicRevision = result.topic.revision;
-        topic.dataset.revision = topicRevision;
-      }
-      let arrived = 0;
-      // All IDs remain decimal strings, including IDs above JavaScript's safe integer range.
-      for (const message of result.messages) {
-        if (rows.has(message.id)) continue;
-        if (!earlier) {
-          const template = document.createElement('template'); template.innerHTML = message.html;
-          registerOutcomes(template.content); table.tBodies[0].append(template.content);
-          const empty = document.getElementById('history-empty'); if (empty) empty.hidden = true;
-        }
-        rows.add(message.id); ++arrived;
-      }
-      const collectionStatus = document.getElementById('collection-status');
-      if (collectionStatus.textContent !== result.collection_status) collectionStatus.textContent = result.collection_status;
-      document.getElementById('membership-status').textContent = result.membership_status;
-      const leave = document.getElementById('leave-channel');
-      if (leave) {
-        leave.hidden = !result.can_leave;
-        leave.querySelector('button').textContent = result.leave_label;
-      }
-      const rejoin = document.getElementById('rejoin-channel');
-      if (rejoin) rejoin.hidden = !result.can_rejoin;
-      for (const gap of result.gaps) {
-        if (gapHtml.get(gap.id) === gap.html) continue;
-        const template = document.createElement('template'); template.innerHTML = gap.html;
-        const node = template.content.firstElementChild;
-        const existing = gaps.get(gap.id);
-        // A resumed gap changes its prefix text; preserve its existing focused history link.
-        if (existing && existing.querySelector('a')?.getAttribute('href') === node.querySelector('a')?.getAttribute('href')) {
-          existing.firstChild.textContent = node.firstChild.textContent;
-        } else {
-          if (existing) existing.replaceWith(node); else gapList.append(node);
-          gaps.set(gap.id, node);
-        }
-        gapHtml.set(gap.id, gap.html);
-        document.getElementById('collection-interruptions').hidden = false;
-      }
-      available = result.available;
-      channelFeedback.textContent = result.feedback || '';
-      availability.textContent = available ? 'Ready to send.' : 'Waiting for confirmed channel entry. Your draft remains editable.';
-      for (const attempt of result.attempts) settle(attempt);
-      if (result.pending_missing && pending && pending.id === requestedPending && !posting) {
-        show(unknown + '. The submitted text is retained.'); retainAttempt(pending); pending = null; save();
-      }
-      cursor = result.cursor; sendRevision = result.revision; collectionCursor = result.collection_cursor;
-      liveCaughtUp = !result.more;
-      table.dataset.cursor = cursor; table.dataset.revision = sendRevision; collection.dataset.cursor = collectionCursor;
-      if (followAtApply) {
-        following = true; unread = 0;
-        window.scrollTo(0, document.documentElement.scrollHeight);
-      } else {
-        unread += arrived;
-        if (position && position.element.isConnected)
-          window.scrollBy(0, position.element.getBoundingClientRect().top - position.top);
-      }
-      showArrivals();
-      queueRead();
-      failures = 0;
-      liveStatus.textContent = result.more || result.attempts_more || result.collection_more ? 'Catching up…' : 'History is up to date.';
-      if (result.more || result.attempts_more || result.collection_more) delay = 0;
-    } catch (error) {
-      available = false;
-      availability.textContent = stopped ? error.message : 'Connection status unavailable. Your draft remains editable.';
-      liveStatus.textContent = stopped ? error.message : 'Live updates paused. Reconnecting…';
-      if (pending) show(unknown + '. The submitted text is retained.');
-      delay = Math.min(1500 * 2 ** Math.min(++failures, 5), 30000);
-    } finally {
-      clearTimeout(deadline); activePoll = null; polling = false; updateSend();
-      if (!stopped) timer = setTimeout(poll, urgent ? 0 : delay);
+  const node = (tag, text) => { const result = document.createElement(tag); if (text !== undefined) result.textContent = text; return result; };
+  const utc = stamp => new Date(Number(stamp)).toISOString().replace('T', ' ').slice(0, 19);
+  const renderMessage = message => {
+    const row = node('tr'); row.id = 'message-' + message.id; row.dataset.archiveId = message.id;
+    const textCell = node('td'), pre = node('pre');
+    let action = message.text.startsWith('\x01') ? message.text.slice(1).replace(/\x01$/, '') : null;
+    if (action !== null && !action.includes('\x01') && /^ACTION(?: |$)/i.test(action))
+      pre.append(node('em', '* ' + message.sender + action.slice(6)));
+    else pre.textContent = message.text;
+    textCell.append(pre);
+    if (message.submission) {
+      const outcome = node('p'); outcome.dataset.submissionId = message.submission;
+      const value = {state: message.outcome === 'awaiting_feedback' ? 'sent' : message.outcome,
+        feedback_pending: message.outcome === 'awaiting_feedback', detail: message.error};
+      outcome.textContent = outcomeText(value); outcome.hidden = !outcome.textContent; textCell.append(outcome);
     }
+    row.append(node('td', utc(message.timestamp)), node('td', message.sender), textCell); registerOutcomes(row); return row;
   };
-  window.addEventListener('online', requestPoll);
+  const renderGap = gap => {
+    let text = gap.reason === 'planned_absence' ? 'Planned absence began: ' + utc(gap.stopped_at) + ' UTC. ' :
+      gap.uncertain_start ? 'Last confirmed activity: ' + utc(gap.stopped_at) + ' UTC. The interruption time is unknown. ' :
+      'Collection stopped: ' + utc(gap.stopped_at) + ' UTC. ';
+    if (gap.reason === 'outage' && gap.left_at) text += 'Deliberate absence requested: ' + utc(gap.left_at) + ' UTC. ';
+    text += gap.resumed_at ? 'Resumed: ' + utc(gap.resumed_at) + ' UTC. ' : 'Not yet resumed. ';
+    const existing = gaps.get(gap.id), item = existing || node('li'); item.dataset.gapId = gap.id;
+    if (existing) existing.firstChild.textContent = text + (gap.after_message === '0' ? 'Before the first archived message.' : '');
+    else {
+      item.append(document.createTextNode(text));
+      if (gap.after_message === '0') item.firstChild.textContent += 'Before the first archived message.';
+      else {
+        const link = node('a', 'Messages before this ' + (gap.reason === 'planned_absence' ? 'absence' : 'interruption'));
+        link.href = '/history?' + new URLSearchParams({channel, before: String(BigInt(gap.after_message) + 1n)}); item.append(link);
+      }
+      gaps.set(gap.id, item); gapList.append(item);
+    }
+    document.getElementById('collection-interruptions').hidden = false;
+  };
+  let received = cursor;
+  const applyConversation = result => {
+    if (stopped || result.channel !== channel || result.server !== form.dataset.server) return;
+    const followAtApply = following && atLiveEnd(), position = followAtApply ? null : capturePosition();
+    const state = result.state;
+    if (result.history === 'recent') {
+      // A vanished boundary explicitly replaces recent history; an older HTTPS passage stays readable.
+      if (!earlier) { table.tBodies[0].replaceChildren(); rows.clear(); }
+      received = '0';
+    }
+    topic.dataset.state = state.topic.state; topic.dataset.revision = state.topic.revision;
+    document.getElementById('topic-status').textContent = state.topic.state === 'current' ? 'Current topic.' :
+      state.topic.state === 'last_known' ? 'Last known topic.' : 'Waiting for topic from IRC.';
+    const topicText = document.getElementById('topic-text'); topicText.hidden = state.topic.text === null;
+    topicText.textContent = state.topic.text === null ? '' : state.topic.text || 'No topic is set.';
+    let arrived = 0;
+    for (const message of result.entries) {
+      const isNew = compareIds(message.id, received) > 0;
+      if (!rows.has(message.id)) {
+        if (!earlier) { table.tBodies[0].append(renderMessage(message)); document.getElementById('history-empty')?.setAttribute('hidden', ''); }
+        rows.add(message.id); if (isNew && message.direction === 'incoming') ++arrived;
+      }
+      if (isNew) received = message.id;
+    }
+    const collectionText = {waiting: 'Waiting to join the channel for the first time.', collecting: 'Collecting messages.',
+      interrupted: 'Collection stopped. Waiting to rejoin the channel.', absent: 'Collection is paused by choice.',
+      unknown: 'Collection status is unavailable. Check the server logs.'};
+    document.getElementById('collection-status').textContent = collectionText[state.collection.state];
+    const membership = state.membership;
+    const labels = {joined: 'Joined', refused: 'Join refused: ' + membership.reason, leaving: 'Leaving', archived: 'Archived', stopped: 'Server stopped'};
+    document.getElementById('membership-status').textContent = labels[membership.state] ||
+      (membership.reason ? 'Joining: ' + membership.reason + ' Retrying automatically.' : 'Joining');
+    const leave = document.getElementById('leave-channel');
+    if (leave) {
+      leave.hidden = !['joined', 'joining', 'refused', 'stopped'].includes(membership.state);
+      leave.querySelector('button').textContent = ['joined', 'stopped'].includes(membership.state) ? 'Leave channel' : 'Cancel join';
+    }
+    const rejoin = document.getElementById('rejoin-channel'); if (rejoin) rejoin.hidden = membership.state !== 'archived';
+    if (result.reset === 'durable_position_unavailable') { gapList.replaceChildren(); gaps.clear(); }
+    for (const gap of state.collection.gaps) renderGap(gap);
+    available = state.send.available;
+    channelFeedback.textContent = state.send.feedback;
+    availability.textContent = available ? 'Ready to send.' : 'Waiting for confirmed channel entry. Your draft remains editable.';
+    for (const attempt of state.submissions.changes)
+      settle({...attempt, state: attempt.state === 'awaiting_feedback' ? 'sent' : attempt.state,
+        feedback_pending: attempt.state === 'awaiting_feedback', detail: attempt.error});
+    cursor = result.position.message; table.dataset.cursor = cursor; liveCaughtUp = !result.more;
+    if (followAtApply) { following = true; unread = 0; window.scrollTo(0, document.documentElement.scrollHeight); }
+    else {
+      unread += arrived;
+      if (position?.element.isConnected) window.scrollBy(0, position.element.getBoundingClientRect().top - position.top);
+    }
+    showArrivals(); queueRead(); updateSend();
+    liveStatus.textContent = result.more ? 'Catching up…' : 'History is up to date.';
+  };
+  document.addEventListener('sudagureum:transport', event => {
+    liveStatus.textContent = event.detail;
+    if (event.detail.startsWith('Session expired')) { stop(); availability.textContent = event.detail; }
+  });
+  document.addEventListener('sudagureum:disconnected', () => {
+    available = false; updateSend(); liveCaughtUp = false;
+    availability.textContent = 'Connection status unavailable. Your draft remains editable.';
+    if (pending) show(unknown + '. The submitted text is retained.');
+  });
+  document.addEventListener('sudagureum:connected', () => lookupPending());
+  window.SudaLive.subscribe('conversation', {server: form.dataset.server, channel}, applyConversation,
+    {server: form.dataset.server, channel, epoch: 'https', message: cursor, submission: sendRevision, gap: collectionCursor, send: '0'});
   window.addEventListener('online', () => queueRead());
   window.addEventListener('resize', () => queueRead());
   document.addEventListener('visibilitychange', () => queueRead());
   const readLayout = new ResizeObserver(() => queueRead());
   readLayout.observe(document.body);
   queueRead();
-  poll();
   if (pending) show(unknown + '. Checking the saved result…');
   else if (lastAttempt) retainAttempt(lastAttempt);
 })();)JS";
@@ -1003,7 +1166,7 @@ namespace SudaGureum
                 "<section aria-label=\"Unread channels\"><h2>Unread channels</h2><ul id=\"unread-list\" data-unread-revision=\"" +
                 std::to_string(snapshot.revision_) + "\" data-unread-scope=\"" + htmlText(context.unreadScope()) + "\">" +
                 rows + "</ul><p id=\"unread-empty\"" + (rows.empty() ? std::string{} : " hidden") +
-                ">No unread channels.</p></section><script src=\"/channels.js\" defer></script>";
+                ">No unread channels.</p></section><script src=\"/live.js\" defer></script><script src=\"/channels.js\" defer></script>";
         }
 
         void writeUnreadListSnapshot(rapidjson::Writer<rapidjson::StringBuffer> &json, User &user,
@@ -1095,7 +1258,7 @@ namespace SudaGureum
                     ">No unread mentions on this page.</p><p><a id=\"older-mentions\"" +
                     (older.empty() ? " hidden" : " href=\"" + older + "\"") + ">Older mentions</a></p>"
                     "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>"
-                    "<script src=\"/channels.js\" defer></script>");
+                    "<script src=\"/live.js\" defer></script><script src=\"/channels.js\" defer></script>");
                 response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self';"
                     " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
             }
@@ -1226,7 +1389,7 @@ namespace SudaGureum
                 "<section aria-label=\"Channels\"><h2>Channels</h2><ul id=\"channel-list\" data-unread-revision=\"" +
                 std::to_string(snapshot.revision_) + "\" data-unread-scope=\"" + htmlText(context.unreadScope()) + "\">" +
                 rows + "</ul><div id=\"server-joins\">" + joins + "</div>" +
-                "</section><script src=\"/channels.js\" defer></script>";
+                "</section><script src=\"/live.js\" defer></script><script src=\"/channels.js\" defer></script>";
         }
 
         std::string serverConnectionFieldsHtml(const User::Server *server = nullptr)
@@ -1308,7 +1471,7 @@ namespace SudaGureum
                 "<button type=\"submit\">Add server</button></form>"
                 "<p>The new server starts stopped. Connect it, then choose a channel to join.</p>"
                 "<p><a href=\"/channels\">Channels</a> / <a href=\"/unread-channels\">Unread channels</a> / <a href=\"/mentions\">Unread mentions</a></p>"
-                "<script src=\"/channels.js\" defer></script>";
+                "<script src=\"/live.js\" defer></script><script src=\"/channels.js\" defer></script>";
         }
 
         void channelHistory(const UserContext &context, const HttpRequest &request, HttpResponse &response)
@@ -1340,7 +1503,7 @@ namespace SudaGureum
                 webResponse(response, 400, "<p>This history link is invalid.</p><p><a href=\"" +
                     htmlText(latestUrl) + "\">Refresh to latest</a></p>"); return;
             }
-            // Capture revisions before the rendered reads so concurrent changes remain eligible for the first poll.
+            // Capture durable progress before rendering so WSS can continue from the HTTPS message boundary.
             const auto initialRevision = user->archive().submissionChanges(server.name_, channel, 0, 0).revision_;
             const bool earlier = beforeId || messageId;
             const auto latest = earlier ? user->archive().readRecentMessages(server.name_, channel, 1) : std::vector<LogLine>{};
@@ -1382,7 +1545,7 @@ namespace SudaGureum
             body += "<div id=\"collection\" data-cursor=\"" + std::to_string(collection.gaps_.empty() ? 0 : collection.gaps_.back().id_) +
                 "\">" + collectionHtml(collection, selector) + "</div>";
             body += "<section aria-label=\"Send a message\"><h3>Send to " + htmlText(channel) + " on " + serverLabelHtml(server) + "</h3>"
-                "<form id=\"composer\" method=\"post\" action=\"/send\" data-scope=\"" +
+                "<form id=\"composer\" method=\"post\" action=\"/send\" data-server=\"" + htmlText(server.name_) + "\" data-scope=\"" +
                 htmlText(context.userId() + ":" + server.name_ + ":" + channel) + "\" data-latest=\"" + htmlText(latestUrl) + "\">"
                 "<input type=\"hidden\" name=\"channel\" value=\"" + std::to_string(record.id_) + "\">"
                 "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
@@ -2000,6 +2163,24 @@ namespace SudaGureum
                 }
                 catch(const std::exception &)
                 { submissionResponse(response, 503, std::nullopt, "Unread channels are temporarily unavailable."); }
+                return true;
+            });
+        server.registerResourceProcessor("/session",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                UserContext context;
+                webResponse(response, context.authorize(sessionKeyFromRequest(request)) ? 204 : 401, "");
+                response.body_.clear();
+                return true;
+            });
+        server.registerResourceProcessor("/live.js",
+            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            {
+                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                webResponse(response, 200, "");
+                response.headers_["Content-Type"] = "text/javascript; charset=UTF-8";
+                response.body_.assign(LiveScript.begin(), LiveScript.end());
                 return true;
             });
         server.registerResourceProcessor("/channels.js",

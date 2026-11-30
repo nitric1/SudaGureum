@@ -1,10 +1,12 @@
 const {chromium} = require('playwright');
 const {expect} = require('playwright/test');
+const {watchSocket, readySocket, lastFrame, replayFrame} = require('./hold_socket.cjs');
 
 async function run() {
     const browser = await chromium.launch({channel: process.argv[2]});
     try {
         const page = await browser.newPage({ignoreHTTPSErrors: true});
+        await watchSocket(page);
         await page.goto('https://localhost:44444/channels');
         await page.getByLabel('User ID').fill(process.env.SUDA_TEST_USER);
         await page.getByLabel('Password').fill(process.env.SUDA_TEST_PASSWORD);
@@ -13,33 +15,17 @@ async function run() {
         await channel('#send').click();
         const status = page.locator('#topic-status'), topic = page.locator('#topic-text');
         await expect(status).toHaveText('Waiting for topic from IRC.');
+        await readySocket(page);
         console.log('initial topic');
         await expect(topic).toHaveText('<em>literal & topic</em>', {timeout: 10000});
         await expect(status).toHaveText('Current topic.');
         await expect(topic.locator('*')).toHaveCount(0);
 
-        // Capture a real poll for the old channel before opening the second one.
-        const first = new URL(page.url()).searchParams.get('channel');
-        let release, captured = false;
-        const hold = new Promise(resolve => { release = resolve; });
-        const matchesFirst = url => url.pathname === '/updates' && url.searchParams.get('channel') === first;
-        await page.route(matchesFirst, async route => {
-            const response = await route.fetch();
-            captured = true;
-            await hold;
-            await route.fulfill({response});
-        }, {times: 1});
-        try {
-            await expect.poll(() => captured, {timeout: 10000}).toBe(true);
-            await channel('#two').click();
-            await expect(topic).toHaveText('Second channel');
-        } finally {
-            release();
-        }
-        await page.waitForResponse(response => {
-            const url = new URL(response.url());
-            return url.pathname === '/updates' && url.searchParams.get('channel') !== first;
-        });
+        const oldTopic = await lastFrame(page, 'conversation.batch');
+        await channel('#two').click();
+        await readySocket(page);
+        await expect(topic).toHaveText('Second channel');
+        await replayFrame(page, oldTopic);
         await expect(topic).toHaveText('Second channel');
         console.log('change topic');
         await expect(topic).toHaveText('<strong>live & literal</strong>', {timeout: 10000});

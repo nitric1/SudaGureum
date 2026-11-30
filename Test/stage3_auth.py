@@ -186,12 +186,16 @@ def expiry_case(executable, directory, certificates):
         with web_server(executable, directory, irc, values) as conn:
             first = login(values)
             check(signed_in(first), "New session was unusable")
+            check(request(path="/session", cookie=first)[0] == 204, "Session probe rejected a valid session")
+            check(request(path="/session")[0] == 401, "Session probe accepted an anonymous request")
             with sender(irc, "Peer") as send:
                 send("#expiry", "before session expiry")
                 time.sleep(2.5)
                 other = login(values)
                 eventually(lambda: not signed_in(first), "Session did not expire")
                 check(signed_in(other), "Expiry revoked another session")
+                check(request(path="/session", cookie=first)[0] == 401, "Session probe accepted an expired session")
+                check(request(path="/session", cookie=other)[0] == 204, "Session probe revoked another session")
                 check(request(path="/history", cookie=first)[0] == 303, "Expired session could read history")
                 check(request("POST", "/read", {"csrf": "expired", "channel": "1", "displayed": "1"}, first)[0] == 401,
                       "Expired session retained mutation access")

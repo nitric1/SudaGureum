@@ -177,7 +177,7 @@ def browser_case(executable, directory, certs, browser_channel):
                         browser.kill()
     finally:
         irc.close()
-    print("PASS: Chrome initial topic, safe live changes, clearing and navigation during a pending poll")
+    print("PASS: Chrome initial topic, safe live changes, clearing and stale delivery after navigation")
 
 
 if __name__ == "__main__":
