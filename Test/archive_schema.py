@@ -17,6 +17,13 @@ def archive_0_3_schema():
 
 
 def current_archive_schema():
+    return archive_before_server_password() + """
+        ALTER TABLE ChannelServer ADD COLUMN serverPassword TEXT NOT NULL DEFAULT '';
+        ALTER TABLE ChannelServer ADD COLUMN passwordRevision TEXT NOT NULL DEFAULT '';
+    """
+
+
+def archive_before_server_password():
     return archive_before_mentions() + """
         ALTER TABLE Log ADD COLUMN mention INTEGER NOT NULL DEFAULT 0;
         CREATE UNIQUE INDEX UnreadMentionId ON Log (userId, idx) WHERE mention = 1 AND incoming = 1 AND logType = 5;

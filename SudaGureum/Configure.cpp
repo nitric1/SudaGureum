@@ -6,6 +6,15 @@
 
 namespace SudaGureum
 {
+    void validateIrcServerPassword(const std::string &password)
+    {
+        // "PASS :" and CRLF occupy eight of the 512 bytes in an IRC line.
+        if(password.size() > 504 || std::ranges::any_of(password, [](unsigned char c) { return c < ' ' || c == 127; }))
+            throw std::invalid_argument("Invalid IRC server password");
+        try { decodeUtf8(password); }
+        catch(const std::exception &) { throw std::invalid_argument("Invalid IRC server password"); }
+    }
+
     uint16_t validateIrcConnectionSettings(const std::string &host, std::string_view port, const std::string &nickname)
     {
         auto token = [](const std::string &value, const char *name)

@@ -264,6 +264,9 @@ namespace SudaGureum
       if (row) {
         if (server.settings) {
           const fields = row.querySelector('form[action="/server/edit"]').elements;
+          row.querySelector('[data-password-status]').textContent = server.password_set ? 'Set' : 'Not set';
+          if (!fields.server_password.value && !fields.clear_password.checked)
+            fields.password_revision.value = server.password_revision;
           for (const [name, saved] of Object.entries(server.settings)) {
             const input = fields.namedItem(name), original = fields.namedItem('original_' + name);
             const current = name === 'tls' ? (input.checked ? '1' : '0') : input.value;
@@ -1190,6 +1193,8 @@ namespace SudaGureum
                     json.Key("tls"); json.String(server.ssl_ ? "1" : "0");
                     json.Key("nickname"); json.String(server.nicknames_.front());
                     json.EndObject();
+                    json.Key("password_set"); json.Bool(!server.connectionOptions_.serverPassword_.empty());
+                    json.Key("password_revision"); json.String(server.passwordRevision_);
                 }
                 json.Key("desired_connection"); json.Bool(server.desiredConnection_);
                 json.Key("connection_state"); json.String(serverConnectionState(server.connectionInfo_));
@@ -1236,7 +1241,13 @@ namespace SudaGureum
                 "<p><label><input name=\"tls\" type=\"checkbox\" value=\"1\"" +
                 (server && !server->ssl_ ? std::string{} : " checked") + "> Use TLS</label></p>"
                 "<p><label>Preferred nickname <input name=\"nickname\" value=\"" +
-                htmlText(server ? server->nicknames_.front() : "") + "\" required></label></p>";
+                htmlText(server ? server->nicknames_.front() : "") + "\" required></label></p>" +
+                "<p><label>Server password <input name=\"server_password\" type=\"password\" autocomplete=\"new-password\"></label></p>" +
+                (server ? "<p>Saved password: <span data-password-status>" +
+                    std::string(server->connectionOptions_.serverPassword_.empty() ? "Not set" : "Set") +
+                    "</span>. Leave blank to keep it.</p><input type=\"hidden\" name=\"password_revision\" value=\"" +
+                    htmlText(server->passwordRevision_) + "\"><p><label><input type=\"checkbox\" name=\"clear_password\" value=\"1\">"
+                    " Remove saved password</label></p>" : "");
         }
 
         std::string serverListRowHtml(const User::Server &server, const UserContext &context)
@@ -1731,7 +1742,7 @@ namespace SudaGureum
                 {
                     webResponse(response, 401, "<p>Sign in to add a server.</p>"); return true;
                 }
-                if(!request.queries_.empty() || !onlyParameters(request.form_, {"display_name", "host", "port", "tls", "nickname", "csrf"}) ||
+                if(!request.queries_.empty() || !onlyParameters(request.form_, {"display_name", "host", "port", "tls", "nickname", "server_password", "csrf"}) ||
                     request.form_.count("display_name") != 1 || request.form_.count("host") != 1 ||
                     request.form_.count("port") != 1 || request.form_.count("nickname") != 1 || request.form_.count("csrf") != 1 ||
                     (request.form_.contains("tls") && request.form_.find("tls")->second != "1"))
@@ -1746,11 +1757,12 @@ namespace SudaGureum
                 {
                     Users::instance().user(context.userId())->addServer(request.form_.find("display_name")->second,
                         request.form_.find("host")->second, request.form_.find("port")->second,
-                        request.form_.contains("tls"), request.form_.find("nickname")->second);
+                        request.form_.contains("tls"), request.form_.find("nickname")->second,
+                        request.form_.contains("server_password") ? request.form_.find("server_password")->second : "");
                     redirect(response, "/servers");
                 }
                 catch(const std::invalid_argument &)
-                { webResponse(response, 400, "<p>Enter a UTF-8 display name, one host, a port from 1 to 65535 and one IRC nickname without control characters or delimiters.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { webResponse(response, 400, "<p>Check the display name, host, port and nickname. A server password must be valid UTF-8, at most 504 bytes, without control characters.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 catch(const std::exception &)
                 { webResponse(response, 503, "<p>The server could not be added. Try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 return true;
@@ -1767,8 +1779,13 @@ namespace SudaGureum
                 const auto &form = request.form_;
                 const auto originals = form.count("original_host") + form.count("original_port") +
                     form.count("original_tls") + form.count("original_nickname");
+                const auto password = form.find("server_password");
+                const bool replace = password != form.end() && !password->second.empty();
+                const bool clear = form.contains("clear_password");
                 if(!request.queries_.empty() || !onlyParameters(form, {"server", "host", "port", "tls", "nickname", "csrf",
-                    "original_host", "original_port", "original_tls", "original_nickname"}) ||
+                    "original_host", "original_port", "original_tls", "original_nickname", "server_password", "clear_password", "password_revision"}) ||
+                    (clear && (replace || form.find("clear_password")->second != "1")) ||
+                    ((replace || clear) && !form.contains("password_revision")) ||
                     (originals != 0 && originals != 4) ||
                     (form.contains("original_tls") && form.find("original_tls")->second != "0" && form.find("original_tls")->second != "1") ||
                     request.form_.count("server") != 1 || request.form_.count("host") != 1 ||
@@ -1786,9 +1803,11 @@ namespace SudaGureum
                     std::optional<User::ConnectionSettings> original;
                     if(originals) original = User::ConnectionSettings{form.find("original_host")->second, form.find("original_port")->second,
                         form.find("original_tls")->second == "1", form.find("original_nickname")->second};
+                    std::optional<User::PasswordEdit> passwordEdit;
+                    if(replace || clear) passwordEdit = User::PasswordEdit{replace ? password->second : "", form.find("password_revision")->second};
                     if(!Users::instance().user(context.userId())->editServer(form.find("server")->second,
                         {form.find("host")->second, form.find("port")->second, form.contains("tls"), form.find("nickname")->second},
-                        std::move(original)))
+                        std::move(original), std::move(passwordEdit)))
                     {
                         webResponse(response, 409, "<p>Another edit changed the same connection setting. "
                             "Open the current settings before applying your change.</p><p><a href=\"/servers\">Servers</a></p>");
@@ -1799,7 +1818,7 @@ namespace SudaGureum
                 catch(const std::out_of_range &)
                 { webResponse(response, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 catch(const std::invalid_argument &)
-                { webResponse(response, 400, "<p>Enter one UTF-8 host, a port from 1 to 65535 and one IRC nickname without control characters or delimiters.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { webResponse(response, 400, "<p>Check the host, port and nickname. A server password must be valid UTF-8, at most 504 bytes, without control characters.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 catch(const std::exception &)
                 { webResponse(response, 503, "<p>The connection settings could not be saved. Try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 return true;

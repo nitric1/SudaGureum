@@ -133,6 +133,7 @@ namespace SudaGureum
         std::shared_ptr<SocketBase> socket_;
         asio::steady_timer registrationDeadline_;
         bool registered_ = false;
+        std::string serverPassword_;
         IrcParser parser_;
         std::array<char, 65536> buffer_{};
         std::string echoScope_;
@@ -585,16 +586,18 @@ namespace SudaGureum
     {
         encoding_ = std::move(encoding);
         connectionOptions_ = options;
-        configureNextConnection(host, port, std::move(nicknames), ssl);
+        configureNextConnection(host, port, std::move(nicknames), ssl, options.serverPassword_);
         registrationTimeout_ = options.registrationTimeout_;
         startAttempt();
     }
 
-    void IrcClient::configureNextConnection(std::string host, uint16_t port, std::vector<std::string> nicknames, bool ssl)
+    void IrcClient::configureNextConnection(std::string host, uint16_t port, std::vector<std::string> nicknames, bool ssl,
+        std::string serverPassword)
     {
         // Only the worker changes this pending configuration; the current attempt keeps its snapshot.
         nextHost_.swap(host); nextNicknames_.swap(nicknames);
         nextPort_ = port; nextSsl_ = ssl;
+        connectionOptions_.serverPassword_.swap(serverPassword);
     }
 
     void IrcClient::confirmSubmissionEcho(const std::string &attempt, const std::string &channel, const std::string &id)
@@ -644,6 +647,7 @@ namespace SudaGureum
             }
             inWrite_ = false;
             auto attempt = std::make_shared<Attempt>(ioc_, nextSsl_ ? tlsContext_ : nullptr, host_);
+            attempt->serverPassword_ = connectionOptions_.serverPassword_;
             attempt_ = attempt;
             attempt->registrationDeadline_.expires_after(registrationTimeout_);
             attempt->registrationDeadline_.async_wait([self = shared_from_this(), attempt](const std::error_code &ec)
@@ -692,6 +696,8 @@ namespace SudaGureum
                 }
                 self->connected_ = true;
                 self->connectBeginning_ = true;
+                if(!attempt->serverPassword_.empty())
+                    self->sendMessage(IrcMessage("PASS", {attempt->serverPassword_}));
                 self->sendMessage(IrcMessage("CAP", {"LS", "302"}));
                 self->sendMessage(IrcMessage("USER", {self->nicknameCandidates_[0], "0", "*", self->nicknameCandidates_[0]}));
                 self->nickname(self->nicknameCandidates_[0]);
@@ -1119,8 +1125,14 @@ namespace SudaGureum
             failConnection(false, "The IRC server closed the connection. Retrying automatically.");
             return;
         }
+        if(!attempt_->registered_ && (message.command_ == "464" ||
+            (message.command_ == "FAIL" && !message.params_.empty() && message.params_.front() == "PASS")))
+        {
+            failConnection(true, "The server refused the IRC server password. Check the password and retry.");
+            return;
+        }
         if(!attempt_->registered_ && (message.command_ == "431" || message.command_ == "463" ||
-            message.command_ == "464" || message.command_ == "465" ||
+            message.command_ == "465" ||
             (message.command_ == "461" && message.params_.size() >= 2 &&
                 (message.params_[1] == "NICK" || message.params_[1] == "USER")) ||
             (message.command_ == "FAIL" && !message.params_.empty() &&

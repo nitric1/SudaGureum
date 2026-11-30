@@ -19,6 +19,7 @@ namespace SudaGureum
         {
             std::optional<std::string> caFile_;
             std::chrono::seconds registrationTimeout_{30};
+            std::string serverPassword_;
         };
 
         struct ConnectionInfo
@@ -195,7 +196,8 @@ namespace SudaGureum
         bool sameChannel(std::string_view lhs, std::string_view rhs) const;
         bool validJoinTarget(const std::string &channel, const std::string &key = {}, bool restoring = false) const;
         void dispatch(std::function<void(IrcClient &)> operation);
-        void configureNextConnection(std::string host, uint16_t port, std::vector<std::string> nicknames, bool ssl);
+        void configureNextConnection(std::string host, uint16_t port, std::vector<std::string> nicknames, bool ssl,
+            std::string serverPassword);
 
         // self
         void nickname(const std::string &nickname);

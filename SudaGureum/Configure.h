@@ -6,6 +6,7 @@
 namespace SudaGureum
 {
     uint16_t validateIrcConnectionSettings(const std::string &host, std::string_view port, const std::string &nickname);
+    void validateIrcServerPassword(const std::string &password);
 
     class Configure : public Singleton<Configure>
     {

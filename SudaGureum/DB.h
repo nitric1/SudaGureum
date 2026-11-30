@@ -17,7 +17,8 @@ namespace SudaGureum
         void setServerConnection(const std::string &userId, const std::string &serverName, bool desired);
         void addServer(const std::string &userId, const UserServerInfo &profile);
         void editServer(const std::string &userId, const std::string &serverName,
-            const std::string &host, uint16_t port, bool tls, const std::string &nickname);
+            const std::string &host, uint16_t port, bool tls, const std::string &nickname,
+            const std::string &password, const std::string &passwordRevision);
         ChannelCatalog loadChannels(const std::string &userId, const std::string &serverName);
         ChannelRecord selectChannel(const std::string &userId, const std::string &serverName, const std::string &channel,
             const std::string &key);

@@ -9,7 +9,7 @@ import sqlite3
 import subprocess
 import tempfile
 
-from archive_schema import archive_0_2_schema, archive_0_3_schema, archive_before_mentions, current_archive_schema
+from archive_schema import archive_0_2_schema, archive_0_3_schema, archive_before_mentions, archive_before_server_password, current_archive_schema
 from stage1_integration import certificate, check
 from stage2_integration import MappingIrc
 from stage3_auth import login, web_server
@@ -166,8 +166,21 @@ def run(executable, directory, openssl):
         schema = current_archive_schema()
         with closing(sqlite3.connect(archive)) as db:
             db.executescript(archive_before_mentions())
-        check_rejection(executable, directory, archive, irc, ("Log.mention", "move"))
+        check_rejection(executable, directory, archive, irc, ("ChannelServer.serverPassword", "move"))
         archive.rename(directory / "before-mentions.db")
+
+        with closing(sqlite3.connect(archive)) as db:
+            db.executescript(archive_before_server_password())
+            db.execute("PRAGMA journal_mode=WAL")
+        check_rejection(executable, directory, archive, irc, ("ChannelServer.serverPassword", "move"))
+        archive.rename(directory / "before-server-password.db")
+
+        with closing(sqlite3.connect(archive)) as db:
+            db.executescript(schema)
+            db.execute("DROP INDEX UnreadMentionId")
+            db.execute("ALTER TABLE Log DROP COLUMN mention")
+        check_rejection(executable, directory, archive, irc, ("Log.mention", "move"))
+        archive.rename(directory / "missing-mention-column.db")
 
         with closing(sqlite3.connect(archive)) as db:
             db.executescript(schema)

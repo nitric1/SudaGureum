@@ -12,6 +12,7 @@ import threading
 from unittest.mock import patch
 
 from channel_join import available
+from channel_routing import response_json
 from channel_part import state
 from channel_unread import acknowledge, row_id
 from multiple_servers import Network, add_profile, join_dev, unread
@@ -87,7 +88,8 @@ def edit_profile(executable, directory):
             with closing(sqlite3.connect(archive)) as db:
                 db.execute("DROP TRIGGER reject_endpoint")
             check(saved_endpoint(archive, key) == ("127.0.0.1", old.port, 0, "OtherNick"), "Failed write changed the profile")
-            status, headers, body = post(form)
+            initial_password, next_password = os.urandom(16).hex(), os.urandom(16).hex()
+            status, headers, body = post(dict(form, server_password=initial_password, password_revision=""))
             check(status == 303 and headers.get("Location") == "/servers", (status, body))
             check(saved_endpoint(archive, key) == ("localhost", new.port, 1, "NewNick"), "Edit did not persist all fields")
             ping(old, conn, "OtherNick", "still-connected")
@@ -96,10 +98,15 @@ def edit_profile(executable, directory):
             checked_control(cookie, token, key, "connect")
             check(handshaking.wait(6), "New endpoint did not receive the TLS handshake")
             try:
-                check(post(dict(form, nickname="FollowingNick"))[0] == 303, "Edit during TLS handshake failed")
+                profiles = response_json(cookie, "/unread?settings=1")["server_names"]
+                revision = next(profile["password_revision"] for profile in profiles if profile["key"] == key)
+                check(post(dict(form, nickname="FollowingNick", server_password=next_password,
+                                password_revision=revision))[0] == 303, "Edit during TLS handshake failed")
             finally:
                 release.set()
             new.wait("NewNick", "JOIN #dev :join-key")
+            check([line for _, line in new.frames if line.startswith("PASS ")] == ["PASS :" + initial_password],
+                  "An edit changed credentials on an in-flight TLS attempt")
             state(cookie, channel, "Joined")
             bookmark = "/history?channel=" + channel
             check("before endpoint edit" in request(path=bookmark, cookie=cookie)[2]
@@ -111,6 +118,8 @@ def edit_profile(executable, directory):
             retry = dict(csrf=token, server=key, host="127.0.0.1", port=str(old.port), nickname="RetryNick")
             check(post(retry)[0] == 303, "Retry edit failed")
             old.wait("RetryNick", "JOIN #dev :join-key", timeout=10)
+            check([line for _, line in old.frames if line.startswith("PASS ")] == ["PASS :" + next_password],
+                  "Automatic retry did not use the new password")
             check(len(new.connections) == 1, "Automatic retry re-used the obsolete endpoint")
             check(post(dict(form, port="0"))[0] == 400, "Invalid edit reported success")
         with old.changed:

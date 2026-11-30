@@ -13,6 +13,15 @@ namespace SudaGureum
 {
     namespace
     {
+        std::string newProfileToken()
+        {
+            std::array<uint8_t, 16> bytes;
+            if(!fillSecureRandomBytes(bytes)) throw std::runtime_error("Cannot generate a server profile token");
+            std::string token;
+            for(const auto byte : bytes) token += std::format("{:02x}", byte);
+            return token;
+        }
+
         void validateServerDisplayName(std::string &displayName)
         {
             boost::trim(displayName);
@@ -195,10 +204,14 @@ namespace SudaGureum
         result.get();
     }
 
-    void User::addServer(std::string displayName, std::string host, const std::string &port, bool tls, std::string nickname)
+    void User::addServer(std::string displayName, std::string host, const std::string &port, bool tls, std::string nickname,
+        std::string password)
     {
         validateServerDisplayName(displayName);
         Server profile;
+        validateIrcServerPassword(password);
+        profile.connectionOptions_.serverPassword_ = std::move(password);
+        if(!profile.connectionOptions_.serverPassword_.empty()) profile.passwordRevision_ = newProfileToken();
         profile.port_ = validateIrcConnectionSettings(host, port, nickname);
         profile.displayName_ = std::move(displayName); profile.host_ = std::move(host);
         profile.nicknames_ = {std::move(nickname)}; profile.ssl_ = tls;
@@ -206,22 +219,20 @@ namespace SudaGureum
         std::lock_guard<std::mutex> lock(serversLock_);
         do
         {
-            std::array<uint8_t, 16> bytes;
-            if(!fillSecureRandomBytes(bytes)) throw std::runtime_error("Cannot identify the server profile");
-            profile.name_.clear();
-            for(const auto byte : bytes) profile.name_ += std::format("{:02x}", byte);
+            profile.name_ = newProfileToken();
         } while(servers_.find(profile.name_) != servers_.end());
         ArchiveDB::instance().addServer(userId_, profile);
         if(!servers_.insert(std::move(profile)).second) throw std::runtime_error("Server profile key is already in use");
     }
 
-    bool User::editServer(const std::string &serverName, ConnectionSettings settings, std::optional<ConnectionSettings> original)
+    bool User::editServer(const std::string &serverName, ConnectionSettings settings, std::optional<ConnectionSettings> original,
+        std::optional<PasswordEdit> password)
     {
         auto completed = std::make_shared<std::promise<bool>>();
         auto phase = std::make_shared<std::atomic<int>>(0);
         auto result = completed->get_future();
         ircClientPool_.dispatch([self = shared_from_this(), serverName, settings = std::move(settings),
-            original = std::move(original), completed, phase]() mutable
+            original = std::move(original), password = std::move(password), completed, phase]() mutable
         {
             int queued = 0;
             if(!phase->compare_exchange_strong(queued, 1)) return;
@@ -231,6 +242,11 @@ namespace SudaGureum
                 const auto server = self->servers_.find(serverName);
                 if(server == self->servers_.end() || server->name_ != serverName)
                     throw std::out_of_range("Server profile not found");
+                if(password && password->originalRevision != server->passwordRevision_)
+                {
+                    completed->set_value(false);
+                    return;
+                }
                 if(original)
                 {
                     auto merge = [](auto &edited, const auto &before, const auto &current)
@@ -253,15 +269,20 @@ namespace SudaGureum
                 // Prepare both copies before persistence; failed writes leave the live and next attempts unchanged.
                 auto nextHost = host;
                 auto nextNicknames = nicknames;
+                auto savedPassword = password ? std::move(password->value) : server->connectionOptions_.serverPassword_;
+                validateIrcServerPassword(savedPassword);
+                auto revision = password ? newProfileToken() : server->passwordRevision_;
+                auto nextPassword = savedPassword;
                 const auto client = server->ircClient_.lock();
-                ArchiveDB::instance().editServer(self->userId_, serverName, host, number, tls, nicknames.front());
+                ArchiveDB::instance().editServer(self->userId_, serverName, host, number, tls, nicknames.front(), savedPassword, revision);
                 const auto modified = self->servers_.modify(server, [&](Server &value)
                 {
                     value.host_.swap(host); value.nicknames_.swap(nicknames);
                     value.port_ = number; value.ssl_ = tls;
+                    value.connectionOptions_.serverPassword_.swap(savedPassword); value.passwordRevision_.swap(revision);
                 });
                 assert(modified);
-                if(client) client->configureNextConnection(std::move(nextHost), number, std::move(nextNicknames), tls);
+                if(client) client->configureNextConnection(std::move(nextHost), number, std::move(nextNicknames), tls, std::move(nextPassword));
                 completed->set_value(true);
             }
             catch(...) { completed->set_exception(std::current_exception()); }
