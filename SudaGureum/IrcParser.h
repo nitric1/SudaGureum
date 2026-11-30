@@ -18,6 +18,31 @@ namespace SudaGureum
         IrcMessage(std::string prefix, std::string command, std::vector<std::string> params);
     };
 
+    struct StartupCommandError : std::invalid_argument
+    {
+        using std::invalid_argument::invalid_argument;
+    };
+
+    class StartupCommands
+    {
+    public:
+        struct Line { std::string wire; IrcMessage message; };
+        StartupCommands();
+        explicit StartupCommands(std::string_view input);
+        const auto &lines() const { return data_->lines; }
+        const auto &text() const { return data_->text; }
+        const auto &revision() const { return data_->revision; }
+
+    private:
+        struct Data
+        {
+            std::vector<Line> lines;
+            std::string text, revision;
+        };
+        // Profile snapshots are also taken on the chat path. Share the immutable parsed list.
+        std::shared_ptr<const Data> data_;
+    };
+
     class IrcParser
     {
     private:

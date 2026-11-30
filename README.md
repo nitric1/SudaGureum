@@ -31,6 +31,8 @@ For unattended connections, `Archive.db` stores IRC server passwords, NickServ p
 
 Set a NickServ password to identify before joining saved channels. Leave the account field blank to identify for the nickname confirmed at registration. If the server refuses identification or sends no recognized confirmation within the connection timeout, check the profile and select Retry. See the [supported NickServ replies](Docs/implementation-plan-0.4.md#stage-8-identify-to-nickserv-before-automatic-join).
 
+Enter startup commands on the Servers page, one native IRC command per line, such as `MODE MyNick +i`. After registration and any NickServ identification, each connection sends its saved list in order before joining channels. Edits take effect on the next connection. An empty list clears the setting. Command text is readable in the signed-in editor and in `Archive.db`.
+
 Startup checks existing account and archive schemas before opening IRC or HTTPS. A schema error identifies the incompatible file and leaves both databases untouched. If the archive is incompatible, move it and any SQLite sidecar files aside while the server is stopped and restart to create a fresh archive. A compatible `User.db` keeps the existing account.
 
 ## Testing
@@ -100,6 +102,7 @@ python -B Test/server_profiles.py <executable> --browser-channel chrome
 python -B Test/server_connections.py <executable> --browser-channel chrome
 python -B Test/server_password.py <executable> --browser-channel chrome
 python -B Test/nickserv.py <executable> --browser-channel chrome
+python -B Test/startup_commands.py <executable> --browser-channel chrome
 python -B Test/channel_routing.py <executable> --browser-channel chrome
 python -B Test/multiple_servers.py <executable> --browser-channel chrome
 python -B Test/server_status.py <executable> --browser-channel chrome

@@ -27,6 +27,7 @@ namespace SudaGureum
             std::chrono::seconds registrationTimeout_{30};
             std::string serverPassword_;
             NickServSettings nickServ_;
+            StartupCommands startupCommands_;
         };
 
         struct ConnectionInfo
@@ -257,10 +258,13 @@ namespace SudaGureum
         void refuseJoin(const std::string &channel, bool transient, std::string reason);
         void read();
         void sendMessage(const IrcMessage &message, std::shared_ptr<JoinRequest> joinRequest = {});
+        void queueLine(std::string line, std::shared_ptr<JoinRequest> joinRequest, bool startup);
         std::string messageForLog(const IrcMessage &message) const;
         bool handleNickServReply(const IrcMessage &message);
         bool reflectsCredential(const IrcMessage &message) const;
         void readyForChannels();
+        void writeStartupOrJoin();
+        bool reflectsStartupCommand(const IrcMessage &message) const;
         IrcMessage messageForDisplay(const IrcMessage &message) const;
         void write();
         void finishResponseWindow(bool timeout);

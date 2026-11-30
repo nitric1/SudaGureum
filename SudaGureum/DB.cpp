@@ -65,6 +65,7 @@ namespace SudaGureum
                 "registrationTimeoutSec INTEGER NOT NULL, desiredConnection INTEGER NOT NULL, originalProfile INTEGER NOT NULL,"
                 "serverPassword TEXT NOT NULL DEFAULT '', passwordRevision TEXT NOT NULL DEFAULT '',"
                 "nickServAccount TEXT NOT NULL DEFAULT '', nickServPassword TEXT NOT NULL DEFAULT '', nickServRevision TEXT NOT NULL DEFAULT '',"
+                "startupCommands TEXT NOT NULL DEFAULT '',"
                 "PRIMARY KEY (userId, serverName))");
             db.exec("CREATE UNIQUE INDEX OriginalServerProfile ON ChannelServer (userId) WHERE originalProfile = 1");
             db.exec("CREATE TABLE Channel (idx INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -568,7 +569,7 @@ namespace SudaGureum
 
         UserServerInfoSet profiles;
         SQLite::Statement saved(db_, "SELECT serverName, displayName, host, port, encoding, nickname, tls, caFile,"
-            "registrationTimeoutSec, desiredConnection, originalProfile, serverPassword, passwordRevision, nickServAccount, nickServPassword, nickServRevision"
+            "registrationTimeoutSec, desiredConnection, originalProfile, serverPassword, passwordRevision, nickServAccount, nickServPassword, nickServRevision, startupCommands"
             " FROM ChannelServer WHERE userId = ? ORDER BY serverName");
         saved.bind(1, userId);
         while(saved.executeStep())
@@ -591,6 +592,7 @@ namespace SudaGureum
             profile.connectionOptions_.nickServ_ = {saved.getColumn(13).getString(), saved.getColumn(14).getString()};
             profile.connectionOptions_.nickServ_.validate();
             profile.nickServRevision_ = saved.getColumn(15).getString();
+            profile.connectionOptions_.startupCommands_ = StartupCommands(saved.getColumn(16).getString());
             if(!profiles.insert(std::move(profile)).second)
                 throw std::runtime_error("Saved IRC profiles have duplicate server keys");
         }
@@ -618,8 +620,8 @@ namespace SudaGureum
     {
         std::lock_guard<std::mutex> lock(lock_);
         SQLite::Statement insert(db_, "INSERT INTO ChannelServer(userId, serverName, initialChannel, displayName,"
-            "host, port, encoding, nickname, tls, caFile, registrationTimeoutSec, desiredConnection, originalProfile, serverPassword, passwordRevision, nickServAccount, nickServPassword, nickServRevision)"
-            " VALUES(?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)");
+            "host, port, encoding, nickname, tls, caFile, registrationTimeoutSec, desiredConnection, originalProfile, serverPassword, passwordRevision, nickServAccount, nickServPassword, nickServRevision, startupCommands)"
+            " VALUES(?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)");
         insert.bind(1, userId); insert.bind(2, profile.name_); insert.bind(3, profile.displayName_);
         insert.bind(4, profile.host_); insert.bind(5, profile.port_); insert.bind(6, profile.encoding_);
         insert.bind(7, profile.nicknames_.front()); insert.bind(8, static_cast<int>(profile.ssl_));
@@ -629,6 +631,7 @@ namespace SudaGureum
         insert.bind(11, profile.connectionOptions_.serverPassword_); insert.bind(12, profile.passwordRevision_);
         insert.bind(13, profile.connectionOptions_.nickServ_.account); insert.bind(14, profile.connectionOptions_.nickServ_.password);
         insert.bind(15, profile.nickServRevision_);
+        insert.bind(16, profile.connectionOptions_.startupCommands_.text());
         insert.exec();
     }
 
@@ -636,12 +639,13 @@ namespace SudaGureum
     {
         std::lock_guard<std::mutex> lock(lock_);
         SQLite::Statement update(db_, "UPDATE ChannelServer SET host = ?, port = ?, tls = ?, nickname = ?, serverPassword = ?, passwordRevision = ?,"
-            " nickServAccount = ?, nickServPassword = ?, nickServRevision = ?"
+            " nickServAccount = ?, nickServPassword = ?, nickServRevision = ?, startupCommands = ?"
             " WHERE userId = ? AND serverName = ?");
         update.bind(1, profile.host_); update.bind(2, profile.port_); update.bind(3, static_cast<int>(profile.ssl_)); update.bind(4, profile.nicknames_.front());
         update.bind(5, profile.connectionOptions_.serverPassword_); update.bind(6, profile.passwordRevision_);
         update.bind(7, profile.connectionOptions_.nickServ_.account); update.bind(8, profile.connectionOptions_.nickServ_.password);
-        update.bind(9, profile.nickServRevision_); update.bind(10, userId); update.bind(11, profile.name_);
+        update.bind(9, profile.nickServRevision_); update.bind(10, profile.connectionOptions_.startupCommands_.text());
+        update.bind(11, userId); update.bind(12, profile.name_);
         if(update.exec() != 1) throw std::out_of_range("Server profile not found");
     }
 

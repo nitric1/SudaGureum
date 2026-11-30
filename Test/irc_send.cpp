@@ -150,6 +150,33 @@ namespace SudaGureum
             nextLogin->readCallback_ = {};
             std::cout << "PASS: only the current attempt can confirm NickServ identification\n";
 
+            auto startCommands = [&]()
+            {
+                auto socket = install();
+                client->attempt_->registered_ = false;
+                client->attempt_->startupCommands_ = StartupCommands("MODE Collector +i\nAWAY :at lunch");
+                socket->receive(":local 001 Collector :Welcome\r\n");
+                check(socket->write_ == "MODE Collector +i\r\n", "First startup command was not alone on the wire");
+                return socket;
+            };
+            for(bool stop : {false, true})
+            {
+                auto interrupted = startCommands();
+                if(stop) pool.disconnect(client);
+                else interrupted->receive("ERROR :fixture disconnect\r\n");
+                check(client->closed_, "Startup connection is still open");
+                client->quitReady_ = false;
+                auto resumed = startCommands();
+                interrupted->complete();
+                check(interrupted->writes_ == 1 && resumed->writes_ == 1, "Stale completion advanced a startup list");
+                resumed->complete();
+                check(resumed->write_ == "AWAY :at lunch\r\n", "Replacement lost the second startup command");
+                resumed->complete();
+                client->forceClose();
+                interrupted->readCallback_ = {}; resumed->readCallback_ = {};
+            }
+            std::cout << "PASS: Stop and disconnect discard outstanding startup commands across reconnects\n";
+
             int nextId = 0;
             auto submit = [&](const std::string &text)
             {

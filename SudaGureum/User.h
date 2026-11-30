@@ -73,7 +73,7 @@ namespace SudaGureum
         void setServerConnection(const std::string &serverName, bool desired);
         void retryServerConnection(const std::string &serverName, const std::string &token);
         void addServer(std::string displayName, std::string host, const std::string &port, bool tls, std::string nickname,
-            std::string password, IrcClient::NickServSettings nickServ);
+            std::string password, IrcClient::NickServSettings nickServ, StartupCommands startupCommands);
         struct ConnectionSettings
         {
             std::string host, port;
@@ -89,8 +89,13 @@ namespace SudaGureum
             std::string account, originalRevision;
             std::optional<std::string> password;
         };
+        struct StartupCommandsEdit
+        {
+            StartupCommands commands;
+            std::string originalRevision;
+        };
         bool editServer(const std::string &serverName, ConnectionSettings settings, std::optional<ConnectionSettings> original,
-            std::optional<PasswordEdit> password, std::optional<NickServEdit> nickServ);
+            std::optional<PasswordEdit> password, std::optional<NickServEdit> nickServ, std::optional<StartupCommandsEdit> startup);
         struct MembershipInfo
         {
             enum State { Joining, Joined, Refused, Leaving, Archived, Stopped };

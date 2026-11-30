@@ -205,13 +205,14 @@ namespace SudaGureum
     }
 
     void User::addServer(std::string displayName, std::string host, const std::string &port, bool tls, std::string nickname,
-        std::string password, IrcClient::NickServSettings nickServ)
+        std::string password, IrcClient::NickServSettings nickServ, StartupCommands startupCommands)
     {
         validateServerDisplayName(displayName);
         Server profile;
         nickServ.validate();
         if(!nickServ.password.empty() || !nickServ.account.empty()) profile.nickServRevision_ = newProfileToken();
         profile.connectionOptions_.nickServ_ = std::move(nickServ);
+        profile.connectionOptions_.startupCommands_ = std::move(startupCommands);
         validateIrcServerPassword(password);
         profile.connectionOptions_.serverPassword_ = std::move(password);
         if(!profile.connectionOptions_.serverPassword_.empty()) profile.passwordRevision_ = newProfileToken();
@@ -229,13 +230,14 @@ namespace SudaGureum
     }
 
     bool User::editServer(const std::string &serverName, ConnectionSettings settings, std::optional<ConnectionSettings> original,
-        std::optional<PasswordEdit> password, std::optional<NickServEdit> nickServ)
+        std::optional<PasswordEdit> password, std::optional<NickServEdit> nickServ, std::optional<StartupCommandsEdit> startup)
     {
         auto completed = std::make_shared<std::promise<bool>>();
         auto phase = std::make_shared<std::atomic<int>>(0);
         auto result = completed->get_future();
         ircClientPool_.dispatch([self = shared_from_this(), serverName, settings = std::move(settings),
-            original = std::move(original), password = std::move(password), nickServ = std::move(nickServ), completed, phase]() mutable
+            original = std::move(original), password = std::move(password), nickServ = std::move(nickServ),
+            startup = std::move(startup), completed, phase]() mutable
         {
             int queued = 0;
             if(!phase->compare_exchange_strong(queued, 1)) return;
@@ -246,7 +248,9 @@ namespace SudaGureum
                 if(server == self->servers_.end() || server->name_ != serverName)
                     throw std::out_of_range("Server profile not found");
                 if((password && password->originalRevision != server->passwordRevision_) ||
-                    (nickServ && nickServ->originalRevision != server->nickServRevision_))
+                    (nickServ && nickServ->originalRevision != server->nickServRevision_) ||
+                    (startup && startup->originalRevision != server->connectionOptions_.startupCommands_.revision() &&
+                        startup->commands.text() != server->connectionOptions_.startupCommands_.text()))
                 {
                     completed->set_value(false);
                     return;
@@ -272,6 +276,7 @@ namespace SudaGureum
                 UserServerInfo profile = *server;
                 profile.host_ = host; profile.port_ = number; profile.ssl_ = tls; profile.nicknames_ = {nickname};
                 auto &options = profile.connectionOptions_;
+                if(startup) options.startupCommands_ = std::move(startup->commands);
                 if(password)
                 {
                     validateIrcServerPassword(password->value);

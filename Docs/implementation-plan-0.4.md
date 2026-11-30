@@ -88,6 +88,8 @@ Version 0.3 checked an existing `Archive.db` before IRC or HTTPS started, but fi
 
    Use the IRC client's write queue after `001` and any required NickServ success. Queue the saved commands in order ahead of automatic JOINs, once per connection attempt. Stop or disconnect discards remaining work for that attempt. A fresh registration starts its own list from the beginning. Send these lines outside the browser chat-submission path and suppress their raw text in logs and diagnostics.
 
+   The editor accepts a command name in ASCII letters followed by native IRC parameters. A colon introduces trailing text, which keeps its spaces. Each UTF-8 line can occupy up to 510 bytes before the IRC line terminator. Empty lines and lines containing only spaces are skipped. The [IRC message format](https://modern.ircdocs.horse/#message-format) describes the wire syntax.
+
    **Verify** distinct lists on two servers, native parameters with spaces, an invalid middle line preserving the previous list, and clearing a list. Capture the order of NickServ identification, commands and keyed JOINs. Repeat with NickServ disabled. Reload and save in two tabs, interrupt the connection mid-list, then reconnect and restart. Check command counts separately for each attempt, absence of stale writes and absence of command text from logs and outgoing chat history.
 
 ## Release acceptance
@@ -105,4 +107,4 @@ Run all ten [product acceptance scenarios](product-plan-0.4.md#acceptance-criter
 | 7. Keep collection independent of the web session | 2–9 | After logout, the old session cannot read private data or mutate profiles, connections, channels or read progress. Both peers' messages sent while signed out appear after sign-in. |
 | 8. Register with a server password | 7 | Registration order, password refusal, correction and removal scoped to one profile. |
 | 9. Identify before joining channels | 8 | Both identification forms, delayed keyed JOIN, refusal, timeout and secret handling. |
-| 10. Run the saved command list on its own connection | 9 | Per-server transcripts, authentication and JOIN ordering, one list per attempt, edits and clearing across restart. |
+| 10. Run the saved command list on its own connection | 9 | [Browser and IRC fixtures](../Test/startup_commands.py) check authentication, JOIN ordering, edits and clearing across restart. The [controlled socket](../Test/irc_send.cpp) interrupts a list between writes. |

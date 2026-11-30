@@ -45,6 +45,50 @@ namespace SudaGureum
     {
     }
 
+    StartupCommands::StartupCommands()
+    {
+        static const auto empty = std::make_shared<const Data>();
+        data_ = empty;
+    }
+
+    StartupCommands::StartupCommands(std::string_view input) : StartupCommands()
+    {
+        if(input.empty()) return;
+        auto data = std::make_shared<Data>();
+        for(size_t number = 1; !input.empty(); ++number)
+        {
+            const auto end = input.find('\n');
+            auto line = input.substr(0, end);
+            if(end != input.npos && line.ends_with('\r')) line.remove_suffix(1);
+            input = end == input.npos ? std::string_view{} : input.substr(end + 1);
+            const auto first = line.find_first_not_of(' ');
+            if(first == line.npos) continue;
+            line.remove_prefix(first);
+            auto invalid = [number](const char *reason) {
+                return StartupCommandError(std::format("Startup command line {}: {}.", number, reason));
+            };
+            if(line.size() > 510) throw invalid("exceeds the 510-byte IRC command limit");
+            if(std::ranges::any_of(line, [](unsigned char c) { return c < 32 || c == 127; }))
+                throw invalid("contains a control character");
+            const auto verb = line.substr(0, line.find(' '));
+            if(!std::ranges::all_of(verb, [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }))
+                throw invalid("expected an IRC command name");
+            const std::string wire(line);
+            try { decodeUtf8(wire); }
+            catch(const std::exception &) { throw invalid("invalid UTF-8"); }
+            if(!IrcParser().parse(wire + "\r\n", [&](const IrcMessage &message) { data->lines.push_back({wire, message}); }))
+                throw invalid("invalid IRC parameters");
+            if(!data->text.empty()) data->text += '\n';
+            data->text += wire;
+        }
+        // Compare form revisions without submitting a second copy of a potentially large list.
+        if(!data->text.empty())
+        {
+            data->revision = hashSha1ToHexString({data->text.begin(), data->text.end()});
+            data_ = std::move(data);
+        }
+    }
+
     void IrcParser::clear()
     {
         state_ = State::None;
@@ -181,6 +225,7 @@ namespace SudaGureum
         {
             if(state != ParseMessageState::InTrailing && word.empty())
             {
+                if(state == ParseMessageState::InParam) continue; // Additional separators before a parameter.
                 return false;
             }
 

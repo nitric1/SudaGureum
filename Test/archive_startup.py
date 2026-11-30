@@ -10,7 +10,8 @@ import subprocess
 import tempfile
 
 from archive_schema import (archive_0_2_schema, archive_0_3_schema, archive_before_mentions,
-                            archive_before_nickserv, archive_before_server_password, current_archive_schema)
+                            archive_before_nickserv, archive_before_server_password, archive_before_startup_commands,
+                            current_archive_schema)
 from stage1_integration import certificate, check
 from stage2_integration import MappingIrc
 from stage3_auth import login, web_server
@@ -181,6 +182,12 @@ def run(executable, directory, openssl):
             db.execute("PRAGMA journal_mode=WAL")
         check_rejection(executable, directory, archive, irc, ("ChannelServer.nickServAccount", "move"))
         archive.rename(directory / "before-nickserv.db")
+
+        with closing(sqlite3.connect(archive)) as db:
+            db.executescript(archive_before_startup_commands())
+            db.execute("PRAGMA journal_mode=WAL")
+        check_rejection(executable, directory, archive, irc, ("ChannelServer.startupCommands", "move"))
+        archive.rename(directory / "before-startup-commands.db")
 
         with closing(sqlite3.connect(archive)) as db:
             db.executescript(schema)

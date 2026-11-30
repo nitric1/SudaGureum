@@ -153,6 +153,9 @@ namespace SudaGureum
         bool registered_ = false;
         std::string serverPassword_;
         NickServSettings nickServ_;
+        StartupCommands startupCommands_;
+        size_t startupWritten_ = 0;
+        std::vector<IrcMessage> startupEchoes_;
         std::string expectedAccount_, welcomeServer_;
         IrcParser parser_;
         std::array<char, 65536> buffer_{};
@@ -196,6 +199,7 @@ namespace SudaGureum
     struct IrcClient::PendingWrite
     {
         std::string line_;
+        bool startup_ = false;
         std::string target_;
         std::string nickname_;
         std::shared_ptr<Attempt> attempt_;
@@ -472,7 +476,8 @@ namespace SudaGureum
 
     void IrcClient::sendJoin(const std::shared_ptr<JoinRequest> &request)
     {
-        if(closed_ || quitReady_ || !attempt_ || !attempt_->registered_ || !attempt_->expectedAccount_.empty() || request->requested_ ||
+        if(closed_ || quitReady_ || !attempt_ || !attempt_->registered_ || !attempt_->expectedAccount_.empty() ||
+            attempt_->startupWritten_ < attempt_->startupCommands_.lines().size() || request->requested_ ||
             request->permanentlyRefused_ || request->canceled_ || findChannel(request->channel_) != channels_.end()) return;
         request->requested_ = true;
         if(request->key_.empty()) sendMessage(IrcMessage("JOIN", {request->channel_}), request);
@@ -585,6 +590,11 @@ namespace SudaGureum
                 callback(WriteOutcome::Failed, {}, "Not joined to the channel. Submit again after joining.");
                 return;
             }
+            // An IRC server may omit echoes. Give a new browser send ownership of matching future echoes.
+            std::erase_if(self->attempt_->startupEchoes_, [&](const auto &sent) {
+                return boost::iequals(sent.command_, "PRIVMSG") && sent.params_.size() == 2 &&
+                    self->sameChannel(sent.params_[0], target) && sent.params_[1] == message;
+            });
             auto write = std::make_shared<PendingWrite>();
             write->line_ = std::move(line);
             write->target_ = std::move(target);
@@ -668,6 +678,7 @@ namespace SudaGureum
             auto attempt = std::make_shared<Attempt>(ioc_, nextSsl_ ? tlsContext_ : nullptr, host_);
             attempt->serverPassword_ = connectionOptions_.serverPassword_;
             attempt->nickServ_ = connectionOptions_.nickServ_;
+            attempt->startupCommands_ = connectionOptions_.startupCommands_;
             attempt_ = attempt;
             attempt->registrationDeadline_.expires_after(registrationTimeout_);
             attempt->registrationDeadline_.async_wait([self = shared_from_this(), attempt](const std::error_code &ec)
@@ -756,7 +767,7 @@ namespace SudaGureum
             (message.params_.empty() || message.params_[0] != "PRIVMSG"));
         const bool feedback = message.command_ == "FAIL" || message.command_ == "716" ||
             (message.command_.size() == 3 && message.command_.front() >= '4' && message.command_.front() <= '5');
-        if(!privateFailure && !(feedback && reflectsCredential(message))) return message;
+        if(!privateFailure && !(feedback && (reflectsCredential(message) || reflectsStartupCommand(message)))) return message;
         // Copy only a recognized membership target; the server can reflect a key in any other field.
         std::string channel;
         const auto target = feedbackTarget(message);
@@ -812,17 +823,20 @@ namespace SudaGureum
     void IrcClient::sendMessage(const IrcMessage &message, std::shared_ptr<JoinRequest> joinRequest)
     {
         if(closed_ || !attempt_) return;
-        {
-            std::string encoded = encodeMessage(message);
-            Log::instance().info("{}>>> {}", nickname_, messageForLog(message));
+        Log::instance().info("{}>>> {}", nickname_, messageForLog(message));
+        queueLine(encodeMessage(message), std::move(joinRequest), false);
+    }
 
+    void IrcClient::queueLine(std::string line, std::shared_ptr<JoinRequest> joinRequest, bool startup)
+    {
+        {
             std::lock_guard<std::mutex> lock(bufferWriteLock_);
             auto write = std::make_shared<PendingWrite>();
-            write->line_ = std::move(encoded) + "\r\n";
+            write->line_ = std::move(line) + "\r\n";
+            write->startup_ = startup;
             write->attempt_ = attempt_;
             write->joinRequest_ = std::move(joinRequest);
             bufferToWrite_.push_back(std::move(write));
-            // print(decodeUtf8(nickname_ + ">>> " + bufferToWrite_.back()));
         }
         write();
     }
@@ -904,6 +918,10 @@ namespace SudaGureum
         updateConnection(ConnectionInfo::Stopped);
         retryTimer_.cancel();
         cancelJoinRequests();
+        {
+            std::lock_guard<std::mutex> lock(bufferWriteLock_);
+            std::erase_if(bufferToWrite_, [](const auto &entry) { return entry->startup_; });
+        }
         if(!connected_)
         {
             forceClose();
@@ -1072,6 +1090,11 @@ namespace SudaGureum
             return;
         }
 
+        if(message && message->startup_ && !quitReady_)
+        {
+            ++attempt->startupWritten_;
+            writeStartupOrJoin();
+        }
         if(attempt->deferredRead_)
         {
             const auto count = *attempt->deferredRead_;
@@ -1147,8 +1170,62 @@ namespace SudaGureum
     {
         attempt_->expectedAccount_.clear();
         attempt_->registrationDeadline_.cancel();
+        if(!attempt_->startupCommands_.lines().empty())
+            updateConnection(ConnectionInfo::Connecting, "Sending startup commands.");
+        writeStartupOrJoin();
+    }
+
+    void IrcClient::writeStartupOrJoin()
+    {
+        const auto &lines = attempt_->startupCommands_.lines();
+        if(attempt_->startupWritten_ < lines.size())
+        {
+            const auto &line = lines[attempt_->startupWritten_];
+            if(line.message.params_.size() == 2 &&
+                (boost::iequals(line.message.command_, "PRIVMSG") || boost::iequals(line.message.command_, "NOTICE")))
+            {
+                // Servers can echo a multi-target message as one message per recipient.
+                std::vector<std::string> targets;
+                boost::split(targets, line.message.params_[0], boost::is_any_of(","));
+                if(targets.size() > 1) targets.push_back(line.message.params_[0]);
+                for(auto &target : targets)
+                    attempt_->startupEchoes_.emplace_back(line.message.command_,
+                        std::vector<std::string>{std::move(target), line.message.params_[1]});
+            }
+            queueLine(line.wire, {}, true);
+            return;
+        }
         updateConnection(ConnectionInfo::Connected);
         onConnect(shared_from_this());
+    }
+
+    bool IrcClient::reflectsStartupCommand(const IrcMessage &message) const
+    {
+        if(!attempt_ || attempt_->startupCommands_.lines().empty() || message.params_.empty()) return false;
+        const bool privateReply = (message.command_ == "NOTICE" || message.command_ == "PRIVMSG") &&
+            sameChannel(message.params_.front(), nickname_);
+        const bool serverReply = message.command_.size() == 3 && message.command_.front() >= '0' && message.command_.front() <= '9';
+        if(!privateReply && !serverReply && !isMyPrefix(message.prefix_) && message.command_ != "FAIL" &&
+            message.command_ != "WARN" && message.command_ != "NOTE" && message.command_ != "PONG" &&
+            message.command_ != "NOTICE") return false;
+        for(const auto &line : attempt_->startupCommands_.lines())
+        {
+            const bool chat = boost::iequals(line.message.command_, "PRIVMSG") || boost::iequals(line.message.command_, "NOTICE");
+            if(privateReply && chat && line.message.params_.size() >= 2 &&
+                sameChannel(line.message.params_.front(), getNicknameFromPrefix(message.prefix_))) return true;
+            if(boost::iequals(message.command_, line.message.command_) && message.params_ == line.message.params_) return true;
+            for(const auto &field : message.params_)
+            {
+                if(field.find(line.wire) != field.npos) return true;
+                if(sameChannel(field, nickname_)) continue;
+                for(const auto &param : line.message.params_)
+                {
+                    if(chat && &param == &line.message.params_.front()) continue;
+                    if(!param.empty() && field.find(param) != field.npos) return true;
+                }
+            }
+        }
+        return false;
     }
 
     bool IrcClient::reflectsCredential(const IrcMessage &message) const
@@ -1212,10 +1289,25 @@ namespace SudaGureum
     {
         if(closed_) return;
         if(handleNickServReply(message)) return;
+        if((message.command_ == "PRIVMSG" || message.command_ == "NOTICE") && message.params_.size() == 2 && isMyPrefix(message.prefix_))
+        {
+            const auto echo = std::ranges::find_if(attempt_->startupEchoes_, [&](const auto &sent) {
+                return sent.params_.size() == 2 && boost::iequals(sent.command_, message.command_) &&
+                    sameChannel(sent.params_[0], message.params_[0]) && sent.params_[1] == message.params_[1];
+            });
+            if(echo != attempt_->startupEchoes_.end())
+            {
+                attempt_->startupEchoes_.erase(echo);
+                return;
+            }
+        }
         // TODO: assertions (error and close) or fail-safe process
 
         //print(decodeUtf8(nickname_ + "<<< " + encodeMessage(message)) + L"\r\n");
-        Log::instance().info("{}<<< {}", nickname_, messageForLog(message));
+        const bool reflected = reflectsStartupCommand(message);
+        if(!reflected) Log::instance().info("{}<<< {}", nickname_, messageForLog(message));
+        if(reflected && (message.command_ == "NOTICE" || message.command_ == "PRIVMSG") &&
+            sameChannel(message.params_.front(), nickname_)) return;
         const auto display = messageForDisplay(message);
 
         if(message.command_ == "ERROR")
