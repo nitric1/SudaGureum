@@ -46,6 +46,7 @@ namespace SudaGureum
     public:
         struct Server : UserServerInfo
         {
+            std::string editRevision_; // Opaque invalidation only; editor values remain in HTTPS settings.
             std::string label_; // Assigned when taking the account's server snapshot.
             std::weak_ptr<IrcClient> ircClient_;
             ChannelCatalog catalog_;

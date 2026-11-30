@@ -1,6 +1,6 @@
 # Conversation API
 
-This reference covers the operations currently delivered for SudaGureum 0.5. Discovery and conversation history subscriptions are available. Sends and read acknowledgements remain in later implementation stages.
+This reference covers the operations currently delivered for SudaGureum 0.5. Discovery, account status and conversation history subscriptions are available. Sends and read acknowledgements remain in later implementation stages.
 
 ## Sign in and connect
 
@@ -47,7 +47,7 @@ Unsolicited application events use a distinct form with no request ID:
 {"type":"event","event":"event.name","data":{}}
 ```
 
-Discovery emits no unsolicited events. Conversation subscriptions emit `conversation.batch`. Clients should route events separately from correlated replies.
+Discovery emits no unsolicited events. Conversation subscriptions emit `conversation.batch`, and account subscriptions emit `account.batch`. Clients should route events separately from correlated replies.
 
 Archive IDs and revision counters are decimal strings, including values greater than JavaScript's safe integer range. Keep them as strings for identity and transport. No revisions are returned by discovery. Server keys and process epochs are opaque strings. Never derive server identity from display names, hostnames or channel names.
 
@@ -71,6 +71,28 @@ Archive IDs and revision counters are decimal strings, including values greater 
 Each server exposes only its stable `key`, display `name` and saved `channels`. Each channel exposes only its archive `id` and display `name`. Saved channels remain discoverable while their server is stopped or their membership is archived. A result is a snapshot taken for that request. Request discovery again to refresh it.
 
 Two channels named `#dev` on different servers remain distinct. Preserve each owning server key with its channel ID. Credentials, channel keys, startup commands, account identifiers and editor settings are excluded. The catalog does not grant authority for later writes.
+
+## Follow the account catalog and connection state
+
+Install one account subscription per socket, independently of its selected conversation:
+
+```json
+{"type":"request","id":"account-1","op":"account.open","params":{"generation":"account-view-1"}}
+```
+
+`generation` is a nonempty string of at most 256 UTF-8 bytes. Extra or duplicate parameters receive `invalid_request` and preserve the previous subscription. A successful open replaces only the account subscription and returns current state, including after reconnect when the conversation has no missed entries. An `unavailable` result detaches the account subscription; reopen to retry.
+
+The result and `account.batch` event data share this shape:
+
+```json
+{"generation":"account-view-1","epoch":"opaque-process-epoch","revision":"1","state":{"servers":[{"key":"network-a","name":"Work","label":"Work","edit_revision":"opaque-edit-token","desired_connection":true,"connection":{"state":"connected","diagnostic":"","retry_eligible":false,"retry_token":""},"channels":[{"id":"9007199254741011","name":"#dev","desired_membership":true,"membership":{"state":"joined","reason":""}}]}]}}
+```
+
+Replace the complete `state` after applying a batch. Preserve server keys and channel IDs. `name` is the saved display name; `label` disambiguates duplicate names as on the Servers page. Channel membership uses the conversation state names. Connection state is `stopped`, `connecting`, `connected`, `waiting_to_retry` or `needs_attention`; `diagnostic` is public plain text. Retry eligibility and its opaque `retry_token` can populate the existing authenticated HTTPS `/server/retry` form, which still requires CSRF protection. They are not authorization. Automatic retry timing is not exposed by the existing Servers view.
+
+`edit_revision` changes when saved connection settings are accepted, even if connection status stays unchanged. It only invalidates a cached editor snapshot: fetch saved values through the signed-in HTTPS settings flow and preserve its concurrent-edit checks and unsaved form values. The token can change after a process restart. Passwords, channel keys, startup commands, saved endpoint/nickname editor values and credential revisions are excluded from the account stream. Duplicate-name labels may include the endpoint used for disambiguation, as on the existing Servers page.
+
+Discard a mismatched generation. Within one subscription and epoch, ignore revisions no greater than the last applied revision. Revisions order complete deliveries, not individual profile edits, and restart at `1` on each successful open. Use a new generation for every open/reconnect. Account state is resnapshotted on changes, so coalescing may omit intermediate states while retaining current state. Registration, worker failures, retries, stops, joins, profile additions and edits wake the subscription without chat traffic. Unchanged state produces no periodic events. Account and conversation delivery share one bounded transport and take turns during conversation recovery. Closing or revoking the socket detaches both subscriptions.
 
 ## Open and follow a conversation
 
@@ -149,6 +171,6 @@ The standard-library client in [Test/wss_client.py](../Test/wss_client.py) promp
 python -B Test/wss_client.py https://localhost:44444 --user-id owner
 ```
 
-For a local certificate issued by a private CA, add `--ca-file <ca.pem>`. Add `--server <key> --channel <id> --position-file <position.json>` to apply a history snapshot and live batches by stable identity, print their envelopes and save the last applied position. Interrupt the client, receive more IRC messages, then run the same command again to sign in and resume. The position file contains no session cookie. Its conversation identifiers should still be treated as private local data. The `Conversation` helper demonstrates applying whole batches; an application retaining rendered history must persist that history consistently with its position.
+For a local certificate issued by a private CA, add `--ca-file <ca.pem>`. Add `--account` to follow account state, alone or alongside a conversation. Add `--server <key> --channel <id> --position-file <position.json>` to apply a history snapshot and live batches by stable identity, print their envelopes and save the last applied position. Interrupt the client, receive more IRC messages, then run the same command again to sign in and resume. The position file contains no session cookie. Its conversation identifiers should still be treated as private local data. The `Conversation` helper demonstrates applying whole batches; an application retaining rendered history must persist that history consistently with its position.
 
 Run `Test/http_connections.py` against the application for real TLS listener coverage. Build `Test/WebSocketCheck.vcxproj`, then run `Test/conversation_wss.py <executable> --native-check <WebSocketCheck.exe>` for deterministic held-write paging/revocation checks and real TLS history, state and restart recovery. No browser page is required.

@@ -261,8 +261,12 @@ namespace SudaGureum
 
     void IrcClient::updateConnection(ConnectionInfo::State state, std::string diagnostic, std::string retryToken)
     {
-        std::lock_guard<std::mutex> lock(connectionInfoLock_);
-        connectionInfo_ = {state, std::move(diagnostic), std::move(retryToken)};
+        {
+            std::lock_guard<std::mutex> lock(connectionInfoLock_);
+            if(connectionInfo_.state_ == state && connectionInfo_.diagnostic_ == diagnostic && connectionInfo_.retryToken_ == retryToken) return;
+            connectionInfo_ = {state, std::move(diagnostic), std::move(retryToken)};
+        }
+        onConnectionChanged();
     }
 
     void IrcClient::failConnection(bool attention, std::string diagnostic)

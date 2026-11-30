@@ -227,6 +227,7 @@ namespace SudaGureum
         void confirmSubmissionEcho(const std::string &attempt, const std::string &channel, const std::string &id);
 
     public:
+        Event<void> onConnectionChanged;
         Event<std::weak_ptr<IrcClient>> onConnect;
         Event<std::weak_ptr<IrcClient>> onDisconnect;
         Event<const ServerMessageArgs &> onServerMessage;

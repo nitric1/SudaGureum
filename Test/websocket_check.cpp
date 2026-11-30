@@ -153,6 +153,24 @@ namespace SudaGureum
             check(switching.socket->frames.size() == 2 && switching.connection->generation_ == "replacement",
                 "A held old delivery escaped its generation or woke a replaced subscription");
             switching.connection->stop(); poll();
+            auto shared = connect();
+            const auto sharedStart = shared.connection->messageId_;
+            SudaGureumRequest account;
+            account.valid_ = true; account.id_ = "account"; account.operation_ = "account.open";
+            account.parameters_ = R"({"params":{"generation":"account"}})";
+            asio::post(shared.connection->strand_, [connection = shared.connection, account] { connection->dispatch(account); }); poll();
+            for(size_t index = 0; index < 135; ++index) insert("shared-" + std::to_string(index));
+            user->renameServer(profile.name_, "Renamed while recovering"); poll();
+            check(shared.socket->frames.size() == 1 && shared.connection->pendingBytes_ < 65536,
+                "Shared subscriptions read ahead behind a held write");
+            while(shared.socket->write) { shared.socket->release(); poll(); }
+            check(shared.connection->messageId_ == sharedStart + 135 && shared.connection->accountRevision_ == 2,
+                "Shared subscription starved a catalog change or conversation recovery");
+            const auto idleFrames = shared.socket->frames.size();
+            user->archive().publish(profile.name_, "#dev"); poll();
+            check(shared.socket->frames.size() == idleFrames && !shared.socket->write,
+                "Unchanged account state emitted an idle event");
+            shared.connection->stop(); poll();
             auto bounded = connect();
             bounded.connection->queue(WebSocketFrameOpcode::Text, std::vector<uint8_t>(WebSocketConnection::MaxPendingBytes / 2 + 1, 'x'));
             bounded.connection->queue(WebSocketFrameOpcode::Text, std::vector<uint8_t>(WebSocketConnection::MaxPendingBytes / 2 + 1, 'x'));

@@ -182,6 +182,23 @@ def sign_in(base_url, user_id, password, context):
         connection.close()
 
 
+class Account:
+    """Replace a complete account snapshot, ignoring superseded deliveries."""
+
+    def __init__(self, generation):
+        self.generation = generation
+        self.epoch, self.revision, self.state = None, 0, None
+
+    def apply(self, data):
+        if data["generation"] != self.generation:
+            return False
+        if self.epoch == data["epoch"] and int(data["revision"]) <= self.revision:
+            return False
+        self.epoch, self.revision = data["epoch"], int(data["revision"])
+        self.state = data["state"]
+        return True
+
+
 class Conversation:
     """Apply whole batches by stable identity before exposing their saved position."""
 
@@ -217,6 +234,7 @@ def main():
     parser.add_argument("--server", help="Stable catalog server key for a conversation")
     parser.add_argument("--channel", help="Catalog channel ID; requires --server")
     parser.add_argument("--position-file", type=Path, help="Resume/save a conversation position between runs")
+    parser.add_argument("--account", action="store_true", help="Follow public account state on the same socket")
     args = parser.parse_args()
     context = ssl.create_default_context(cafile=args.ca_file)
     cookie = sign_in(args.base_url, args.user_id, getpass.getpass("Password: "), context)
@@ -227,6 +245,13 @@ def main():
         client.send_request("unsupported", "example.unknown")
         for ident in ("second", "first", "unsupported"):
             print(json.dumps(client.result(ident), ensure_ascii=False))
+        account = Account("account")
+        if args.account:
+            client.send_request("account", "account.open", params=dict(generation=account.generation))
+            result = client.result("account")
+            if result["type"] == "result":
+                account.apply(result["data"])
+            print(json.dumps(result, ensure_ascii=False), flush=True)
         if args.channel:
             if not args.server:
                 parser.error("--channel requires --server")
@@ -236,6 +261,9 @@ def main():
             conversation = Conversation("1")
             def applied(message):
                 print(json.dumps(message, ensure_ascii=False), flush=True)
+                if message.get("event") == "account.batch":
+                    account.apply(message["data"])
+                    return
                 if message["type"] != "error" and conversation.apply(message["data"]) and args.position_file:
                     temporary = args.position_file.with_name(args.position_file.name + ".tmp")
                     temporary.write_text(json.dumps(conversation.position) + "\n", encoding="utf-8")
@@ -249,6 +277,16 @@ def main():
             try:
                 while True:
                     applied(client.events.pop(0) if client.events else client.receive())
+            except KeyboardInterrupt:
+                pass
+        elif args.account:
+            client.socket.settimeout(None)
+            try:
+                while True:
+                    message = client.events.pop(0) if client.events else client.receive()
+                    if message.get("event") == "account.batch":
+                        account.apply(message["data"])
+                    print(json.dumps(message, ensure_ascii=False), flush=True)
             except KeyboardInterrupt:
                 pass
     finally:

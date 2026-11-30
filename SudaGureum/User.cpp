@@ -47,6 +47,7 @@ namespace SudaGureum
         for(const auto &info : ArchiveDB::instance().initializeServers(userId_, *servers.begin()))
         {
             Server server;
+            server.editRevision_ = newProfileToken();
             *static_cast<UserServerInfo *>(&server) = info;
             server.catalog_ = archive_.loadChannels(info.name_);
             for(const auto &[channel, key] : archive_.channelKeys(info.name_))
@@ -95,6 +96,7 @@ namespace SudaGureum
 
     void User::renameServer(const std::string &serverName, std::string displayName)
     {
+        NotifyConversation notify{archive_, serverName};
         std::lock_guard<std::mutex> lock(serversLock_);
         const auto server = servers_.find(serverName);
         if(server == servers_.end() || server->name_ != serverName)
@@ -215,8 +217,10 @@ namespace SudaGureum
     void User::addServer(std::string displayName, std::string host, const std::string &port, bool tls, std::string nickname,
         std::string password, IrcClient::NickServSettings nickServ, StartupCommands startupCommands)
     {
+        NotifyConversation notify{archive_, {}};
         validateServerDisplayName(displayName);
         Server profile;
+        profile.editRevision_ = newProfileToken();
         nickServ.validate();
         if(!nickServ.password.empty() || !nickServ.account.empty()) profile.nickServRevision_ = newProfileToken();
         profile.connectionOptions_.nickServ_ = std::move(nickServ);
@@ -302,11 +306,13 @@ namespace SudaGureum
                 // Allocate the worker's snapshot before committing the profile.
                 auto nextOptions = options;
                 auto nextNicknames = profile.nicknames_;
+                auto editRevision = newProfileToken();
                 const auto client = server->ircClient_.lock();
                 ArchiveDB::instance().editServer(self->userId_, profile);
                 const auto modified = self->servers_.modify(server, [&](Server &value)
                 {
                     static_cast<UserServerInfo &>(value) = std::move(profile);
+                    value.editRevision_.swap(editRevision);
                 });
                 assert(modified);
                 if(client) client->configureNextConnection(std::move(host), number, std::move(nextNicknames), tls, std::move(nextOptions));
@@ -793,6 +799,7 @@ namespace SudaGureum
 
     void User::onIrcClientCreate(IrcClient &ircClient)
     {
+        ircClient.onConnectionChanged += [self = shared_from_this()] { self->archive_.publish({}, {}); };
         auto bindEvent = [this](auto fn)
         {
             return std::bind(fn, shared_from_this(), std::placeholders::_1);

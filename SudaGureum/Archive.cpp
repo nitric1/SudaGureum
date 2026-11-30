@@ -29,7 +29,8 @@ namespace SudaGureum
         {
             std::lock_guard<std::mutex> lock(observersLock_);
             for(const auto &[id, observer] : observers_)
-                if(observer.server_ == server && (channel.empty() || observer.channel_ == channel)) callbacks.push_back(observer.changed_);
+                if(observer.server_.empty() || (observer.server_ == server && (channel.empty() || observer.channel_ == channel)))
+                    callbacks.push_back(observer.changed_);
         }
         for(const auto &callback : callbacks) callback();
     }

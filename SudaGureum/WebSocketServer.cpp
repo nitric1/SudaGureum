@@ -64,6 +64,7 @@ namespace SudaGureum
 
     WebSocketConnection::~WebSocketConnection()
     {
+        if(user_) user_->archive().detach(accountObserver_);
         if(user_) user_->archive().detach(conversationObserver_);
         UserSessions::instance().detach(session_.sessionKey_, observer_);
     }
@@ -102,6 +103,7 @@ namespace SudaGureum
         if(stopped_) return;
         stopped_ = true;
         clearConversation();
+        clearAccount();
         output_.clear();
         pendingBytes_ = 0;
         closeTimer_.cancel();
@@ -164,7 +166,7 @@ namespace SudaGureum
             if(self->stopped_) return;
             if(ec || (self->closing_ && self->closeReceived_ && self->output_.empty())) { self->stop(); return; }
             self->writeNext();
-            self->pumpConversation();
+            self->pumpSubscriptions();
         });
     }
 
@@ -184,6 +186,12 @@ namespace SudaGureum
     void WebSocketConnection::dispatch(const SudaGureumRequest &request)
     {
         if(closing_ || !validSession()) return;
+        if(request.valid_ && request.operation_ == "account.open")
+        {
+            try { openAccount(request); }
+            catch(const std::exception &) { clearAccount(); error(request, "unavailable"); }
+            return;
+        }
         if(request.valid_ && request.operation_ == "conversation.open")
         {
             try { openConversation(request); }
@@ -260,6 +268,15 @@ namespace SudaGureum
         if(user_) user_->archive().detach(conversationObserver_);
         conversationObserver_ = 0;
         dirty_ = false;
+    }
+
+    void WebSocketConnection::result(const SudaGureumRequest &request, const std::string &data)
+    {
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+        json.StartObject(); json.Key("type"); json.String("result"); json.Key("id"); json.String(*request.id_);
+        json.Key("data"); json.RawValue(data.data(), data.size(), rapidjson::kObjectType); json.EndObject();
+        if(validSession()) queue(WebSocketFrameOpcode::Text, {buffer.GetString(), buffer.GetString() + buffer.GetSize()});
     }
 
     void WebSocketConnection::openConversation(const SudaGureumRequest &request)
@@ -359,19 +376,125 @@ namespace SudaGureum
         batchMore_ = more || stateMore_;
         const auto data = conversationData(entries, state);
         mode_ = "live"; history_ = "continued"; reset_.clear();
+        dirty_ = true; // Drain commits made after the snapshot even if their wake-up is still queued.
+        result(request, data);
+    }
+
+    void WebSocketConnection::clearAccount()
+    {
+        ++accountSubscription_;
+        if(user_) user_->archive().detach(accountObserver_);
+        accountObserver_ = 0;
+        accountDirty_ = false;
+    }
+
+    void WebSocketConnection::openAccount(const SudaGureumRequest &request)
+    {
+        rapidjson::Document envelope;
+        if(request.parameters_.empty() || envelope.Parse<rapidjson::kParseIterativeFlag>(request.parameters_.c_str()).HasParseError())
+        { error(request, "invalid_request"); return; }
+        const auto &params = envelope["params"];
+        if(params.MemberCount() != 1 || !params.HasMember("generation") || !params["generation"].IsString() ||
+            !params["generation"].GetStringLength() || params["generation"].GetStringLength() > 256)
+        { error(request, "invalid_request"); return; }
+        clearAccount();
+        user_ = Users::instance().user(session_.userId_);
+        accountGeneration_.assign(params["generation"].GetString(), params["generation"].GetStringLength());
+        accountRevision_ = 0;
+        const auto subscription = accountSubscription_;
+        const std::weak_ptr<WebSocketConnection> weak = shared_from_this();
+        const auto pending = std::make_shared<std::atomic<bool>>(false);
+        accountObserver_ = user_->archive().observe({}, {}, [weak, subscription, pending]
+        {
+            if(!pending->exchange(true))
+                if(auto self = weak.lock()) asio::post(self->strand_, [self, subscription, pending]
+                {
+                    *pending = false;
+                    if(subscription != self->accountSubscription_ || self->stopped_) return;
+                    self->accountDirty_ = true;
+                    self->pumpSubscriptions();
+                });
+        });
+        lastAccountState_ = accountState();
+        const auto data = accountData(lastAccountState_);
+        accountDirty_ = true;
+        result(request, data);
+    }
+
+    std::string WebSocketConnection::accountState()
+    {
         rapidjson::StringBuffer buffer;
         rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
-        json.StartObject(); json.Key("type"); json.String("result"); json.Key("id"); json.String(*request.id_);
-        json.Key("data"); json.RawValue(data.data(), data.size(), rapidjson::kObjectType); json.EndObject();
-        dirty_ = true; // Drain commits made after the snapshot even if their wake-up is still queued.
-        if(validSession()) queue(WebSocketFrameOpcode::Text, {buffer.GetString(), buffer.GetString() + buffer.GetSize()});
+        json.StartObject(); json.Key("servers"); json.StartArray();
+        for(const auto &server : user_->servers())
+        {
+            json.StartObject(); json.Key("key"); json.String(server.name_);
+            json.Key("name"); json.String(server.displayName_); json.Key("label"); json.String(server.label_);
+            json.Key("edit_revision"); json.String(server.editRevision_);
+            json.Key("desired_connection"); json.Bool(server.desiredConnection_);
+            constexpr const char *connections[] = {"stopped", "connecting", "connected", "waiting_to_retry", "needs_attention"};
+            json.Key("connection"); json.StartObject();
+            json.Key("state"); json.String(stateName(server.connectionInfo_.state_, connections));
+            json.Key("diagnostic"); json.String(server.connectionInfo_.diagnostic_);
+            json.Key("retry_eligible"); json.Bool(server.desiredConnection_ && !server.connectionInfo_.retryToken_.empty());
+            json.Key("retry_token"); json.String(server.connectionInfo_.retryToken_); json.EndObject();
+            json.Key("channels"); json.StartArray();
+            for(const auto &channel : server.catalog_.channels_)
+            {
+                const auto membership = user_->membershipInfo(server.name_, channel.channel_);
+                json.StartObject(); json.Key("id"); json.String(std::to_string(channel.id_));
+                json.Key("name"); json.String(channel.channel_);
+                json.Key("desired_membership"); json.Bool(channel.desiredMembership_);
+                constexpr const char *memberships[] = {"joining", "joined", "refused", "leaving", "archived", "stopped"};
+                json.Key("membership"); json.StartObject(); json.Key("state"); json.String(stateName(membership.state_, memberships));
+                json.Key("reason"); json.String(membership.reason_); json.EndObject();
+                json.EndObject();
+            }
+            json.EndArray(); json.EndObject();
+        }
+        json.EndArray(); json.EndObject();
+        return {buffer.GetString(), buffer.GetSize()};
+    }
+
+    std::string WebSocketConnection::accountData(const std::string &state)
+    {
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+        json.StartObject(); json.Key("generation"); json.String(accountGeneration_);
+        json.Key("epoch"); json.String(processEpoch()); json.Key("revision"); json.String(std::to_string(++accountRevision_));
+        json.Key("state"); json.RawValue(state.data(), state.size(), rapidjson::kObjectType); json.EndObject();
+        return {buffer.GetString(), buffer.GetSize()};
+    }
+
+    void WebSocketConnection::pumpAccount()
+    {
+        if(!accountDirty_ || !accountObserver_ || writing_ || !output_.empty() || closing_ || !validSession()) return;
+        accountDirty_ = false;
+        try
+        {
+            auto state = accountState();
+            if(state == lastAccountState_) return;
+            lastAccountState_ = std::move(state);
+            const auto data = accountData(lastAccountState_);
+            const auto event = std::string("{\"type\":\"event\",\"event\":\"account.batch\",\"data\":") + data + "}";
+            if(validSession()) queue(WebSocketFrameOpcode::Text, {event.begin(), event.end()});
+        }
+        catch(const std::exception &) { stop(); }
+    }
+
+    void WebSocketConnection::pumpSubscriptions()
+    {
+        if(writing_ || !output_.empty()) return;
+        // Each completed frame gives both subscriptions a turn, including multi-page recovery.
+        if(accountTurn_) { accountTurn_ = false; pumpAccount(); pumpConversation(); }
+        else { accountTurn_ = true; pumpConversation(); pumpAccount(); }
     }
 
     void WebSocketConnection::changed(uint64_t subscription)
     {
         if(subscription != subscription_ || stopped_) return;
         dirty_ = true;
-        pumpConversation();
+        pumpSubscriptions();
     }
 
     std::string WebSocketConnection::conversationState()

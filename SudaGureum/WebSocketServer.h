@@ -27,18 +27,28 @@ namespace SudaGureum
         void control(const WebSocketRequest &request);
         void dispatch(const SudaGureumRequest &request);
         void openConversation(const SudaGureumRequest &request);
+        void openAccount(const SudaGureumRequest &request);
+        void clearAccount();
+        void pumpSubscriptions();
+        void pumpAccount();
+        std::string accountState();
+        std::string accountData(const std::string &state);
         void clearConversation();
         void changed(uint64_t subscription);
         void pumpConversation();
         std::string conversationState();
         std::string conversationData(const std::vector<LogLine> &entries, const std::string &state);
         void error(const SudaGureumRequest &request, const char *code);
+        void result(const SudaGureumRequest &request, const std::string &data);
 
         asio::strand<asio::io_context::executor_type> strand_;
         std::shared_ptr<BufferedWriterSocketBase> socket_;
         UserSession session_;
         uint64_t observer_ = 0;
         std::shared_ptr<class User> user_;
+        uint64_t accountObserver_ = 0, accountSubscription_ = 0, accountRevision_ = 0;
+        std::string accountGeneration_, lastAccountState_;
+        bool accountDirty_ = false, accountTurn_ = true;
         uint64_t conversationObserver_ = 0, subscription_ = 0;
         std::string server_, channel_, generation_;
         int64_t channelId_ = 0, messageId_ = 0;
