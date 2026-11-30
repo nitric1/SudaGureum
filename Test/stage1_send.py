@@ -161,7 +161,7 @@ def send_case(executable, directory, certificates):
             cookie = login(values)
             token = csrf(cookie)
             status, headers, script = request(path='/history.js', cookie=cookie)
-            check(status == 200 and headers['Content-Type'].startswith('text/javascript') and 'fetch' in script,
+            check(status == 200 and headers['Content-Type'].startswith('text/javascript') and 'SudaLive.request' in script,
                   'History script unavailable')
             unique = uuid.uuid4().hex
             with ThreadPoolExecutor(max_workers=2) as executor:

@@ -4,8 +4,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const {chromium} = require('playwright');
 const {expect: baseExpect} = require('playwright/test');
-const {holdResponse} = require('./hold_response.cjs');
-const {watchSocket, readySocket, lastFrame, replayFrame} = require('./hold_socket.cjs');
+const {watchSocket, readySocket, lastFrame, replayFrame, holdSocketRequest, holdSocketFrame} = require('./hold_socket.cjs');
 
 const expect = baseExpect.configure({timeout: 15000});
 const replies = readline.createInterface({input: process.stdin});
@@ -104,23 +103,19 @@ async function run() {
         assert.equal(await fixture('progress'), baseline);
         await expect(unread(list)).toHaveAttribute('data-count', '5');
 
-        // Hold the first real read POST. A peer arrives after the rendered boundary.
-        let pending, release;
-        const hold = new Promise(resolve => { release = resolve; });
-        await help.route('**/read', async route => {
-            pending = new URLSearchParams(route.request().postData()).get('displayed');
-            await hold;
-            await route.continue();
-        }, {times: 1});
+        // A peer arrives after the displayed boundary but before the server receives this command.
+        const command = await holdSocketRequest(help, 'conversation.read');
+        const acknowledged = await holdSocketFrame(help, 'conversation.read');
         await help.bringToFront();
         try {
-            await expect.poll(() => pending).toBe(fifth);
+            assert.equal((await command.ready()).params.displayed, fifth);
             const sixth = await fixture('messages', 'after the rendered boundary');
-            const acknowledged = help.waitForResponse(r => r.url() === origin + '/read');
-            release();
-            const result = await (await acknowledged).json();
+            await command.release();
+            await acknowledged.ready();
+            const result = (await lastFrame(help, 'conversation.read')).data;
             assert.equal(result.read_position, fifth);
             assert.equal(result.unread, '1');
+            await acknowledged.release();
             await expect.poll(() => fixture('progress')).toBe(sixth);
 
             await help.evaluate(() => window.scrollTo(0, 0));
@@ -130,8 +125,7 @@ async function run() {
             assert.equal(await fixture('progress'), sixth);
             await expect(unread(help)).toHaveAttribute('data-count', '1');
             const oldAccount = await lastFrame(help, 'account.batch');
-            await help.route('**/read', route => route.fulfill({status: 503, contentType: 'application/json',
-                body: JSON.stringify({error: 'temporary fixture failure'})}), {times: 1});
+            await help.evaluate(() => { window.socketProbe.errors['conversation.read'] = ['unavailable']; });
             await help.locator('#new-messages').click();
             await expect.poll(() => fixture('progress')).toBe(seventh);
             await expect(unread(help)).toHaveAttribute('data-count', '0');
@@ -140,7 +134,7 @@ async function run() {
             await expect(unread(help)).toHaveAttribute('data-count', '0');
             assert.ok(!(await help.evaluate(() => window.countChanges)).includes('1'), 'Stale account batch restored a read count');
 
-            const oldAck = await holdResponse(help, '/read');
+            const oldAck = await holdSocketFrame(help, 'conversation.read');
             let ninth;
             try {
                 await fixture('messages', 'eighth, displayed before scroll');
@@ -161,7 +155,7 @@ async function run() {
             await expect.poll(() => fixture('progress')).toBe(ninth);
             await expect(unread(help)).toHaveAttribute('data-count', '0');
         } finally {
-            release();
+            await command.release();
         }
         await expect(unread(list)).toHaveAttribute('data-count', '0');
     });

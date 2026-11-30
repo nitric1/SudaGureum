@@ -622,7 +622,7 @@ namespace SudaGureum
   const compareIds = (a, b) => a.length - b.length || a.localeCompare(b);
   let lookingUp = false, lookupTimer = null, lookupFailures = 0;
   const checkSubmission = document.getElementById('check-submission');
-  let readTimer = null, readFrame = null, reading = false, activeRead = null, readFailures = 0;
+  let readTimer = null, readFrame = null, reading = false, readFailures = 0;
   let confirmedRead = '0', readRejected = false, liveCaughtUp = false;
   const rows = new Set(Array.from(table.querySelectorAll('[data-archive-id]'), row => row.dataset.archiveId));
   const outcomes = new Map(), recoveries = new Set();
@@ -649,7 +649,6 @@ namespace SudaGureum
   const stop = () => {
     stopped = true; available = false; clearTimeout(readTimer); clearTimeout(lookupTimer);
     if (readFrame !== null) cancelAnimationFrame(readFrame);
-    if (activeRead) activeRead.abort();
     updateSend();
   };
   window.addEventListener('pagehide', () => { save(); stop(); });
@@ -658,18 +657,6 @@ namespace SudaGureum
   document.getElementById('leave-channel')?.addEventListener('submit', () => {
     save(); stop(); availability.textContent = 'Leaving the channel. Your draft remains editable.';
   });
-  const readResult = async response => {
-    if (response.status === 401) {
-      stop(); window.SudaLive.expire();
-      throw new Error('Session expired. Sign in again to continue.');
-    }
-    const result = await response.json();
-    if (!response.ok) {
-      const error = new Error(result.error || 'The request was rejected.');
-      error.status = response.status; throw error;
-    }
-    return result;
-  };
   const displayedBoundary = () => {
     if (stopped || readRejected || earlier || !liveCaughtUp || document.visibilityState !== 'visible' ||
         !following || !atLiveEnd()) return null;
@@ -691,24 +678,21 @@ namespace SudaGureum
     const displayed = displayedBoundary();
     if (reading || !displayed || compareIds(displayed, confirmedRead) <= 0) return;
     reading = true;
-    activeRead = new AbortController();
-    const deadline = setTimeout(() => activeRead.abort(), 15000);
     let retryDelay = 0;
     const readEpoch = window.SudaLive.epoch;
     try {
-      const result = await readResult(await fetch('/read', {method: 'POST', cache: 'no-store', signal: activeRead.signal,
-        body: new URLSearchParams({channel, displayed, csrf: form.elements.csrf.value})}));
-      if (stopped || readEpoch !== window.SudaLive.epoch) return;
+      const result = await window.SudaLive.request('conversation.read', {server: form.dataset.server, channel, displayed});
+      if (stopped || readEpoch !== window.SudaLive.epoch || result.epoch !== readEpoch) return;
       if (result.channel !== channel || compareIds(result.read_position, displayed) < 0)
         throw new Error('Reading progress was not confirmed.');
       if (compareIds(result.read_position, confirmedRead) > 0) confirmedRead = result.read_position;
-      document.dispatchEvent(new CustomEvent('sudagureum:unread', {detail: {...result, epoch: readEpoch}}));
+      document.dispatchEvent(new CustomEvent('sudagureum:unread', {detail: {...result, unread_scope: document.getElementById('channel-list').dataset.unreadScope}}));
       readFailures = 0;
     } catch (error) {
-      if (error.status && error.status < 500) readRejected = true;
+      if (error.code && error.code !== 'unavailable') readRejected = true;
       retryDelay = Math.min(1500 * 2 ** Math.min(readFailures++, 4), 30000);
     } finally {
-      clearTimeout(deadline); activeRead = null; reading = false;
+      reading = false;
       const next = displayedBoundary();
       if (next && compareIds(next, confirmedRead) > 0) queueRead(retryDelay);
     }

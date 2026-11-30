@@ -146,7 +146,7 @@ class Client:
         """Issue once and correlate the reply. A failed transport never replays a mutation."""
         self.command_serial += 1
         ident = f"command-{self.command_serial}"
-        self.send_request(ident, operation, params=params)
+        self.send_request(ident, operation, params=params or None)
         return self.result(ident)
 
     def send_submission(self, server, channel, identifier, text):
@@ -154,6 +154,9 @@ class Client:
 
     def get_submission(self, server, channel, identifier):
         return self.command("submission.get", server=server, channel=channel, id=identifier)
+
+    def acknowledge_read(self, server, channel, displayed):
+        return self.command("conversation.read", server=server, channel=channel, displayed=displayed)
 
     def close(self):
         if self.closed:
@@ -212,7 +215,7 @@ class Account:
         state = dict(data["state"])
         unread_revision = int(state["unread"]["revision"])
         if self.epoch == data["epoch"] and unread_revision < self.unread_revision:
-            # An HTTPS read result can arrive before an older account frame.
+            # A read result can arrive before an older account frame.
             state["unread"], state["mentions"] = self.state["unread"], self.state["mentions"]
         else:
             self.unread_revision = unread_revision
@@ -221,9 +224,9 @@ class Account:
         return True
 
     def acknowledge(self, result, epoch):
-        """Apply the existing HTTPS /read JSON result before later account frames."""
+        """Apply a WSS or HTTPS read result before later account frames in its dispatch epoch."""
         revision = int(result["unread_revision"])
-        if self.state is None or epoch != self.epoch or revision < self.unread_revision:
+        if self.state is None or epoch != self.epoch or result.get("epoch", epoch) != epoch or revision < self.unread_revision:
             return False
         self.unread_revision = revision
         self.state["unread"] = dict(self.state["unread"], revision=str(revision), channels=[
@@ -274,10 +277,13 @@ def main():
     parser.add_argument("--mentions-before", help="Follow mentions older than this message ID; requires --account")
     parser.add_argument("--send", help="Send this single line once; requires --server, --channel and --submission-id")
     parser.add_argument("--submission-id", help="Saved 32-character lowercase hex attempt ID; use again only for lookup")
+    parser.add_argument("--read", action="store_true", help="Acknowledge each displayed complete live-end batch (requires --channel)")
     parser.add_argument("--lookup", action="store_true", help="Look up --submission-id without sending")
     args = parser.parse_args()
     if (args.send is not None or args.lookup) and not (args.server and args.channel and args.submission_id):
         parser.error("--send/--lookup require --server, --channel and --submission-id")
+    if args.read and not args.channel:
+        parser.error("--read requires --server and --channel")
     if args.send is not None and args.lookup:
         parser.error("Choose either --send or --lookup")
     context = ssl.create_default_context(cafile=args.ca_file)
@@ -326,10 +332,23 @@ def main():
                 outcome = client.send_submission(args.server, args.channel, args.submission_id, args.send) if args.send is not None else \
                     client.get_submission(args.server, args.channel, args.submission_id)
                 print(json.dumps(outcome, ensure_ascii=False), flush=True)
+            # --read is explicit: this CLI displays and follows the live end, unlike a background reader.
+            def acknowledge():
+                if args.read and conversation.position and conversation.position["message"] != "0":
+                    dispatched_epoch = account.epoch
+                    reply = client.acknowledge_read(args.server, args.channel, conversation.position["message"])
+                    print(json.dumps(reply, ensure_ascii=False), flush=True)
+                    if reply["type"] == "result":
+                        account.acknowledge(reply["data"], dispatched_epoch)
+            if not result["data"]["more"]:
+                acknowledge()
             client.socket.settimeout(None)
             try:
                 while True:
-                    applied(client.events.pop(0) if client.events else client.receive())
+                    message = client.events.pop(0) if client.events else client.receive()
+                    applied(message)
+                    if message.get("event") == "conversation.batch" and not message["data"]["more"]:
+                        acknowledge()
             except KeyboardInterrupt:
                 pass
         elif args.account:

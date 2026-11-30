@@ -1,6 +1,6 @@
 # Conversation API
 
-This reference covers the operations currently delivered for SudaGureum 0.5. Discovery, account status/unread/mentions and conversation history subscriptions are available. Sends and read acknowledgements remain in later implementation stages.
+This reference covers the operations currently delivered for SudaGureum 0.5. Discovery, account status/unread/mentions, conversation history and recovery, submission send/lookup and read acknowledgements are available.
 
 ## Sign in and connect
 
@@ -38,8 +38,12 @@ Errors have a stable code:
 | --- | --- | --- |
 | `invalid_request` | Invalid JSON or request envelope, including extra or duplicate fields. | Correct the request. The ID is null when no unambiguous valid ID can be read. |
 | `unknown_operation` | The operation is unavailable. | Use an operation in this reference. |
-| `unavailable` | The catalog could not be read. | Retry while the session remains valid. |
+| `unavailable` | The operation could not complete. | Retry reads while the session is valid; recover a send by lookup. |
 | `conversation_not_found` | The server/channel pair is outside this account's saved catalog. | Refresh discovery and preserve the owning server key. |
+| `invalid_content` | Send text violates the IRC line constraints. | Keep and correct the text before a new attempt. |
+| `submission_conflict` | This attempt ID already belongs to different text. | Keep its saved identity/text and look up the original outcome. |
+| `submission_not_found` | No durable attempt exists for this ID in this conversation. | Retain its text; require an explicit new-attempt decision. |
+| `invalid_read_position` | The displayed message is not in this conversation. | Acknowledge an actual displayed conversation message. |
 
 Unsolicited application events use a distinct form with no request ID:
 
@@ -102,7 +106,7 @@ With no `mentions_before`, the page contains the latest mentions. When `more` is
 
 The existing HTTPS `/read` path wakes account subscriptions after successful progress, including reads made from another tab or session. Already-read acknowledgements succeed without moving the position or emitting an unchanged batch. Unread revision advances after committed incoming messages, new saved channels and actual read progress; reads of snapshots do not advance it. Revisions are process-local and meaningful within `epoch`, independent of the outer per-subscription delivery revision. On an epoch change, replace cached unread state from the fresh account snapshot.
 
-Within the current epoch, compare `unread.revision` with the most recent account snapshot or HTTPS `/read` result's `unread_revision`. Apply counts and mentions together only if the incoming revision is at least that value. An earlier account frame must not restore mentions cleared by a newer read result. Apply a successful read result immediately to its channel's position/count and remove mentions through that position, then let the next full account snapshot fill the page. Associate an outstanding read with the epoch in which it was dispatched and ignore its response after that epoch has changed. `Account.apply` and `Account.acknowledge` in the independent client demonstrate this ordering.
+Within the current epoch, compare `unread.revision` with the most recent account snapshot or read result's `unread_revision`. Apply counts and mentions together only if the incoming revision is at least that value. An earlier account frame must not restore mentions cleared by a newer read result. Apply a successful read result immediately to its channel's position/count and remove mentions through that position, then let the next full account snapshot fill the page. Associate an outstanding read with the epoch in which it was dispatched and ignore its response after that epoch has changed. `Account.apply` and `Account.acknowledge` in the independent client demonstrate this ordering.
 
 `scope` is the existing public cross-tab coordination scope shared by tabs using the same sign-in cookie. Independently signed-in sessions can have different scopes while receiving the same account state. It contains no account name and grants no authentication, subscription or mutation authority. Do not send it as a read/write credential. Complete account snapshots remain private to the authenticated socket.
 
@@ -183,6 +187,19 @@ Both operations return the same data shape. `state` is `pending`, `sent`, `faile
 
 After a lost send reply, reconnect and call `submission.get` using the persisted identity. Never automatically issue another `submission.send` during recovery. Retain text when the lookup is absent, unavailable or `unknown`; let the user decide whether to make a new attempt with a new identity. A result is a local archived outcome, not proof that every IRC peer received it. The independent client's `send_submission` and `get_submission` correlate one request each and never retry a mutation. Its CLI accepts `--send "text" --submission-id <saved-identity>` or `--lookup --submission-id <saved-identity>` together with `--server` and `--channel`.
 
+## Acknowledge displayed reading
+
+Send this command only when the client is visible and following the conversation's live end, after it applies a complete batch and displays the message. A background client or one reading an older passage should keep receiving without acknowledging. The browser requires the last rendered message to be in the visible viewport. The server cannot determine a remote client's visibility; it enforces account, server, channel and real-message ownership for every write.
+
+```json
+{"type":"request","id":"read-request-1","op":"conversation.read","params":{"server":"network-a","channel":"9007199254741011","displayed":"9007199254741020"}}
+{"type":"result","id":"read-request-1","data":{"server":"network-a","channel":"9007199254741011","epoch":"opaque-process-epoch","read_position":"9007199254741020","unread":"0","unread_revision":"19"}}
+```
+
+The three parameters are required strings, with no additional fields. `displayed` must be a positive decimal ID of an archived chat message in this authenticated conversation. Malformed IDs return `invalid_request`; a real-looking boundary outside this conversation returns `invalid_read_position`. An unknown or mismatched server/channel returns `conversation_not_found`. Public account/cross-tab scope tokens never authorize this write and are not accepted as parameters. No conversation subscription is required.
+
+`read_position` is the saved maximum, so repeating an acknowledgement or delivering an older one later cannot move it backward. `unread` counts incoming chat messages remaining after that saved boundary, including arrivals after the displayed message. The result and subsequent account snapshots refer to the same process `epoch` and atomic `unread_revision`. Apply them monotonically using the account ordering above; a delayed result cannot erase a newer count/mention update. Keep the epoch observed when dispatching the command, require the result epoch to match, and ignore it after a process change. A read affects only its channel. Successful advancement wakes account subscriptions, including those in other sessions; identical repeated acknowledgements do not advance the revision. `Client.acknowledge_read` and `Account.acknowledge` demonstrate the wire operation and immediate local application.
+
 ## Transport and lifecycle
 
 The server accepts masked client text frames, continuation frames and interleaved ping, pong and close controls. Fragmented messages are assembled before application dispatch. The total application message limit is 65536 bytes across all fragments, including JSON whitespace. Binary messages close with status 1003. Invalid framing closes with 1002, invalid UTF-8 with 1007 and oversized messages with 1009. JSON or envelope mistakes receive `invalid_request` on an otherwise valid text transport. Ping payloads, including an empty payload, are echoed in pong frames.
@@ -195,7 +212,7 @@ For a normal client shutdown, send a WebSocket close frame with status 1000, rea
 
 Each signed-in live view uses one WSS connection per tab. Server, channel, unread-channel and mention pages follow the account subscription; conversation pages share it with the selected conversation subscription. The initial HTTPS page, older history and exact message links remain available. The browser continues from the rendered page's latest message boundary, applies complete structured batches by stable identity and resumes from its last applied position. It preserves drafts, pending submissions, the visible passage and latest-follow mode during web recovery. Navigating away closes subscriptions; returning through the page cache resumes them.
 
-The browser keeps web reconnect progress separate from IRC connection and collection state. After a failed transport it checks `GET /session` (204 for a current session, 401 otherwise), with a bounded request deadline. A rejected session ends reconnection until sign-in. Connected live views perform no periodic HTTP update reads. Saved server forms refresh over HTTPS only when their account edit token changes. A refresh retries at most twice after its first failure, then offers an explicit retry while preserving unsaved values. Mention views retain their selected older-page boundary on reconnect. The composer and saved-submission lookup use WSS on that same connection. Visible read acknowledgements still use their authenticated HTTPS route in this stage. A failed pending-submission lookup has the same bounded retry budget and then offers a manual result check, retaining its text and ID without another send.
+The browser keeps web reconnect progress separate from IRC connection and collection state. After a failed transport it checks `GET /session` (204 for a current session, 401 otherwise), with a bounded request deadline. A rejected session ends reconnection until sign-in. Connected live views perform no periodic HTTP update reads. Saved server forms refresh over HTTPS only when their account edit token changes. A refresh retries at most twice after its first failure, then offers an explicit retry while preserving unsaved values. Mention views retain their selected older-page boundary on reconnect. The composer and saved-submission lookup use WSS on that same connection. Visible read acknowledgements use `conversation.read` on the same socket. HTTPS action routes remain available for compatible clients and direct regression coverage. A failed pending-submission lookup has the same bounded retry budget and then offers a manual result check, retaining its text and ID without another send.
 
 ## Independent client
 
@@ -207,4 +224,16 @@ python -B Test/wss_client.py https://localhost:44444 --user-id owner
 
 For a local certificate issued by a private CA, add `--ca-file <ca.pem>`. Add `--account` to follow account state, unread counts and mentions, alone or alongside a conversation. Add `--mentions-before <message-id>` to follow an older mention page. Add `--server <key> --channel <id> --position-file <position.json>` to apply a history snapshot and live batches by stable identity, print their envelopes and save the last applied position. Interrupt the client, receive more IRC messages, then run the same command again to sign in and resume. The position file contains no session cookie. Its conversation identifiers should still be treated as private local data. The `Conversation` helper demonstrates applying whole batches; an application retaining rendered history must persist that history consistently with its position.
 
-Run `Test/http_connections.py` against the application for real TLS listener coverage. Build `Test/WebSocketCheck.vcxproj`, then run `Test/conversation_wss.py <executable> --native-check <WebSocketCheck.exe>` for deterministic held-write paging/revocation checks and real TLS history, state and restart recovery. Run `Test/account_wss.py <executable>` for same-socket catalog/status, atomic unread/mention pages, cross-tab reads and reconnects. No browser page is required.
+Run `Test/http_connections.py` against the application for real TLS listener coverage. Build `Test/WebSocketCheck.vcxproj`, then run `Test/conversation_wss.py <executable> --native-check <WebSocketCheck.exe>` for deterministic held-write paging/revocation checks and real TLS history, state and restart recovery. Run `Test/account_wss.py <executable>` for same-socket catalog/status, atomic unread/mention pages, cross-tab reads and reconnects. Run `Test/submission_wss.py <executable>` for sends and lost-result recovery, and `Test/read_wss.py <executable>` for read ownership/order and the worked example below. No browser page is required.
+
+## Worked independent example
+
+[api_worked_example.py](../Test/api_worked_example.py) uses only the operations in this reference and the standard-library client. It signs in, discovers a saved conversation (the first by default), opens account/history subscriptions, sends one saved attempt, looks it up until settled, displays a live peer reply, acknowledges the displayed end and reconnects with its applied position. It also checks a typed unknown-operation response.
+
+```text
+python -B Test/api_worked_example.py https://localhost:44444 --user-id owner --ca-file ca.pem --state-directory private-client-state
+```
+
+Choose a conversation with `--server <key> --channel <id>` when needed. From an independent IRC peer in that channel, send `Reply to the API example` after receiving `Hello from the API example`. The script then reads the displayed end, disconnects briefly and resumes. Use `--resume-delay <seconds> --resume-text "expected offline reply"` to arrange missed messages during that interval. The script prints structured entries and each completed step, but no session cookie or password. Its TLS context validates the supplied CA and hostname.
+
+The private state directory stores exact attempt ID/text and atomically stores applied messages, submission/gap records and their continuation position together. Keep it across interrupted runs: a subsequent invocation looks up the stored attempt and never sends it again. An absent, pending, failed or unknown result keeps that local state for the user's explicit decision. A new intended send uses a separate state directory. `--password-stdin` is available for a parent process to pass one password line through stdin instead of an interactive prompt; do not place passwords in arguments. The TLS fixture runs this exact program, recovers 53 offline entries over multiple batches, then runs it again to verify that its saved attempt is not retransmitted.

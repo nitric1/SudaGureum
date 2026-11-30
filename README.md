@@ -77,6 +77,7 @@ python -B Test/http_connections.py <executable>
 python -B Test/conversation_wss.py <executable> --native-check x64/WebSocketCheck/Release/WebSocketCheck.exe
 python -B Test/account_wss.py <executable>
 python -B Test/submission_wss.py <executable>
+python -B Test/read_wss.py <executable>
 python -B Test/stage1_send.py <executable>
 python -B Test/stage1_echo.py <executable>
 python -B Test/stage2_availability.py <executable>

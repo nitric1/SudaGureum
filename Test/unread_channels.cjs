@@ -2,8 +2,7 @@ const assert = require('node:assert/strict');
 const readline = require('node:readline');
 const {chromium} = require('playwright');
 const {expect: baseExpect} = require('playwright/test');
-const {holdResponse} = require('./hold_response.cjs');
-const {readySocket, lastFrame, replayFrame} = require('./hold_socket.cjs');
+const {watchSocket, readySocket, lastFrame, replayFrame, holdSocketRequest, holdSocketFrame} = require('./hold_socket.cjs');
 const {watchLiveView} = require('./live_view.cjs');
 
 const expect = baseExpect.configure({timeout: 15000});
@@ -43,6 +42,7 @@ async function liveChanges(list, row, first, second) {
     await expect(row(second).getByRole('link')).toHaveText('B & <friends> / #dev');
     await expect(row(second).getByRole('link')).toBeFocused();
     const reader = await list.context().newPage();
+    await watchSocket(reader);
     const oldSnapshot = await lastFrame(list, 'account.open');
     try {
         await reader.goto(origin + '/history?channel=' + second);
@@ -54,23 +54,20 @@ async function liveChanges(list, row, first, second) {
     }
     assert.ok(!(await list.evaluate(() => window.rowChanges)).includes('added'), 'Delayed account snapshot restored a cleared channel');
 
-    const oldRead = await holdResponse(reader, '/read');
+    const oldRead = await holdSocketFrame(reader, 'conversation.read');
     await fixture('message acknowledged by delayed response');
     await oldRead.ready();
-    let allowRead;
-    const gate = new Promise(resolve => { allowRead = resolve; });
-    await reader.route('**/read', async route => { await gate; await route.continue(); }, {times: 1});
+    const nextRead = await holdSocketRequest(reader, 'conversation.read');
     try {
         await fixture('message newer than acknowledgement');
         await expect(row(second).locator('[data-count]')).toHaveAttribute('data-count', '1');
         await watchRows(list, second);
-        await reader.evaluate(() => { window.lateReadApplied = new Promise(resolve => document.addEventListener('sudagureum:unread', resolve, {once: true})); });
         await oldRead.release();
-        await reader.evaluate(() => window.lateReadApplied);
+        await nextRead.ready();
         assert.ok(!(await list.evaluate(() => window.rowChanges)).includes('removed'), 'Delayed read cleared a newer message');
         await expect(row(first).locator('[data-count]')).toHaveAttribute('data-count', '2');
     } finally {
-        allowRead();
+        await nextRead.release();
     }
     await expect(row(second)).toHaveCount(0);
     await reader.goto(origin + '/history?channel=' + first);

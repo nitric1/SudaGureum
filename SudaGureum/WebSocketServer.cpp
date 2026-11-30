@@ -186,6 +186,12 @@ namespace SudaGureum
     void WebSocketConnection::dispatch(const SudaGureumRequest &request)
     {
         if(closing_ || !validSession()) return;
+        if(request.valid_ && request.operation_ == "conversation.read")
+        {
+            try { acknowledgeRead(request); }
+            catch(const std::exception &) { error(request, "unavailable"); }
+            return;
+        }
         if(request.valid_ && (request.operation_ == "submission.send" || request.operation_ == "submission.get"))
         {
             try { submissionRequest(request); }
@@ -303,6 +309,43 @@ namespace SudaGureum
         json.Key("server"); json.String(serverName);
         json.Key("channel"); json.String(std::to_string(channelId));
         submission->writeResult(json);
+        json.EndObject(); result(request, {buffer.GetString(), buffer.GetSize()});
+    }
+
+    void WebSocketConnection::acknowledgeRead(const SudaGureumRequest &request)
+    {
+        rapidjson::Document envelope;
+        if(request.parameters_.empty() || envelope.Parse<rapidjson::kParseIterativeFlag>(request.parameters_.c_str()).HasParseError())
+        { error(request, "invalid_request"); return; }
+        const auto &params = envelope["params"];
+        std::set<std::string> fields;
+        for(auto member = params.MemberBegin(); member != params.MemberEnd(); ++member)
+            if(!fields.emplace(member->name.GetString(), member->name.GetStringLength()).second || !member->value.IsString())
+            { error(request, "invalid_request"); return; }
+        int64_t channelId = 0, displayed = 0;
+        if(fields != std::set<std::string>{"server", "channel", "displayed"} || !params["server"].GetStringLength() ||
+            !counter(params["channel"], channelId) || channelId <= 0 || !counter(params["displayed"], displayed) || displayed <= 0)
+        { error(request, "invalid_request"); return; }
+        const std::string serverName(params["server"].GetString(), params["server"].GetStringLength());
+        auto user = Users::instance().user(session_.userId_);
+        const auto servers = user->servers();
+        const auto server = servers.find(serverName);
+        if(server == servers.end() || server->name_ != serverName ||
+            std::ranges::find(server->catalog_.channels_, channelId, &ChannelRecord::id_) == server->catalog_.channels_.end())
+        { error(request, "conversation_not_found"); return; }
+        if(!validSession()) return;
+        const auto saved = user->archive().acknowledgeRead(serverName, channelId, displayed);
+        if(!saved) { error(request, "invalid_read_position"); return; }
+        const auto &channel = saved->channels_.front();
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+        json.StartObject();
+        json.Key("server"); json.String(serverName);
+        json.Key("channel"); json.String(std::to_string(channel.channelId_));
+        json.Key("epoch"); json.String(processEpoch());
+        json.Key("read_position"); json.String(std::to_string(channel.readPosition_));
+        json.Key("unread"); json.String(std::to_string(channel.count_));
+        json.Key("unread_revision"); json.String(std::to_string(saved->revision_));
         json.EndObject(); result(request, {buffer.GetString(), buffer.GetSize()});
     }
 

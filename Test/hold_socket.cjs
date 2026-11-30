@@ -79,4 +79,27 @@ async function holdSocketFrame(page, name) {
     };
 }
 
-module.exports = {watchSocket, readySocket, lastFrame, replayFrame, holdSocketFrame};
+// Delay one outgoing command before the server sees it. All other traffic stays on the native socket.
+async function holdSocketRequest(page, operation) {
+    await page.evaluate(op => {
+        const probe = window.socketProbe, socket = probe.connections.at(-1);
+        const send = socket.send.bind(socket);
+        probe.pendingRequest = null;
+        socket.send = data => {
+            const request = JSON.parse(data);
+            if (request.op !== op) return send(data);
+            socket.send = send;
+            probe.pendingRequest = {request, forward: () => send(data)};
+        };
+    }, operation);
+    return {
+        ready: () => page.waitForFunction(() => window.socketProbe.pendingRequest?.request).then(handle => handle.jsonValue()),
+        release: () => page.evaluate(() => {
+            const probe = window.socketProbe, pending = probe.pendingRequest;
+            probe.pendingRequest = null;
+            if (pending) pending.forward();
+        })
+    };
+}
+
+module.exports = {watchSocket, readySocket, lastFrame, replayFrame, holdSocketFrame, holdSocketRequest};
