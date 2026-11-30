@@ -1,6 +1,6 @@
 # SudaGureum 0.4 implementation plan
 
-Implement the [0.4 product plan](product-plan-0.4.md) in six stages. Start by protecting both databases and making the configured server a saved profile. Give the user working controls for that profile before enabling a second connection. Build the unread and mention views on the same channel identities and read positions used by history.
+The [0.4 product plan](product-plan-0.4.md) has nine stages. Stages 1–6 cover startup checks, saved server profiles, independent connections, unread channels and mentions. Stages 7–9 extend those profiles with a server password, NickServ identification and ordered startup commands.
 
 Each numbered item delivers one independently verifiable commit. Include the schema, runtime, web and test changes needed for that behavior. Build and verify each commit on its own under the [contributor guidelines](../AGENTS.md). Use the signed-in web interface and an independent IRC peer to check what actually traveled on each connection. Exercise session revocation on every new private read and the existing CSRF protection on every new web mutation.
 
@@ -66,16 +66,39 @@ Version 0.3 checked an existing `Archive.db` before IRC or HTTPS started, but fi
 
    **Verify** with different nicknames and case mappings on A and B. Exercise a delimited nickname, a longer token, an own echo, a nickname used only on the other server, and an IRC-confirmed nick change. Check matches before and after the change, after restart and while a profile is stopped. Open a mention older than one history page, verify the anchor and surrounding messages, then read A to the live end and check that B's unread mentions remain. Extend [irc_identity.py](../Test/irc_identity.py) and the browser history tests.
 
+## Stage 7. Register with a server password
+
+1. **Save and use an optional password per server.** Extend the fresh `ChannelServer` schema and the signed-in add/edit forms. Support keeping, replacing and explicitly clearing the password. Use an opaque revision for conflicting edits from stale tabs; exclude saved secrets from form values, hidden fields and polling responses. Snapshot settings for each attempt. In [IrcClient.cpp](../SudaGureum/IrcClient.cpp), send one redacted `PASS` after transport setup (including TLS verification when enabled) and before either `NICK` or `USER`. Give password refusal (`464`) its own actionable diagnostic and wait for Retry.
+
+   **Verify** using the browser and two IRC fixtures. Inspect the registration order, password omission, refusal, correction, Retry and explicit removal after restart. Edit an unrelated field from a stale tab and verify that it preserves the password. For this and each subsequent archive schema change, update fresh-schema fixtures and keep the preceding schema as a rejection case in [archive_startup.py](../Test/archive_startup.py). Check nonzero exit, file path, untouched databases and sidecars, and no network startup. Move the old archive aside and sign in with the existing account on a fresh archive.
+
+## Stage 8. Identify to NickServ before automatic JOIN
+
+1. **Wait for identification on the registered connection.** Add a separate optional NickServ password and account name to the profile using the same password-edit rules. On `001`, send one private `IDENTIFY` request to NickServ using the selected form. Separate registration from the automatic JOINs currently triggered by [User::onIrcClientConnect](../SudaGureum/User.cpp). With a password set, release those JOINs only after a recognized authentication success for the expected account on this attempt. Document the supported success and refusal replies; ignore unrelated notices. On refusal or a bounded timeout, end the attempt in **Needs attention**. Stop or connection replacement cancels the wait. Treat the request and any reply containing credentials as sensitive before logging or archiving.
+
+   **Verify** password-only and explicit-account identification, an unset password, delayed success, unrelated replies, explicit refusal and timeout. Hold a keyed JOIN until success and count it on the wire. Stop while waiting, deliver the old reply, then reconnect with corrected credentials. Confirm only the new attempt can release its JOINs and B stays usable. Inspect browser responses, diagnostics, logs and history for fixture passwords.
+
+## Stage 9. Run ordered startup commands
+
+1. **Edit and run a per-profile command list.** Add an ordered list to the fresh archive schema and a multiline editor to the server page. Parse one native IRC command per nonblank line, preserving parameters, trailing text and list order. Validate the complete list, including encoded IRC line length and disallowed control characters, before replacing the saved list atomically. Show validation errors by line number. Keep slash aliases and command interpretation out of the chat composer.
+
+   Use the IRC client's write queue after `001` and any required NickServ success. Queue the saved commands in order ahead of automatic JOINs, once per connection attempt. Stop or disconnect discards remaining work for that attempt. A fresh registration starts its own list from the beginning. Send these lines outside the browser chat-submission path and suppress their raw text in logs and diagnostics.
+
+   **Verify** distinct lists on two servers, native parameters with spaces, an invalid middle line preserving the previous list, and clearing a list. Capture the order of NickServ identification, commands and keyed JOINs. Repeat with NickServ disabled. Reload and save in two tabs, interrupt the connection mid-list, then reconnect and restart. Check command counts separately for each attempt, absence of stale writes and absence of command text from logs and outgoing chat history.
+
 ## Release acceptance
 
-Run all seven [product acceptance scenarios](product-plan-0.4.md#acceptance-criteria) on the same x64 Release build with temporary data directories, two local IRC servers, a peer per server and two browser tabs. Run the [existing integration and browser suites](../README.md#testing) with the new checks. Keep matching fixtures current as the archive schema changes and retain incompatible fixtures for rejection tests.
+Run all ten [product acceptance scenarios](product-plan-0.4.md#acceptance-criteria) on the same x64 Release build with temporary data directories, two local IRC servers, a peer per server and two browser tabs. Run the [existing integration and browser suites](../README.md#testing) with the new checks. Keep matching fixtures current as the archive schema changes and retain incompatible fixtures for rejection tests.
 
 | Product criterion | Stages | Evidence |
 | --- | --- | --- |
 | 1. Start from the configuration file | 2, 3 | Initial registration and JOIN, both saved profiles after restart, saved Stop and Leave choices. |
-| 2. Reject an incompatible database | 1, 2, 6 | Both rejection paths, unchanged files, no network startup, fresh archive with the existing account. |
+| 2. Reject an incompatible database | 1, 2, 6–9 | Both rejection paths, unchanged files, no network startup, fresh archive with the existing account. |
 | 3. Route by server and channel | 2, 3 | Two peer transcripts, draft and delayed result on their original channels, working bookmark after rename and endpoint change. |
 | 4. Recover one connection | 3, 4 | Isolated gaps, retry cancellation, corrected registration, keyed rejoin and uninterrupted traffic on the other server. |
 | 5. Catch up from one list | 5 | Distinct counts for two same-named channels, stopped-server history and consistent read progress in both tabs. |
 | 6. Find the right mentions | 6 | Receipt-time nickname matches, context links, preserved results across restart and removal at the channel's read position. |
-| 7. Keep collection independent of the web session | 2–6 | After logout, the old session cannot read private data or mutate profiles, connections, channels or read progress. Both peers' messages sent while signed out appear after sign-in. |
+| 7. Keep collection independent of the web session | 2–9 | After logout, the old session cannot read private data or mutate profiles, connections, channels or read progress. Both peers' messages sent while signed out appear after sign-in. |
+| 8. Register with a server password | 7 | Registration order, password refusal, correction and removal scoped to one profile. |
+| 9. Identify before joining channels | 8 | Both identification forms, delayed keyed JOIN, refusal, timeout and secret handling. |
+| 10. Run the saved command list on its own connection | 9 | Per-server transcripts, authentication and JOIN ordering, one list per attempt, edits and clearing across restart. |

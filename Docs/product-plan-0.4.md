@@ -27,6 +27,20 @@ Server profiles, connection diagnostics, unread and mention views, and all chann
 
 A new channel JOIN may omit its target only when the account has exactly one saved server. With multiple saved servers, select the target explicitly, even if only one is connected.
 
+## Server authentication and startup commands
+
+From the signed-in Servers page, the user can configure the following optional settings independently for each profile, including the profile seeded from the configuration file. A fresh profile starts with both passwords unset and an empty command list. Saving changes applies them on the next connection attempt. The current connection continues running.
+
+| Setting | Behavior |
+| --- | --- |
+| Server password | Send the password with IRC `PASS` before `NICK` and `USER`. If the server refuses the password, show **Needs attention** on that profile so the user can correct it and select Retry. |
+| NickServ password and optional account name | After the server welcomes the client, identify to NickServ. With an account name, send `IDENTIFY <account> <password>`; otherwise use the password-only form for the current nickname. Wait for confirmation before running startup commands or restoring channel memberships. On refusal or timeout, show **Needs attention** with a reason. |
+| Startup commands | Accept one native IRC command per line, in execution order, such as `MODE MyNick +i`. Send the list once per successful registration, after any configured NickServ identification and before automatic JOINs. Each reconnect runs the saved list again. The chat composer continues to send ordinary channel messages. |
+
+For each password the server form shows whether a value is set and offers replacement or removal. Leaving the field blank keeps the saved value. Keep password values out of web responses and keep credentials and startup command text out of diagnostic messages, application logs and outgoing chat history.
+
+Store these settings in `Archive.db` under the profile's existing identity. Earlier 0.4 archive schemas may be incompatible. The startup rejection and fresh-archive procedure above apply to those files as well.
+
 ## Acceptance criteria
 
 Use two independent local IRC servers, a peer on each, and two browser tabs signed in to the same account.
@@ -38,3 +52,6 @@ Use two independent local IRC servers, a peer on each, and two browser tabs sign
 5. **Catch up from one list.** With the browser closed, receive two messages in A's `#dev` and three in B's `#dev`. Open the unread view and verify two separately labeled rows with counts of two and three. Stop B and open its latest history. Its row clears in both tabs, its messages remain readable, and A still shows two unread.
 6. **Find the right mentions.** Use different nicknames on A and B. Address each nickname on its own server, then use A's nickname on B and embed B's nickname in a longer word. Only the first two messages appear in the mention view. Change the nickname on A and address its new nickname. Verify that both of A's mentions remain discoverable until read, that each link opens the right message, and that catching up on A leaves B's mention unread.
 7. **Keep collection independent of the web session.** Sign out from one tab. Verify the expired session in the other tab cannot read profiles, history or mentions, edit a profile, connect or stop a server, or send a message. Receive a message on each connected server while signed out and verify both are available in their respective conversations after sign-in.
+8. **Register with a server password.** Configure a password on A and leave B's unset. Observe one `PASS` before A's registration and none on B. Refuse A's password, replace it in the browser and retry. Verify that A connects, B keeps collecting, and a later explicit removal persists across restart.
+9. **Identify before joining channels.** Delay A's NickServ confirmation after registration. Its saved keyed channel must wait while B joins normally. Confirm the expected account and observe one keyed JOIN. Repeat with a refusal and a missing reply; A must explain the failure and wait for user action. Check that neither password appears in responses, history or logs.
+10. **Run the saved command list on its own connection.** Save two distinguishable commands on A and a different list on B. Observe the exact order on each IRC connection, between authentication and automatic JOINs. Refresh the page and edit A's list while connected. Only A's next registration runs the edited list, once. Clear the list, restart, and verify A still restores its channels.
