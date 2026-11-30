@@ -354,7 +354,7 @@ namespace SudaGureum
   const focusedName = (server, channel) => lockName('focus:' + JSON.stringify([server, channel]));
   const updateFocus = () => {
     const form = document.getElementById('composer');
-    const active = initialized && !disposed && online && form && document.visibilityState === 'visible' && document.hasFocus();
+    const active = initialized && !disposed && form && document.visibilityState === 'visible' && document.hasFocus();
     const name = active ? focusedName(form.dataset.server, form.elements.channel.value) : null;
     if (active && focusLease?.name === name) return;
     if (focusLease) { focusLease.release(); focusLease = null; }

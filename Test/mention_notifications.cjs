@@ -83,9 +83,18 @@ async function run() {
         const focusedUnread = await b.evaluate(() => fetch('/mentions', {cache: 'no-store'}).then(response => response.text()));
         assert.ok(focusedUnread.includes('focused-suppressed'),
             'Focus suppression was tested only after a live-end read had already cleared the mention');
+        await a.evaluate(() => {
+            window.socketProbe.outage = true;
+            window.socketProbe.connections.at(-1).close();
+        });
+        await expect(a.locator('#live-status')).toContainText('Reconnecting');
+        const [whileFocused] = await send(0, 'focused-during-outage');
+        await expect.poll(() => b.evaluate(() => window.socketProbe.latest['mentions.since']?.data.through)).toBe(whileFocused);
         await send(1, 'same-name-other-network');
         await expect.poll(() => notifications.length).toBe(1);
         assert.match(notifications[0].body, /same-name-other-network/);
+        await a.evaluate(() => { window.socketProbe.outage = false; window.dispatchEvent(new Event('online')); });
+        await expect(a.locator('#new-messages')).toHaveText('New messages (2)');
         const target = notifications[0], targetMessage = target.tag.split(':').at(-1);
         assert.ok(BigInt(targetMessage) > 2n ** 53n, 'Fixture did not exercise lossless IDs');
         await target.page.evaluate(tag => {
