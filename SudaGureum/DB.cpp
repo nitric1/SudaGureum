@@ -779,8 +779,43 @@ namespace SudaGureum
         SQLite::Transaction transaction(db_);
         AccountUnreadSnapshot snapshot{{unreadRevision_, readUnreadCounts(userId, std::nullopt)},
             readUnreadMentions(userId, count, beforeId)};
+        SQLite::Statement boundary(db_, "SELECT COALESCE(MAX(idx), 0) FROM Log WHERE userId = ?");
+        boundary.bind(1, userId); boundary.executeStep(); snapshot.mentionThrough_ = boundary.getColumn(0).getInt64();
         transaction.commit();
         return snapshot;
+    }
+
+    MentionChanges ArchiveDB::mentionChanges(const std::string &userId, size_t count, std::optional<int64_t> afterId)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        SQLite::Transaction transaction(db_);
+        MentionChanges changes;
+        SQLite::Statement boundary(db_, "SELECT COALESCE(MAX(idx), 0) FROM Log WHERE userId = ?");
+        boundary.bind(1, userId); boundary.executeStep(); changes.through_ = boundary.getColumn(0).getInt64();
+        if(afterId && count)
+        {
+            count = std::min(count, size_t(100));
+            SQLite::Statement query(db_, "SELECT message.idx, saved.idx, saved.serverName, saved.channel,"
+                " message.nickname, message.message FROM Log message JOIN Channel saved"
+                " ON saved.userId = message.userId AND saved.serverName = message.serverName AND saved.channel = message.channel"
+                " JOIN ChannelServer profile ON profile.userId = saved.userId AND profile.serverName = saved.serverName"
+                " WHERE message.userId = ? AND message.mention = 1 AND message.incoming = 1 AND message.logType = 5"
+                " AND message.idx > ?"
+                " AND NOT EXISTS (SELECT 1 FROM OutgoingSubmission outgoing WHERE outgoing.userId = message.userId"
+                " AND outgoing.serverName = message.serverName AND outgoing.channel = message.channel AND outgoing.archiveId = message.idx)"
+                " ORDER BY message.idx LIMIT ?");
+            query.bind(1, userId); query.bind(2, *afterId); query.bind(3, static_cast<int64_t>(count + 1));
+            while(query.executeStep())
+            {
+                if(changes.mentions_.size() == count) { changes.more_ = true; break; }
+                changes.mentions_.push_back({query.getColumn(0).getInt64(), query.getColumn(1).getInt64(),
+                    query.getColumn(2).getString(), query.getColumn(3).getString(), query.getColumn(4).getString(),
+                    query.getColumn(5).getString()});
+            }
+            if(changes.more_) changes.through_ = changes.mentions_.back().id_;
+        }
+        transaction.commit();
+        return changes;
     }
 
     MentionSnapshot ArchiveDB::readUnreadMentions(const std::string &userId, size_t count, std::optional<int64_t> beforeId)

@@ -52,6 +52,14 @@ namespace SudaGureum
     {
         UnreadSnapshot unread_;
         MentionSnapshot mentions_;
+        int64_t mentionThrough_ = 0;
+    };
+
+    struct MentionChanges
+    {
+        int64_t through_ = 0;
+        bool more_ = false;
+        std::vector<Mention> mentions_;
     };
 
     struct Submission
@@ -160,6 +168,7 @@ namespace SudaGureum
         UnreadSnapshot unreadCounts();
         MentionSnapshot unreadMentions(size_t lines, std::optional<int64_t> beforeId = std::nullopt);
         AccountUnreadSnapshot unreadState(size_t lines, std::optional<int64_t> beforeId = std::nullopt);
+        MentionChanges mentionChanges(size_t lines, std::optional<int64_t> afterId);
         std::optional<UnreadSnapshot> acknowledgeRead(const std::string &serverName, int64_t channelId, int64_t displayedId);
         std::vector<LogLine> read(const std::string &serverName, const std::string &channel,
             std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end);

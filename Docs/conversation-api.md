@@ -1,6 +1,6 @@
 # Conversation API
 
-This reference covers the operations currently delivered for SudaGureum 0.5. Discovery, account status/unread/mentions, conversation history and recovery, submission send/lookup and read acknowledgements are available.
+This reference covers the operations currently delivered for SudaGureum 0.5. Discovery, account status/unread/mentions, conversation history and recovery, submission send/lookup, read acknowledgements and bounded mention recovery are available.
 
 ## Sign in and connect
 
@@ -89,7 +89,7 @@ Install one account subscription per socket, independently of its selected conve
 The result and `account.batch` event data share this shape:
 
 ```json
-{"generation":"account-view-1","scope":"opaque-public-account-scope","epoch":"opaque-process-epoch","revision":"1","state":{"servers":[{"key":"network-a","name":"Work","label":"Work","edit_revision":"opaque-edit-token","desired_connection":true,"connection":{"state":"connected","diagnostic":"","retry_eligible":false,"retry_token":""},"channels":[{"id":"9007199254741011","name":"#dev","desired_membership":true,"membership":{"state":"joined","reason":""}}]}],"unread":{"revision":"12","channels":[{"channel":"9007199254741011","read_position":"9007199254741019","count":"1"}]},"mentions":{"revision":"12","before":null,"more":false,"entries":[{"message":"9007199254741020","server":"network-a","channel":"9007199254741011","sender":"Alice","text":"Hello, Collector","target":"/history?channel=9007199254741011&message=9007199254741020#message-9007199254741020"}]}}}
+{"generation":"account-view-1","scope":"opaque-public-account-scope","notification_scope":"opaque-public-notification-scope","epoch":"opaque-process-epoch","revision":"1","state":{"mention_through":"9007199254741020","servers":[{"key":"network-a","name":"Work","label":"Work","edit_revision":"opaque-edit-token","desired_connection":true,"connection":{"state":"connected","diagnostic":"","retry_eligible":false,"retry_token":""},"channels":[{"id":"9007199254741011","name":"#dev","desired_membership":true,"membership":{"state":"joined","reason":""}}]}],"unread":{"revision":"12","channels":[{"channel":"9007199254741011","read_position":"9007199254741019","count":"1"}]},"mentions":{"revision":"12","before":null,"more":false,"entries":[{"message":"9007199254741020","server":"network-a","channel":"9007199254741011","sender":"Alice","text":"Hello, Collector","target":"/history?channel=9007199254741011&message=9007199254741020#message-9007199254741020"}]}}}
 ```
 
 Replace the complete `state` after applying a batch, subject to the unread revision rule below. Preserve server keys and channel IDs. `name` is the saved display name; `label` disambiguates duplicate names as on the Servers page. Channel membership uses the conversation state names. Connection state is `stopped`, `connecting`, `connected`, `waiting_to_retry` or `needs_attention`; `diagnostic` is public plain text. Retry eligibility and its opaque `retry_token` can populate the existing authenticated HTTPS `/server/retry` form, which still requires CSRF protection. They are not authorization. Automatic retry timing is not exposed by the existing Servers view.
@@ -109,6 +109,22 @@ The existing HTTPS `/read` path wakes account subscriptions after successful pro
 Within the current epoch, compare `unread.revision` with the most recent account snapshot or read result's `unread_revision`. Apply counts and mentions together only if the incoming revision is at least that value. An earlier account frame must not restore mentions cleared by a newer read result. Apply a successful read result immediately to its channel's position/count and remove mentions through that position, then let the next full account snapshot fill the page. Associate an outstanding read with the epoch in which it was dispatched and ignore its response after that epoch has changed. `Account.apply` and `Account.acknowledge` in the independent client demonstrate this ordering.
 
 `scope` is the existing public cross-tab coordination scope shared by tabs using the same sign-in cookie. Independently signed-in sessions can have different scopes while receiving the same account state. It contains no account name and grants no authentication, subscription or mutation authority. Do not send it as a read/write credential. Complete account snapshots remain private to the authenticated socket.
+
+### Recover new mentions for open-browser notifications
+
+Every account batch also includes `notification_scope`, an opaque public identity derived from the authenticated account and stable across its sign-ins on this origin. It coordinates browser-local preferences and claims and grants no authority. `state.mention_through` is the account's current archive message boundary, including when `mentions_before` selects an older page or no unread mentions remain. It is a decimal string and changes wake the existing account subscription; clients need no update polling.
+
+`mentions.since` reads an ascending page independently of the displayed mention page:
+
+```json
+{"type":"request","id":"notification-page","op":"mentions.since","params":{"after":"9007199254741019"}}
+```
+
+The result contains `through`, `more` and `entries`. Each entry has the same `message`, `server`, `channel`, `sender`, `text` and `target` fields as account mentions. At most 50 incoming receipt-time mentions are returned, strictly after `after`. Account ownership, saved-channel eligibility and outgoing-echo exclusions are identical to the mention list. Saved read positions do not filter this receipt feed: a visible unfocused window or independent client can acknowledge a new mention before an open notification client recovers it. Only a focused visible conversation suppresses the bundled browser's notification. Apply the page before saving `through`, then request the next page from it while `more` is true. A final `through` can advance past non-mention archive entries. Decimal boundaries must be nonnegative signed-64-bit strings; extra or malformed parameters receive `invalid_request`.
+
+Send `params:{}` to obtain only the current `through` with an empty `entries` array and `more:false`. Use this baseline on explicit opt-in, so permission approval does not announce earlier mentions. A still-open browser group retains its applied boundary through socket reconnect and tab handover and drains every page on recovery. When every tab has closed, a new group establishes a fresh baseline from its initial account snapshot; mentions collected during the absence remain in the signed-in list without historic notifications. No service worker, Web Push subscription or database migration is involved.
+
+The bundled browser coordinates exact server/channel focus with lifetime Web Locks and commits a browser-local IndexedDB claim before each native notification call. This gives at most one invocation per archive message across participating tabs and reconnects, including messages suppressed because a focused visible tab already displays that conversation. A crash after the claim can lose a notification, while the archived mention remains available. Enabling requires an explicit permission gesture. Disabled, unavailable, denied or revoked permission falls back to the mention view. Logout/expiry ends native delivery with the authenticated connection. Clicking a notification navigates to its exact HTTPS message target.
 
 ## Open and follow a conversation
 

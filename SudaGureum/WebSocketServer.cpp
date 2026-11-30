@@ -4,6 +4,7 @@
 #include "Default.h"
 #include "Log.h"
 #include "User.h"
+#include "Utility.h"
 
 namespace SudaGureum
 {
@@ -186,6 +187,12 @@ namespace SudaGureum
     void WebSocketConnection::dispatch(const SudaGureumRequest &request)
     {
         if(closing_ || !validSession()) return;
+        if(request.valid_ && request.operation_ == "mentions.since")
+        {
+            try { mentionRequest(request); }
+            catch(const std::exception &) { error(request, "unavailable"); }
+            return;
+        }
         if(request.valid_ && request.operation_ == "conversation.read")
         {
             try { acknowledgeRead(request); }
@@ -485,6 +492,36 @@ namespace SudaGureum
         accountDirty_ = false;
     }
 
+    void WebSocketConnection::mentionRequest(const SudaGureumRequest &request)
+    {
+        rapidjson::Document envelope;
+        if(request.parameters_.empty() || envelope.Parse<rapidjson::kParseIterativeFlag>(request.parameters_.c_str()).HasParseError())
+        { error(request, "invalid_request"); return; }
+        const auto &params = envelope["params"];
+        std::optional<int64_t> after;
+        if(params.MemberCount())
+        {
+            int64_t id;
+            if(params.MemberCount() != 1 || !params.HasMember("after") || !counter(params["after"], id))
+            { error(request, "invalid_request"); return; }
+            after = id;
+        }
+        const auto changes = Users::instance().user(session_.userId_)->archive().mentionChanges(BatchSize, after);
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+        json.StartObject(); json.Key("through"); json.String(std::to_string(changes.through_));
+        json.Key("more"); json.Bool(changes.more_); json.Key("entries"); json.StartArray();
+        for(const auto &mention : changes.mentions_)
+        {
+            json.StartObject(); json.Key("message"); json.String(std::to_string(mention.id_));
+            json.Key("server"); json.String(mention.serverName_); json.Key("channel"); json.String(std::to_string(mention.channelId_));
+            json.Key("sender"); json.String(mention.nickname_); json.Key("text"); json.String(mention.message_);
+            json.Key("target"); json.String(std::format("/history?channel={}&message={}#message-{}", mention.channelId_, mention.id_, mention.id_));
+            json.EndObject();
+        }
+        json.EndArray(); json.EndObject(); result(request, {buffer.GetString(), buffer.GetSize()});
+    }
+
     void WebSocketConnection::openAccount(const SudaGureumRequest &request)
     {
         rapidjson::Document envelope;
@@ -566,6 +603,7 @@ namespace SudaGureum
         }
         json.EndArray();
         const auto unread = user_->archive().unreadState(BatchSize, mentionsBefore_);
+        json.Key("mention_through"); json.String(std::to_string(unread.mentionThrough_));
         json.Key("unread"); json.StartObject();
         json.Key("revision"); json.String(std::to_string(unread.unread_.revision_));
         json.Key("channels"); json.StartArray();
@@ -598,6 +636,8 @@ namespace SudaGureum
         rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
         json.StartObject(); json.Key("generation"); json.String(accountGeneration_);
         json.Key("scope"); json.String(session_.unreadScope_);
+        const auto notificationIdentity = std::string("SudaGureum notifications:") + session_.userId_;
+        json.Key("notification_scope"); json.String(hashSha1ToHexString({notificationIdentity.begin(), notificationIdentity.end()}));
         json.Key("epoch"); json.String(processEpoch()); json.Key("revision"); json.String(std::to_string(++accountRevision_));
         json.Key("state"); json.RawValue(state.data(), state.size(), rapidjson::kObjectType); json.EndObject();
         return {buffer.GetString(), buffer.GetSize()};

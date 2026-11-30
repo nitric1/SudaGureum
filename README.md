@@ -41,6 +41,8 @@ Startup checks existing account and archive schemas before opening IRC or HTTPS.
 
 Authenticated WSS account and conversation subscriptions are available at `/ws`. See the [client reference](Docs/conversation-api.md) for the protocol and independent Python client.
 
+Signed-in live pages offer opt-in mention notifications while a tab is open. They require a secure browser context with Notifications, IndexedDB and Web Locks support. The preference is saved for this account in the browser profile; blocked permission or unavailable coordination leaves the Unread mentions page usable. No browser push service is required, and closed tabs do not receive notifications.
+
 ## Testing
 
 Integration tests require Python 3, OpenSSL on PATH, and an unused HTTPS port 44444. They use temporary data directories and local IRC fixtures. Run them sequentially:
@@ -126,6 +128,7 @@ python -B Test/channel_topic.py <executable> --browser-channel chrome
 python -B Test/channel_unread.py <executable> --browser-channel chrome
 python -B Test/unread_channels.py <executable> --browser-channel chrome
 python -B Test/mentions.py <executable> --browser-channel chrome
+python -B Test/mention_notifications.py <executable> --browser-channel chrome
 ```
 
 ## Plans

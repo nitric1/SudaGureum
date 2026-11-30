@@ -30,6 +30,7 @@ namespace SudaGureum
         void openAccount(const SudaGureumRequest &request);
         void submissionRequest(const SudaGureumRequest &request);
         void acknowledgeRead(const SudaGureumRequest &request);
+        void mentionRequest(const SudaGureumRequest &request);
         void clearAccount();
         void pumpSubscriptions();
         void pumpAccount();

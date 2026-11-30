@@ -27,6 +27,7 @@ namespace SudaGureum
         MentionSnapshot unreadMentions(const std::string &userId, size_t count,
             std::optional<int64_t> beforeId = std::nullopt);
         AccountUnreadSnapshot unreadState(const std::string &userId, size_t count, std::optional<int64_t> beforeId);
+        MentionChanges mentionChanges(const std::string &userId, size_t count, std::optional<int64_t> afterId);
         std::optional<UnreadSnapshot> acknowledgeRead(const std::string &userId, const std::string &serverName,
             int64_t channelId, int64_t displayedId, bool &advanced);
         std::vector<LogLine> fetchLogs(const std::string &userId, const std::string &serverName, const std::string &channel,

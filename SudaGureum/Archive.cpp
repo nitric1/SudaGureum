@@ -110,6 +110,11 @@ namespace SudaGureum
         return ArchiveDB::instance().unreadState(userId_, lines, beforeId);
     }
 
+    MentionChanges Archive::mentionChanges(size_t lines, std::optional<int64_t> afterId)
+    {
+        return ArchiveDB::instance().mentionChanges(userId_, lines, afterId);
+    }
+
     // [begin, end)
     std::vector<LogLine> Archive::read(const std::string &serverName, const std::string &channel,
         std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end)
