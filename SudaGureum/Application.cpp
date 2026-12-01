@@ -151,83 +151,6 @@ namespace SudaGureum
                 membership.state_ == User::MembershipInfo::Refused || membership.state_ == User::MembershipInfo::Stopped;
         }
 
-        TemplateData unreadRowData(const User::Server &server, const ChannelRecord &channel, int64_t unread)
-        {
-            TemplateData view("server_key", server.name_);
-            view.set("server_label", server.label_);
-            view.set("channel_id", std::to_string(channel.id_));
-            view.set("channel_name", channel.channel_);
-            view.set("history_url", historyUrl(channel.id_));
-            view.set("unread", std::to_string(unread));
-            return view;
-        }
-
-        struct UnreadListRow
-        {
-            ChannelUnread unread_;
-            TemplateData view_;
-        };
-
-        std::vector<UnreadListRow> unreadListRows(const User::ServerSet &servers, const UnreadSnapshot &snapshot)
-        {
-            std::unordered_map<int64_t, const ChannelUnread *> counts;
-            for(const auto &unread : snapshot.channels_)
-                if(unread.count_ > 0) counts.emplace(unread.channelId_, &unread);
-            std::vector<UnreadListRow> rows;
-            rows.reserve(counts.size());
-            for(const auto &server : servers)
-            {
-                for(const auto &channel : server.catalog_.channels_)
-                {
-                    const auto count = counts.find(channel.id_);
-                    if(count != counts.end())
-                        rows.push_back({*count->second, unreadRowData(server, channel, count->second->count_)});
-                }
-            }
-            return rows;
-        }
-
-        TemplateData unreadListData(User &user, const UserContext &context)
-        {
-            TemplateData view("user_id", context.userId());
-            view.set("unread_scope", context.unreadScope());
-            const auto snapshot = user.archive().unreadCounts();
-            view.set("unread_revision", std::to_string(snapshot.revision_));
-            const auto unreadRows = unreadListRows(user.servers(), snapshot);
-            TemplateData rows(TemplateData::type::list);
-            for(const auto &row : unreadRows) rows.push_back(row.view_);
-            view.set("channels", rows);
-            view.set("has_unread", !unreadRows.empty());
-            return view;
-        }
-
-        void writeUnreadListSnapshot(rapidjson::Writer<rapidjson::StringBuffer> &json, User &user,
-            const UserContext &context, const UnreadSnapshot &snapshot, const WebTemplates &templates)
-        {
-            const auto servers = user.servers();
-            json.Key("unread_scope"); json.String(context.unreadScope());
-            json.Key("unread_revision"); json.String(std::to_string(snapshot.revision_));
-            json.Key("channels"); json.StartArray();
-            for(const auto &row : unreadListRows(servers, snapshot))
-            {
-                json.StartObject();
-                json.Key("channel"); json.String(std::to_string(row.unread_.channelId_));
-                json.Key("read_position"); json.String(std::to_string(row.unread_.readPosition_));
-                json.Key("unread"); json.String(std::to_string(row.unread_.count_));
-                json.Key("row_html"); json.String(templates.render("unread_row", row.view_));
-                json.EndObject();
-            }
-            json.EndArray();
-            json.Key("server_names"); json.StartArray();
-            for(const auto &server : servers)
-            {
-                json.StartObject();
-                writeServerLabel(json, server);
-                json.EndObject();
-            }
-            json.EndArray();
-        }
-
         bool mentionList(const HttpRequest &request, HttpResponse &response, const WebTemplates &templates, bool updates)
         {
             if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
@@ -698,53 +621,6 @@ namespace SudaGureum
             [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response) { return mentionList(request, response, templates, false); });
         server.registerResourceProcessor("/mentions/updates",
             [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response) { return mentionList(request, response, templates, true); });
-        server.registerResourceProcessor("/unread-channels",
-            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
-            {
-                if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
-                UserContext context;
-                if(!context.authorize(sessionKeyFromRequest(request)))
-                {
-                    redirect(response, templates, "/login"); return true;
-                }
-                if(!request.queries_.empty())
-                {
-                    feedbackResponse(response, templates, 400, "This unread channel list link is invalid."); return true;
-                }
-                auto user = Users::instance().user(context.userId());
-                templateResponse(response, templates, 200, "unread_channels", unreadListData(*user, context));
-                response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self';"
-                    " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
-                return true;
-            });
-        server.registerResourceProcessor("/unread-channels/updates",
-            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
-            {
-                if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
-                UserContext context;
-                if(!context.authorize(sessionKeyFromRequest(request)))
-                {
-                    jsonErrorResponse(response, 401, "Sign in to continue."); return true;
-                }
-                if(!request.queries_.empty())
-                {
-                    jsonErrorResponse(response, 400, "This unread channel list link is invalid."); return true;
-                }
-                try
-                {
-                    auto user = Users::instance().user(context.userId());
-                    const auto snapshot = user->archive().unreadCounts();
-                    rapidjson::StringBuffer buffer;
-                    rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
-                    json.StartObject();
-                    writeUnreadListSnapshot(json, *user, context, snapshot, templates);
-                    json.Key("error"); json.String(""); json.EndObject();
-                    jsonResponse(response, 200, {buffer.GetString(), buffer.GetSize()});
-                }
-                catch(const std::exception &)
-                { jsonErrorResponse(response, 503, "Unread channels are temporarily unavailable."); }
-                return true;
-            });
         registerUnreadRoutes(server, templates);
         server.registerResourceProcessor("/read",
             [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
