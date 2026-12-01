@@ -25,6 +25,17 @@ namespace SudaGureum
         };
     }
 
+    std::filesystem::path webResourceDirectory(const std::optional<std::string> &setting)
+    {
+        if(!setting || setting->empty())
+            throw std::invalid_argument("Missing or empty web_path: select the web resource directory");
+        const std::filesystem::path directory = std::u8string(setting->begin(), setting->end());
+        std::error_code error;
+        if(!std::filesystem::is_directory(directory, error))
+            throw std::runtime_error("Invalid web_path directory: " + *setting);
+        return directory;
+    }
+
     WebAssets loadWebAssets(const std::filesystem::path &directory)
     {
         WebAssets assets;

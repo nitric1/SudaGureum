@@ -2,29 +2,18 @@
 
 #include "Application.h"
 
-#include "Archive.h"
 #include "Configure.h"
-#include "Default.h"
 #include "DB.h"
+#include "HttpServer.h"
 #include "IrcClient.h"
 #include "Log.h"
 #include "SCrypt.h"
 #include "Session.h"
 #include "User.h"
 #include "Utility.h"
-#include "HttpServer.h"
 #include "WebAssets.h"
-#include "WebChannelRoutes.h"
-#include "WebConversation.h"
-#include "WebHistoryRoutes.h"
-#include "WebMentionRoutes.h"
-#include "WebRequests.h"
-#include "WebResponses.h"
-#include "WebSendRoutes.h"
-#include "WebServerRoutes.h"
-#include "WebSessionRoutes.h"
+#include "WebRoutes.h"
 #include "WebTemplates.h"
-#include "WebUnreadRoutes.h"
 
 namespace SudaGureum
 {
@@ -35,28 +24,6 @@ namespace SudaGureum
 
     namespace
     {
-        std::filesystem::path webDirectory()
-        {
-            const auto setting = Configure::instance().get("web_path");
-            if(!setting || setting->empty())
-                throw std::invalid_argument("Missing or empty web_path: select the web resource directory");
-            const std::filesystem::path directory = std::u8string(setting->begin(), setting->end());
-            std::error_code error;
-            if(!std::filesystem::is_directory(directory, error))
-                throw std::runtime_error("Invalid web_path directory: " + *setting);
-            return directory;
-        }
-
-        void writeTopic(rapidjson::Writer<rapidjson::StringBuffer> &json, const User::TopicInfo &topic)
-        {
-            json.StartObject();
-            json.Key("state"); json.String(HistoryView::topicState(topic));
-            json.Key("text");
-            if(topic.text_) json.String(*topic.text_); else json.Null();
-            json.Key("revision"); json.String(std::to_string(topic.revision_));
-            json.EndObject();
-        }
-
         std::string readPassword(const char *prompt)
         {
             std::cout << prompt << std::flush;
@@ -217,8 +184,6 @@ namespace SudaGureum
         }
     }
 
-    static void registerHttpResourceProcessors(HttpServer &server, const WebAssets &webAssets, const WebTemplates &templates);
-
     int Application::run(int argc, native_char_t **argv)
     {
         UserEntry userEntry;
@@ -281,7 +246,7 @@ namespace SudaGureum
             if(vm.find("setup-account") != vm.end())
                 return setupAccount(userEntry.userId_);
 
-            const auto directory = webDirectory();
+            const auto directory = webResourceDirectory(Configure::instance().get("web_path"));
             webAssets = loadWebAssets(directory);
             templates = std::make_unique<WebTemplates>(directory);
             daemonized_ = (vm.find("daemon") != vm.end());
@@ -302,7 +267,7 @@ namespace SudaGureum
             UserSessions::instance().setLifetime(std::chrono::seconds(
                 Configure::instance().getAs<int64_t>("web_session_lifetime_sec", 86400)));
             HttpServer server(44444, true);
-            registerHttpResourceProcessors(server, webAssets, *templates);
+            registerWebRoutes(server, webAssets, *templates);
 
             Users::instance().load(pool, userEntry);
 
@@ -326,117 +291,5 @@ namespace SudaGureum
         }
 
         return EXIT_SUCCESS;
-    }
-
-    static void registerHttpResourceProcessors(HttpServer &server, const WebAssets &webAssets, const WebTemplates &templates)
-    {
-        registerWebAssets(server, webAssets, templates);
-        registerWebSessionRoutes(server, templates);
-        registerServerRoutes(server, templates);
-        registerChannelRoutes(server, templates);
-        registerUnreadRoutes(server, templates);
-        registerMentionRoutes(server, templates);
-        registerSendRoutes(server, templates);
-        server.registerResourceProcessor("/updates",
-            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
-            {
-                if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
-                UserContext context;
-                if(!context.authorize(sessionKeyFromRequest(request)))
-                {
-                    jsonErrorResponse(response, 401, "Sign in to continue."); return true;
-                }
-                int64_t after = 0, revision = 0, collectionAfter = 0, knownThrough = 0, knownServers = 0;
-                std::string pending;
-                bool valid = request.queries_.contains("after") && request.queries_.contains("revision") &&
-                    onlyParameters(request.queries_, {"channel", "after", "revision", "collection_after", "pending", "known_through", "known_servers"}) &&
-                    knownBoundary(request.queries_, "known_through", knownThrough) &&
-                    knownBoundary(request.queries_, "known_servers", knownServers);
-                for(const auto &[key, value] : request.queries_)
-                {
-                    if(key == "channel" || key == "known_through" || key == "known_servers") continue;
-                    if(key == "pending") { pending = value; valid = valid && Submission::validId(value); }
-                    else if(key == "after" || key == "revision" || key == "collection_after")
-                    {
-                        auto &number = key == "after" ? after : key == "revision" ? revision : collectionAfter;
-                        valid = valid && knownBoundary(request.queries_, key, number);
-                    }
-                    else valid = false;
-                }
-                if(!valid)
-                {
-                    jsonErrorResponse(response, 400, "Invalid history cursor."); return true;
-                }
-                try
-                {
-                    auto user = Users::instance().user(context.userId());
-                    const auto conversation = resolveJsonConversation(*user, request.queries_, response);
-                    if(!conversation) return true;
-                    const auto &server = conversation->server_;
-                    const auto &channel = conversation->channel_.channel_;
-                    constexpr size_t pageSize = 100;
-                    auto messages = user->archive().readLaterMessages(server.name_, channel, after, pageSize + 1);
-                    const auto more = messages.size() > pageSize;
-                    if(more) messages.pop_back();
-                    auto changes = user->submissionChanges(server.name_, channel, revision, pageSize);
-                    const auto pendingResult = pending.empty() ? std::optional<Submission>{} : user->submission(server.name_, channel, pending);
-                    if(pendingResult)
-                    {
-                        auto found = std::ranges::find(changes.submissions_, pending, &Submission::id_);
-                        if(found == changes.submissions_.end()) changes.submissions_.push_back(*pendingResult);
-                        else *found = *pendingResult;
-                    }
-                    rapidjson::StringBuffer buffer;
-                    rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
-                    json.StartObject();
-                    json.Key("channel"); json.String(std::to_string(conversation->channel_.id_));
-                    writeUnreadSnapshot(json, *user, context, user->archive().unreadCounts(), knownThrough, templates);
-                    writeServerNames(json, *user, context, templates, knownServers);
-                    json.Key("topic"); writeTopic(json, user->topicInfo(server.name_, channel));
-                    json.Key("messages"); json.StartArray();
-                    for(const auto &message : messages)
-                    {
-                        json.StartObject(); json.Key("id"); json.String(std::to_string(message.id_));
-                        json.Key("html"); json.String(templates.render("history_row", HistoryView::historyRowData(message))); json.EndObject();
-                    }
-                    json.EndArray();
-                    json.Key("cursor"); json.String(std::to_string(messages.empty() ? after : messages.back().id_));
-                    json.Key("more"); json.Bool(more);
-                    json.Key("revision"); json.String(std::to_string(changes.revision_));
-                    json.Key("attempts_more"); json.Bool(changes.more_);
-                    json.Key("attempts"); json.StartArray();
-                    for(const auto &attempt : changes.submissions_)
-                    { json.StartObject(); attempt.writeResult(json); json.EndObject(); }
-                    json.EndArray();
-                    json.Key("pending_missing"); json.Bool(!pending.empty() && !pendingResult);
-                    json.Key("available"); json.Bool(user->sendAvailable(server.name_, channel));
-                    json.Key("feedback"); json.String(user->sendFeedback(server.name_, channel));
-                    const auto membership = HistoryView::membershipView(user->membershipInfo(server.name_, channel));
-                    json.Key("membership_status"); json.String(membership.status_);
-                    json.Key("join_retry"); json.Bool(membership.joinRetry_);
-                    json.Key("can_leave"); json.Bool(membership.canLeave_);
-                    json.Key("leave_label"); json.String(membership.leaveLabel_);
-                    json.Key("can_rejoin"); json.Bool(membership.canRejoin_);
-                    const auto collection = user->collectionInfo(server.name_, channel, collectionAfter);
-                    json.Key("collection_status"); json.String(HistoryView::collectionStatusText(collection.state_));
-                    json.Key("gaps"); json.StartArray();
-                    for(const auto &gap : collection.gaps_)
-                    {
-                        json.StartObject(); json.Key("id"); json.String(std::to_string(gap.id_));
-                        json.Key("html"); json.String(templates.render("collection_gap", HistoryView::collectionGapData(gap,
-                            request.queries_.contains("channel") ? std::optional(conversation->channel_.id_) : std::nullopt)));
-                        json.EndObject();
-                    }
-                    json.EndArray();
-                    json.Key("collection_cursor"); json.String(std::to_string(collection.gaps_.empty() ? collectionAfter : collection.gaps_.back().id_));
-                    json.Key("collection_more"); json.Bool(collection.more_);
-                    json.Key("error"); json.String(""); json.EndObject();
-                    jsonResponse(response, 200, {buffer.GetString(), buffer.GetSize()});
-                }
-                catch(const std::exception &)
-                { jsonErrorResponse(response, 503, "Live history is temporarily unavailable."); }
-                return true;
-            });
-        registerHistoryPages(server, templates);
     }
 }
