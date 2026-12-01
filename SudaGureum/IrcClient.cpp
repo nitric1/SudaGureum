@@ -1550,6 +1550,8 @@ namespace SudaGureum
         if(privateChat(message)) return message.command_ + " :Private message details omitted.";
         if(boost::iequals(message.command_, "WHOIS")) return "WHOIS :[redacted]";
         if(Whois::detailNumeric(message.command_)) return message.command_ + " :WHOIS details omitted.";
+        // Rejection text can quote private chat even after its labeled request has completed.
+        if(message.command_ == "401") return "401 :IRC feedback details omitted.";
         if(message.command_ == "PRIVMSG" && !message.params_.empty() && sameChannel(message.params_.front(), "NickServ"))
             return "PRIVMSG NickServ :[redacted]";
         if(attempt_ && !attempt_->registered_)
