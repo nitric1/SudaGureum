@@ -25,7 +25,7 @@ from stage3_setup import PASSWORD
 from members_wss import names, roster
 from wss_client import Client, channel_conversations
 
-PHASES = ('read',)
+PHASES = ('read', 'reply')
 BASE = 'https://localhost:44444'
 
 
@@ -147,6 +147,37 @@ def read_case(case):
     check(foreign.get('error', {}).get('code') == 'conversation_not_found', foreign)
     status, _, page = request(path='/history?conversation=' + case.peer, cookie=case.cookie)
     check(status == 200 and case.first_text in page and 'id="channel-topic"' not in page and 'id="channel-members"' not in page, 'HTTPS private history not independently readable')
+
+
+# PHASE reply
+
+def reply_case(case):
+    for action, body, echo in ((False, 'API private reply once', True), (True, 'API waves  twice', False)):
+        case.irc.echo = echo
+        identifier = uuid.uuid4().hex
+        operation = 'submission.action' if action else 'submission.send'
+        result(case.client.command(operation, server=case.server, conversation=case.peer, id=identifier, text=body))
+        payload = '\x01ACTION ' + body + '\x01' if action else body
+        saved = settled(case, case.peer, identifier)
+        check(saved['text'] == payload, 'Canonical private ACTION/plain recovery text changed')
+        assert_one_write(case, 'FirstPeer', payload)
+    case.irc.echo = True
+    identifier, text = uuid.uuid4().hex, 'API lost private reply'
+    lost = Client(BASE, case.cookie, ssl._create_unverified_context())
+    try:
+        lost.send_request('lost-private', 'submission.send', params=dict(server=case.server, conversation=case.peer, id=identifier, text=text))
+        assert_one_write(case, 'FirstPeer', text)
+    finally:
+        lost.dispose()
+    saved = settled(case, case.peer, identifier)
+    check(saved['id'] == identifier and saved['archive_id'], saved)
+    assert_one_write(case, 'FirstPeer', text)
+    dm(case.irc, case.connection, 'FirstPeer', 'API later private reply')
+    history = open_history(case.client, case.server, case.peer, 'reply-history')
+    check(sum(row.get('submission') == identifier for row in history['entries']) == 1, 'Lost response duplicated outgoing history')
+    check(any(row['text'] == 'API later private reply' for row in history['entries']), 'Later reply missing')
+    source = open_history(case.client, case.server, case.channel, 'reply-source')
+    check(not any(row['text'] in (text, 'API later private reply') for row in source['entries']), 'Private send/reply leaked into source channel')
 
 
 # COMMON runner

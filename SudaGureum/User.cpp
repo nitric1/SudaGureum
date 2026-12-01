@@ -19,6 +19,21 @@ namespace SudaGureum
             std::string server, channel;
             ~NotifyConversation() { try { user.publishChannelConversation(server, channel); } catch(...) {} }
         };
+        struct NotifyStoredConversation
+        {
+            Archive &archive;
+            std::string server;
+            int64_t conversation;
+            ~NotifyStoredConversation() { try { archive.publish(server, conversation); } catch(...) {} }
+        };
+        bool peerSendAvailable(const ConversationRecord &record, const IrcClient::PeerAvailability &scope)
+        {
+            const auto address = PeerAddress::from(record.target_, scope.caseMapping_);
+            return scope.ready_ && address && record.caseMapping_ == address->caseMapping_ &&
+                record.foldedNickname_ == address->foldedNickname_ &&
+                ircNicknameKey(record.target_, scope.caseMapping_) != ircNicknameKey(scope.nickname_, scope.caseMapping_) &&
+                scope.channelTypes_.find(record.target_.front()) == std::string::npos;
+        }
         struct NotifyRoster
         {
             User &user;
@@ -543,10 +558,11 @@ namespace SudaGureum
     {
         auto record = archive_.conversation(serverName, conversationId);
         if(!record) throw std::out_of_range("Conversation not found");
+        const auto peer = record->kind_ == ConversationKind::Peer ? peerAvailability(serverName) : IrcClient::PeerAvailability{};
         std::lock_guard<std::mutex> lock(collectionStateLock_);
         const auto &send = sendStates_[{serverName, conversationId}];
         if(record->kind_ == ConversationKind::Peer)
-            return {{}, {MembershipInfo::Stopped, {}}, false, send.feedback_, send.revision_};
+            return {{}, {MembershipInfo::Stopped, {}}, peerSendAvailable(*record, peer), send.feedback_, send.revision_};
         const auto key = std::make_pair(serverName, record->target_);
         const auto &topic = topics_[key];
         return {topic, memberships_[key], sendAvailability_[key], send.feedback_, send.revision_,
@@ -829,29 +845,51 @@ namespace SudaGureum
         return archive_;
     }
 
-    SubmissionReservation User::submit(const Server &server, const ConversationRecord &record,
-        const std::string &id, const std::string &text)
+    IrcClient::PeerAvailability User::peerAvailability(const std::string &serverName) const
     {
-        recoverSubmissions();
-        const auto &channel = record.target_;
+        std::lock_guard<std::mutex> lock(serversLock_);
+        const auto profile = servers_.find(serverName);
+        if(profile == servers_.end() || profile->name_ != serverName || !profile->desiredConnection_) return {};
+        const auto client = profile->ircClient_.lock();
+        return client ? client->peerAvailability() : IrcClient::PeerAvailability{};
+    }
+
+    SubmissionReservation User::submit(const Server &server, const ConversationRecord &requested,
+        const std::string &id, const std::string &text, std::function<bool()> authorized)
+    {
+        const auto owned = conversation(server.name_, requested.id_);
+        if(!owned || owned->kind_ != requested.kind_ || owned->target_ != requested.target_)
+            throw std::out_of_range("Conversation not found");
+        const auto record = *owned;
+        const auto channel = record.target_;
         const auto conversationId = record.id_;
+        const bool peer = record.kind_ == ConversationKind::Peer;
+        std::shared_ptr<IrcClient> client;
+        {
+            std::lock_guard<std::mutex> lock(serversLock_);
+            const auto current = servers_.find(server.name_);
+            if(current != servers_.end() && current->name_ == server.name_ && current->desiredConnection_)
+                client = current->ircClient_.lock();
+        }
+        const auto peerScope = peer && client ? client->peerAvailability() : IrcClient::PeerAvailability{};
+        recoverSubmissions();
         uint64_t membershipGeneration;
         bool available;
         {
             std::lock_guard<std::mutex> lock(collectionStateLock_);
-            membershipGeneration = membershipGenerations_[{server.name_, channel}];
-            available = record.kind_ == ConversationKind::Channel && sendAvailability_[{server.name_, channel}];
+            membershipGeneration = peer ? 0 : membershipGenerations_[{server.name_, channel}];
+            available = peer ? peerSendAvailable(record, peerScope) : sendAvailability_[{server.name_, channel}];
         }
         auto result = archive_.reserveSubmission(server.name_, conversationId, id, text);
         if(!result.created_) return result;
-        auto finish = [self = shared_from_this(), serverName = server.name_, channel, conversationId, id](IrcClient::WriteOutcome outcome,
+        auto finish = [self = shared_from_this(), serverName = server.name_, channel, conversationId, id, peer](IrcClient::WriteOutcome outcome,
             const std::string &nickname, const std::string &error)
         {
-            NotifyConversation notify{*self, serverName, channel};
+            NotifyStoredConversation notify{self->archive_, serverName, conversationId};
             try
             {
                 std::lock_guard<std::mutex> lock(self->collectionStateLock_);
-                self->flushCollection(serverName, channel);
+                if(!peer) self->flushCollection(serverName, channel);
                 auto state = outcome == IrcClient::WriteOutcome::Written ? Submission::AwaitingFeedback :
                     outcome == IrcClient::WriteOutcome::Sent ? Submission::Sent :
                     outcome == IrcClient::WriteOutcome::Failed ? Submission::Failed : Submission::Unknown;
@@ -860,13 +898,12 @@ namespace SudaGureum
                 auto archiveId = self->archive_.finishSubmission(serverName, conversationId, id,
                     state, nickname, state == Submission::Unknown ? "Send outcome unknown" : error);
                 self->unpersistedUnknownSubmissions_.erase({serverName, conversationId, id});
-                if(archiveId) self->trackCollectionReceipt(serverName, channel, *archiveId, std::chrono::system_clock::now());
+                if(!peer && archiveId) self->trackCollectionReceipt(serverName, channel, *archiveId, std::chrono::system_clock::now());
                 self->recordSendChange(serverName, conversationId, id);
             }
-            catch(const std::exception &failure)
+            catch(const std::exception &)
             {
-                Log::instance().error("Submission result write failed for user '{}': {}", self->userId_, failure.what());
-                // A rolled-back final transaction leaves no outgoing row and must not cause a retry.
+                Log::instance().error("Submission result write failed for user '{}'", self->userId_);
                 std::lock_guard<std::mutex> lock(self->collectionStateLock_);
                 self->unpersistedUnknownSubmissions_[{serverName, conversationId, id}] = nickname;
                 self->recordSendChange(serverName, conversationId, id);
@@ -878,28 +915,37 @@ namespace SudaGureum
                 catch(const std::exception &) {}
             }
         };
-        auto started = [self = shared_from_this(), serverName = server.name_, channel, conversationId, id, membershipGeneration](const std::string &attempt,
+        const auto weakClient = std::weak_ptr<IrcClient>(client);
+        auto started = [self = shared_from_this(), serverName = server.name_, channel, conversationId, id, membershipGeneration,
+            peer, peerScope, weakClient, authorized = std::move(authorized)](const std::string &attempt,
             int64_t order, const std::string &nickname)
         {
             try
             {
+                const auto client = weakClient.lock();
+                const auto current = client ? self->serverInfo(client.get()) : std::nullopt;
+                if((authorized && !authorized()) || !current || current->name_ != serverName || !current->desiredConnection_ ||
+                    (peer && (!client->currentPeerScope(peerScope, channel) || attempt != peerScope.attempt_))) return false;
                 std::lock_guard<std::mutex> lock(self->collectionStateLock_);
-                // A queued message belongs to this membership, even if the channel is later rejoined.
-                if(!self->sendAvailability_[{serverName, channel}] ||
-                    self->membershipGenerations_[{serverName, channel}] != membershipGeneration) return false;
+                if(!peer && (!self->sendAvailability_[{serverName, channel}] ||
+                    self->membershipGenerations_[{serverName, channel}] != membershipGeneration)) return false;
                 self->archive_.prepareSubmissionEcho(serverName, conversationId, id, attempt, order, nickname);
                 return true;
             }
-            catch(const std::exception &failure)
+            catch(const std::exception &)
             {
-                Log::instance().error("Outgoing echo preparation failed for user '{}': {}", self->userId_, failure.what());
+                Log::instance().error("Outgoing echo preparation failed for user '{}'", self->userId_);
                 return false;
             }
         };
         if(!available)
-            finish(IrcClient::WriteOutcome::Failed, {}, "Not joined to the channel. Submit again after joining.");
-        else if(auto client = server.ircClient_.lock())
-            client->submitChannelMessage(channel, text, std::move(started), std::move(finish), id, record.id_);
+            finish(IrcClient::WriteOutcome::Failed, {}, peer ? "The private destination is unavailable or its server mapping changed." :
+                "Not joined to the channel. Submit again after joining.");
+        else if(client)
+        {
+            if(peer) client->submitPeerMessage(channel, text, peerScope, std::move(started), std::move(finish), id, conversationId);
+            else client->submitChannelMessage(channel, text, std::move(started), std::move(finish), id, conversationId);
+        }
         else finish(IrcClient::WriteOutcome::Failed, {}, "IRC connection is unavailable.");
         return result;
     }
@@ -1099,9 +1145,9 @@ namespace SudaGureum
         if(!info) return;
         if(!args.rejectedSubmission_.empty())
         {
-            const auto record = std::ranges::find(info->catalog_.channels_, args.rejectedChannelId_, &ChannelRecord::id_);
-            if(record == info->catalog_.channels_.end()) return;
-            NotifyConversation notify{*this, info->name_, record->channel_};
+            const auto record = conversation(info->name_, args.rejectedChannelId_);
+            if(!record) return;
+            NotifyStoredConversation notify{archive_, info->name_, record->id_};
             try
             {
                 std::lock_guard<std::mutex> lock(collectionStateLock_);
@@ -1113,10 +1159,23 @@ namespace SudaGureum
                     return;
                 }
             }
-            catch(const std::exception &error)
+            catch(const std::exception &)
             {
-                Log::instance().error("Late IRC rejection could not be saved for user '{}': {}", userId_, error.what());
+                Log::instance().error("Late IRC rejection could not be saved for user '{}'", userId_);
             }
+        }
+        if(args.command_ == "301")
+        {
+            const auto scope = client->peerAvailability();
+            const auto address = PeerAddress::from(args.target_, scope.caseMapping_);
+            const auto peer = address ? archive_.peerConversation(info->name_, *address) : std::nullopt;
+            if(peer && scope.ready_)
+            {
+                NotifyStoredConversation notify{archive_, info->name_, peer->id_};
+                std::lock_guard<std::mutex> lock(collectionStateLock_);
+                sendStates_[{info->name_, peer->id_}].feedback_ = "IRC away advisory: " + args.text_;
+            }
+            return;
         }
         const auto record = membershipRecord(*info, *client, args.target_);
         if(record)
@@ -1361,6 +1420,33 @@ namespace SudaGureum
         try
         {
             // The callback runs synchronously on its owning worker. No channel membership is involved.
+            if(args.ownIdentity_)
+            {
+                std::optional<ConversationRecord> record;
+                if(args.labeled_ && args.echoConversationId_ > 0)
+                {
+                    const auto candidate = archive_.conversation(server->name_, args.echoConversationId_, ConversationKind::Peer);
+                    if(candidate && candidate->caseMapping_ && candidate->foldedNickname_ ==
+                        ircNicknameKey(args.peer_, *candidate->caseMapping_)) record = candidate;
+                }
+                if(!record) record = archive_.peerConversation(server->name_, *address);
+                if(record)
+                {
+                    SubmissionEchoLabel label{args.labeled_, args.attempt_, args.echoConversationId_, args.echoSubmission_};
+                    const auto echo = archive_.reconcileEcho(server->name_, record->id_, args.attempt_, args.message_, label);
+                    if(echo.matched_)
+                    {
+                        if(echo.replayed_) return;
+                        client->confirmSubmissionEcho(args.attempt_, record->target_, echo.submissionId_);
+                        {
+                            std::lock_guard<std::mutex> lock(collectionStateLock_);
+                            recordSendChange(server->name_, record->id_, echo.submissionId_);
+                        }
+                        archive_.publish(server->name_, record->id_);
+                        return;
+                    }
+                }
+            }
             archive_.insertPeerMessage(server->name_, *address, line);
         }
         catch(const std::exception &)

@@ -276,13 +276,16 @@
   });
   const lookupPending = async () => {
     clearTimeout(lookupTimer);
-    if (stopped || posting || lookingUp || !pending) return;
-    const id = pending.id, generation = selection; lookingUp = true; checkSubmission.hidden = true;
+    if (stopped || posting || lookingUp || !pending || !selection) return;
+    const attempt = pending, id = attempt.id, generation = selection; lookingUp = true; checkSubmission.hidden = true;
     try {
-      const result = await window.SudaLive.request('submission.get', {server: form.dataset.server, conversation, id});
-      if (!stopped && selection === generation) { lookupFailures = 0; settle(result); }
+      const result = await window.SudaLive.request('submission.get', {server: form.dataset.server, conversation: attempt.conversation, id});
+      if (stopped || selection !== generation || pending !== attempt) return;
+      if (result.server !== form.dataset.server || result.conversation !== attempt.conversation || result.id !== id)
+        throw new Error('The saved result did not match this send attempt.');
+      lookupFailures = 0; settle(result);
     } catch (error) {
-      if (!stopped && selection === generation && pending?.id === id) {
+      if (!stopped && selection === generation && pending === attempt) {
         show(unknown + '. The submitted text is retained.');
         if (error.code === 'submission_not_found') { retainAttempt(pending); pending = null; save(); updateSend(); }
         else if (++lookupFailures < 3) lookupTimer = setTimeout(lookupPending, 1500 * 2 ** (lookupFailures - 1));
@@ -290,6 +293,9 @@
       }
     } finally {
       lookingUp = false;
+      // A new selection may have arrived while its recovery lookup was still in flight.
+      if (!stopped && selection && selection !== generation && pending === attempt)
+        lookupTimer = setTimeout(lookupPending, 0);
     }
   };
   checkSubmission.onclick = () => { lookupFailures = 0; lookupPending(); };
@@ -430,6 +436,7 @@
   let received = cursor;
   const applyConversation = result => {
     if (stopped || result.conversation !== conversation || result.kind !== kind || result.server !== form.dataset.server) return;
+    const selected = selection !== result.generation;
     selection = result.generation;
     const followAtApply = following && atLiveEnd(), position = followAtApply ? null : capturePosition();
     const state = result.state;
@@ -475,11 +482,11 @@
     if (result.reset === 'durable_position_unavailable') { gapList.replaceChildren(); gaps.clear(); }
     for (const gap of state.collection.gaps) renderGap(gap);
     }
-    available = kind === 'channel' && state.send.available;
+    available = state.send.available;
     channelFeedback.textContent = state.send.feedback;
     availability.textContent = available ? 'Ready to send.' : kind === 'channel' ?
       'Waiting for confirmed channel entry. Your draft remains editable.' :
-      'Private history is read-only in this stage. Your draft remains editable.';
+      'Private reply unavailable. The saved destination and history remain unchanged; your draft remains editable.';
     for (const attempt of state.submissions.changes)
       settle({...attempt, server: form.dataset.server, conversation, state: attempt.state === 'awaiting_feedback' ? 'sent' : attempt.state,
         feedback_pending: attempt.state === 'awaiting_feedback', detail: attempt.error});
@@ -490,6 +497,7 @@
       if (position?.element.isConnected) window.scrollBy(0, position.element.getBoundingClientRect().top - position.top);
     }
     showArrivals(); queueRead(); updateSend();
+    if (selected) lookupPending();
     if (recovering) { recoveredIncoming += arrived; recovering = result.more; }
     liveStatus.textContent = result.more ? 'Catching up…' : recoveredIncoming ?
       'Recovered ' + recoveredIncoming + ' incoming message' + (recoveredIncoming === 1 ? '.' : 's.') : 'History is up to date.';
@@ -505,7 +513,6 @@
     availability.textContent = 'Connection status unavailable. Your draft remains editable.';
     if (pending) show(unknown + '. The submitted text is retained.');
   });
-  document.addEventListener('sudagureum:connected', () => lookupPending());
   window.SudaLive.subscribe('conversation', {server: form.dataset.server, conversation}, applyConversation,
     {server: form.dataset.server, conversation, epoch: 'https', message: cursor, submission: sendRevision, gap: collectionCursor, send: '0'});
   window.addEventListener('online', () => queueRead());

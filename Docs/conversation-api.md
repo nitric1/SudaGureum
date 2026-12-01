@@ -552,6 +552,45 @@ The batch's `kind` identifies the conversation. Each entry's `kind` describes a 
 
 A peer read advances that peer only. `account.batch` supplies the resulting counts to other signed-in views. Peer identity uses the account, stable server key and nickname under the IRC worker's case mapping. Exact spelling is used for an unsupported mapping. A nickname change can lead to a separate history. Opening a saved ID offline requires no new nickname resolution.
 
+## Reply to a saved peer
+
+When `state.send.available` is true, the same submission operations send to the selected peer. The server must be ready and the saved nickname mapping must match the active worker. Self and NickServ are ineligible destinations. A shared channel or channel join is unnecessary. For Alice's saved conversation, these are two separate intentional sends:
+
+```json
+{"type":"request","id":"peer-send-1","op":"submission.send","params":{"server":"network-a","conversation":"9007199254741013","id":"aa000000000000000000000000000001","text":"Yes, I'm here."}}
+```
+
+```json
+{"type":"request","id":"peer-action-1","op":"submission.action","params":{"server":"network-a","conversation":"9007199254741013","id":"aa000000000000000000000000000002","text":"waves hello"}}
+```
+
+Supply plain action text. The durable result for the second request represents the canonical payload as `"\u0001ACTION waves hello\u0001"` in JSON. Both operations use the outcome fields described under Send and recover one submission. A matched own echo settles its reservation once. An attributable IRC 401 can fail the send. An away reply (301) is advisory feedback.
+
+Persist the account, server, kind, conversation ID, submission ID and original input before sending. If the action reply is lost, reconnect and look up that same attempt:
+
+```json
+{"type":"request","id":"peer-action-lookup","op":"submission.get","params":{"server":"network-a","conversation":"9007199254741013","id":"aa000000000000000000000000000002"}}
+```
+
+```json
+{
+  "type": "result",
+  "id": "peer-action-lookup",
+  "data": {
+    "server": "network-a",
+    "conversation": "9007199254741013",
+    "id": "aa000000000000000000000000000002",
+    "text": "\u0001ACTION waves hello\u0001",
+    "state": "sent",
+    "feedback_pending": false,
+    "detail": "",
+    "archive_id": "9007199254741023"
+  }
+}
+```
+
+An absent, failed or unknown attempt keeps the text available for explicit editing. For an action, restore the original `/me` input. For a plain payload starting with a slash, escape it as literal composer text. Lookup never retransmits the message.
+
 ## Transport and lifecycle
 
 The server accepts masked client text frames, continuation frames and interleaved ping, pong and close controls. Fragmented messages are assembled before application dispatch. The total application message limit is 65536 bytes across all fragments, including JSON whitespace. Binary messages close with status 1003. Invalid framing closes with 1002, invalid UTF-8 with 1007 and oversized messages with 1009. JSON or envelope mistakes receive `invalid_request` on an otherwise valid text transport. Ping payloads, including an empty payload, are echoed in pong frames.

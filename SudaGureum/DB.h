@@ -16,6 +16,8 @@ namespace SudaGureum
         std::optional<ConversationRecord> conversation(const std::string &userId, std::optional<std::string> serverName,
             int64_t conversationId, std::optional<ConversationKind> expectedKind = std::nullopt);
         std::vector<ConversationRecord> conversations(const std::string &userId);
+        std::optional<ConversationRecord> peerConversation(const std::string &userId, const std::string &serverName,
+            const PeerAddress &address);
         std::pair<ConversationRecord, int64_t> insertPeerMessage(const std::string &userId, const std::string &serverName,
             const PeerAddress &address, const LogLine &line);
         UserServerInfoSet initializeServers(const std::string &userId, const UserServerInfo &seed);

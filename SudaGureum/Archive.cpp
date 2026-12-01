@@ -77,6 +77,11 @@ namespace SudaGureum
         return PeerAddress{target, canonical, ircNicknameKey(target, canonical)};
     }
 
+    std::optional<ConversationRecord> Archive::peerConversation(const std::string &serverName, const PeerAddress &address)
+    {
+        return ArchiveDB::instance().peerConversation(userId_, serverName, address);
+    }
+
     std::pair<ConversationRecord, int64_t> Archive::insertPeerMessage(const std::string &serverName,
         const PeerAddress &address, const LogLine &line)
     {

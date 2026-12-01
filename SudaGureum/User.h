@@ -162,7 +162,7 @@ namespace SudaGureum
         CollectionInfo collectionInfo(const std::string &serverName, int64_t conversationId,
             std::optional<int64_t> afterGapId = std::nullopt, bool recent = false);
         SubmissionReservation submit(const Server &server, const ConversationRecord &channel,
-            const std::string &id, const std::string &text);
+            const std::string &id, const std::string &text, std::function<bool()> authorized = {});
         std::optional<Submission> submission(const std::string &serverName, int64_t conversationId, const std::string &id);
         std::vector<Submission> recentSubmissions(const std::string &serverName, int64_t conversationId);
         SubmissionChanges submissionChanges(const std::string &serverName, int64_t conversationId, int64_t after, size_t count);
@@ -175,6 +175,7 @@ namespace SudaGureum
             const std::string &channel, const std::string &key);
         std::optional<ChannelRecord> membershipRecord(const Server &server, const IrcClient &client, const std::string &target);
         void onIrcClientCreate(IrcClient &ircClient);
+        IrcClient::PeerAvailability peerAvailability(const std::string &serverName) const;
         void recoverSubmissions();
         void flushUnknownSubmissions(); // Caller holds collectionStateLock_.
         void recordSendChange(const std::string &serverName, int64_t conversationId, const std::string &id); // Caller holds collectionStateLock_.

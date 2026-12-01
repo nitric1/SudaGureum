@@ -213,9 +213,18 @@ namespace SudaGureum
         }
     }
 
+    bool Whois::ownsDetail(std::string_view nickname, const std::string &label, const SameNick &same) const
+    {
+        if(privateLabel(label)) return true;
+        if(!label.empty()) return false;
+        const auto matches = [&](const auto &scope) { return scope.matches(nickname, same); };
+        return (pending_ && pending_->attribution_.matches(nickname, same)) || feedbackOverlap(nickname, same) ||
+            std::ranges::any_of(drains_, matches) || std::ranges::any_of(startup_, matches);
+    }
+
     bool Whois::mayOwn401(std::string_view nickname, const SameNick &same) const
     {
-        return unknownStartup_ || (pending_ && pending_->label_.empty() && pending_->attribution_.matches(nickname, same)) ||
+        return unknownStartup_ || feedbackOverlap(nickname, same) || (pending_ && pending_->label_.empty() && pending_->attribution_.matches(nickname, same)) ||
             std::ranges::any_of(drains_, [&](const auto &scope) { return scope.matches(nickname, same); }) ||
             std::ranges::any_of(startup_, [&](const auto &scope) { return scope.matches(nickname, same); });
     }

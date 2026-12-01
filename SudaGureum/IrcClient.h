@@ -40,6 +40,15 @@ namespace SudaGureum
             std::string attempt_; // Ready attempt identity for dispatch guards; never an authorization token.
         };
         ConnectionInfo connectionInfo() const;
+        struct PeerAvailability
+        {
+            bool ready_ = false;
+            std::string attempt_, caseMapping_, nickname_, channelTypes_;
+            uint64_t mappingGeneration_ = 0, generation_ = 0;
+            bool operator==(const PeerAvailability &) const = default;
+        };
+        PeerAvailability peerAvailability() const;
+        bool currentPeerScope(const PeerAvailability &scope, const std::string &target) const; // IRC worker.
         void retryConnection(const std::string &token); // Called on the IRC worker.
 
         struct Participant
@@ -203,6 +212,9 @@ namespace SudaGureum
             std::string peer_, attempt_, caseMapping_;
             bool ownIdentity_ = false;
             std::string label_; // Resolved negotiated label/BATCH identity on own echoes only.
+            bool labeled_ = false;
+            std::string echoSubmission_;
+            int64_t echoConversationId_ = 0;
         };
 
     private:
@@ -281,6 +293,9 @@ namespace SudaGureum
         void confirmSubmissionEcho(const std::string &attempt, const std::string &channel, const std::string &id);
 
     public:
+        void submitPeerMessage(std::string target, std::string message, PeerAvailability scope,
+            SubmissionStartCallback started, SubmissionCallback callback, std::string submissionId, int64_t conversationId);
+
         Event<void> onConnectionChanged;
         Event<std::weak_ptr<IrcClient>> onConnect;
         Event<std::weak_ptr<IrcClient>> onDisconnect;
@@ -300,6 +315,9 @@ namespace SudaGureum
         void startAttempt();
         void handleResolve(const std::shared_ptr<Attempt> &attempt, const std::error_code &ec,
             asio::ip::tcp::resolver::results_type endpoints);
+        void refreshPeerAvailability(); // IRC worker; publishes only a changed snapshot.
+        void submitMessage(std::string target, std::string message, std::optional<PeerAvailability> peer,
+            SubmissionStartCallback started, SubmissionCallback callback, std::string submissionId, int64_t conversationId);
         void updateConnection(ConnectionInfo::State state, std::string diagnostic = {}, std::string retryToken = {});
         void failConnection(bool attention, std::string diagnostic);
         void publishConnectionFailure(bool attention, std::string diagnostic);
@@ -356,6 +374,7 @@ namespace SudaGureum
         bool validControlScope(const std::shared_ptr<ControlScope> &scope);
         bool validControlReplyScope(const std::shared_ptr<ControlScope> &scope);
         bool inviteFeedback(std::string_view nickname) const;
+        bool peerFeedback(std::string_view nickname, bool retiredOnly = false) const;
         void finishControl(const std::string &state);
         bool controlReply(const IrcMessage &message, const std::string &label);
         std::string controlTarget(const ControlScope &scope) const;
@@ -377,6 +396,7 @@ namespace SudaGureum
         ConnectionOptions connectionOptions_;
         mutable std::mutex connectionInfoLock_;
         ConnectionInfo connectionInfo_;
+        PeerAvailability peerAvailability_;
         bool needsAttention_ = false;
         uint64_t retryGeneration_ = 0;
 

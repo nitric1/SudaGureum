@@ -36,6 +36,7 @@ namespace SudaGureum
         // Remember every supported fold that could have spelled an old reply.
         // The fixed four slots bound history independently of mapping changes.
         void mappingChanged(const std::string &mapping);
+        bool ownsDetail(std::string_view nickname, const std::string &label, const SameNick &same) const;
         bool pending() const { return pending_.has_value(); }
         size_t drains() const { return drains_.size(); }
         const std::string &label() const;

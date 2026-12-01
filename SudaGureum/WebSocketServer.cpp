@@ -780,7 +780,12 @@ namespace SudaGureum
             // The transport validates UTF-8. Resolve ownership and recheck revocation before reserving any send.
             if(!validSession()) return;
             if(action) text = "\x01" "ACTION " + text + "\x01";
-            const auto reserved = user->submit(*server, *channel, id, text);
+            const auto session = session_;
+            const auto reserved = user->submit(*server, *channel, id, text, [session]
+            {
+                const auto current = UserSessions::instance().get(session.sessionKey_);
+                return current && current->userId_ == session.userId_;
+            });
             if(reserved.conflict_) { error(request, "submission_conflict"); return; }
             submission = reserved.submission_;
         }

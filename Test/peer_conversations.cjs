@@ -1,7 +1,7 @@
 'use strict';
 // Controlled browser support; importing exports helpers without launching Playwright.
 const assert = require('node:assert/strict');
-const PHASES = ['read'];
+const PHASES = ['read', 'reply'];
 const origin = 'https://localhost:44444';
 const phasesThrough = phase => {
   const index = PHASES.indexOf(phase);
@@ -43,6 +43,43 @@ async function readCase(ctx) {
   await expect(page.locator('#channel-members')).toHaveCount(0);
   await expect.poll(async () => (await fixture('unread'))[peer].count).toBe('0');
   assert.deepEqual((await fixture('unread'))[channel], before[channel], 'Private visible-end read changed channel count/position');
+}
+
+// PHASE reply
+async function replyCase(ctx) {
+  const {page, expect, fixture} = ctx;
+  await atHistory(ctx, ctx.peer);
+  await expect(page.locator('#send')).toBeEnabled();
+  await submit(ctx, 'browser private reply once');
+  await fixture('once', 'FirstPeer', 'browser private reply once');
+  await expect(page.locator('#history-messages tbody pre').filter({hasText: 'browser private reply once'})).toHaveCount(1);
+  await submit(ctx, '/me browser waves');
+  await fixture('once', 'FirstPeer', '\x01ACTION browser waves\x01');
+  await expect(page.locator('#history-messages tbody em').filter({hasText: '* Collector browser waves'})).toHaveCount(1);
+  const held = await ctx.holdSocketFrame(page, 'submission.send');
+  await submit(ctx, 'browser lost private response'); await held.ready();
+  const saved = await storedDraft(page, ctx.peer, 'peer');
+  assert.equal(saved.pending.conversation, ctx.peer); assert.equal(saved.pending.operation, 'submission.send');
+  await fixture('once', 'FirstPeer', 'browser lost private response');
+  await page.locator('#draft').fill('newer private draft');
+  await page.reload(); await ctx.readySocket(page);
+  await expect(page.locator('#send')).toBeEnabled();
+  await expect(page.locator('#draft')).toHaveValue('newer private draft');
+  await expect.poll(() => page.evaluate(id => window.socketProbe.requests.some(request => request.op === 'submission.get' && request.params.id === id), saved.pending.id)).toBe(true);
+  assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'submission.send').length), 0);
+  await fixture('once', 'FirstPeer', 'browser lost private response');
+  await atHistory(ctx, ctx.channel);
+  const channelHeld = await ctx.holdSocketFrame(page, 'submission.send');
+  await submit(ctx, 'browser lost channel response'); await channelHeld.ready();
+  const channelSaved = await storedDraft(page, ctx.channel, 'channel');
+  await fixture('once', '#send', 'browser lost channel response');
+  await page.locator('#draft').fill('newer channel draft');
+  await page.reload(); await ctx.readySocket(page);
+  await expect(page.locator('#send')).toBeEnabled();
+  await expect(page.locator('#draft')).toHaveValue('newer channel draft');
+  await expect.poll(() => page.evaluate(id => window.socketProbe.requests.some(request => request.op === 'submission.get' && request.params.id === id), channelSaved.pending.id)).toBe(true);
+  assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'submission.send').length), 0);
+  await fixture('once', '#send', 'browser lost channel response');
 }
 
 // COMMON runner

@@ -5,6 +5,7 @@
 #include "HttpServer.h"
 #include "RapidJson.h"
 #include "User.h"
+#include "Session.h"
 #include "WebConversation.h"
 #include "WebRequests.h"
 #include "WebResponses.h"
@@ -88,7 +89,12 @@ namespace SudaGureum
             }
             try
             {
-                const auto result = user->submit(conversation->server_, conversation->record_, id, text);
+                const auto key = context.sessionKey(), owner = context.userId();
+                const auto result = user->submit(conversation->server_, conversation->record_, id, text, [key, owner]
+                {
+                    const auto current = UserSessions::instance().get(key);
+                    return current && current->userId_ == owner;
+                });
                 submissionResponse(response, result.conflict_ ? 409 : result.submission_.state_ == Submission::Pending ? 202 : 200,
                     result.submission_, result.conflict_ ? "This submission ID already belongs to different text." : "");
             }

@@ -160,6 +160,23 @@ namespace SudaGureum
         struct RetiredControl { std::string command_, target_, recipient_, channel_; };
         std::vector<RetiredControl> retiredControls_;
         bool controlOwnEvent_ = false, controlAck_ = false;
+        struct PeerFeedback
+        {
+            std::string nickname_;
+            std::array<Whois::SameNick, 4> aliases_;
+            void observe(const std::string &mapping)
+            {
+                const size_t index = mapping == "ascii" ? 0 :
+                    (mapping == "rfc1459-strict" || mapping == "strict-rfc1459") ? 1 : mapping == "rfc1459" ? 2 : 3;
+                aliases_[index] = [mapping](auto a, auto b) { return ircNicknameKey(a, mapping) == ircNicknameKey(b, mapping); };
+            }
+            bool matches(std::string_view nickname, const Whois::SameNick &same) const
+            {
+                return same(nickname_, nickname) || std::ranges::any_of(aliases_,
+                    [&](const auto &alias) { return alias && alias(nickname_, nickname); });
+            }
+        };
+        std::vector<PeerFeedback> retiredPeers_;
         IrcParser parser_;
         std::array<char, 65536> buffer_{};
         std::string echoScope_;
@@ -218,9 +235,12 @@ namespace SudaGureum
         bool rejected_ = false;
         bool uncertain_ = false;
         bool echoConfirmed_ = false;
+        bool labeled_ = false;
+        Attempt::PeerFeedback peerFeedback_;
         std::string submissionId_;
         int64_t channelId_ = 0;
         std::shared_ptr<JoinRequest> joinRequest_;
+        std::optional<PeerAvailability> peer_;
     };
 
     std::string IrcClient::getNicknameFromPrefix(std::string prefix)
@@ -268,6 +288,37 @@ namespace SudaGureum
         return connectionInfo_;
     }
 
+    IrcClient::PeerAvailability IrcClient::peerAvailability() const
+    {
+        std::lock_guard<std::mutex> lock(connectionInfoLock_);
+        return peerAvailability_;
+    }
+
+    void IrcClient::refreshPeerAvailability()
+    {
+        {
+            std::lock_guard<std::mutex> lock(connectionInfoLock_);
+            PeerAvailability next;
+            next.ready_ = connectionInfo_.state_ == ConnectionInfo::Connected && attempt_ && attempt_->registered_ &&
+                !closed_ && !quitReady_;
+            next.attempt_ = next.ready_ ? attempt_->echoScope_ : std::string{};
+            next.caseMapping_ = caseMapping(); next.nickname_ = nickname_;
+            next.channelTypes_ = serverOptions_.contains("CHANTYPES") ? channelTypes_ : "#&+!";
+            next.mappingGeneration_ = mappingGeneration_; next.generation_ = peerAvailability_.generation_;
+            if(next == peerAvailability_) return;
+            if(++next.generation_ == 0) next.ready_ = false;
+            peerAvailability_ = std::move(next);
+        }
+        onConnectionChanged();
+    }
+
+    bool IrcClient::currentPeerScope(const PeerAvailability &scope, const std::string &target) const
+    {
+        return scope.ready_ && scope.generation_ && scope == peerAvailability() && attempt_ && !closed_ && !quitReady_ &&
+            attempt_->registered_ && scope.attempt_ == attempt_->echoScope_ && scope.caseMapping_ == caseMapping() &&
+            scope.mappingGeneration_ == mappingGeneration_ && validPeerTarget(target);
+    }
+
     void IrcClient::updateConnection(ConnectionInfo::State state, std::string diagnostic, std::string retryToken)
     {
         {
@@ -276,6 +327,7 @@ namespace SudaGureum
             connectionInfo_ = {state, std::move(diagnostic), std::move(retryToken),
                 state == ConnectionInfo::Connected && attempt_ ? attempt_->echoScope_ : std::string{}};
         }
+        refreshPeerAvailability();
         onConnectionChanged();
     }
 
@@ -545,7 +597,13 @@ namespace SudaGureum
     void IrcClient::remapRosters()
     {
         ++mappingGeneration_;
-        if(attempt_) attempt_->whois_.mappingChanged(caseMapping());
+        if(attempt_)
+        {
+            attempt_->whois_.mappingChanged(caseMapping());
+            for(auto &old : attempt_->retiredPeers_) old.observe(caseMapping());
+            if(awaitingResponse_ && awaitingResponse_->peer_) awaitingResponse_->peerFeedback_.observe(caseMapping());
+            if(activeWrite_ && activeWrite_->peer_) activeWrite_->peerFeedback_.observe(caseMapping());
+        }
         if(attempt_ && attempt_->whoisScope_) cancelWhois(attempt_->whoisScope_);
         for(auto &[channel, state] : channels_)
         {
@@ -855,6 +913,20 @@ namespace SudaGureum
             { return old.command_ == "INVITE" && sameChannel(old.target_, nickname) && sameChannel(old.recipient_, nickname_); });
     }
 
+    bool IrcClient::peerFeedback(std::string_view nickname, bool retiredOnly) const
+    {
+        if(!attempt_) return false;
+        const auto same = [this](auto a, auto b) { return sameChannel(a, b); };
+        const auto active = [&](const auto &write)
+        {
+            return write && write->peer_ && !write->labeled_ && !write->rejected_ &&
+                write->peerFeedback_.matches(nickname, same);
+        };
+        return (!retiredOnly && (active(awaitingResponse_) || active(activeWrite_))) ||
+            attempt_->retiredPeers_.size() >= 32 || std::ranges::any_of(attempt_->retiredPeers_,
+                [&](const auto &old) { return old.matches(nickname, same); });
+    }
+
     bool IrcClient::validControlScope(const std::shared_ptr<ControlScope> &scope)
     {
         if(!validControlReplyScope(scope)) return false;
@@ -956,8 +1028,9 @@ namespace SudaGureum
         { callback("refused"); return; }
         if(attempt_->control_) { callback("busy"); return; }
         if(scope->command_ == "INVITE" && !attempt_->labelsEnabled_ &&
-            attempt_->whois_.mayOwn401(scope->argument_, [this](auto a, auto b) { return sameChannel(a, b); }))
-        { callback(attempt_->whois_.pending() ? "busy" : "unconfirmed"); return; }
+            (attempt_->whois_.mayOwn401(scope->argument_, [this](auto a, auto b) { return sameChannel(a, b); }) ||
+                peerFeedback(scope->argument_)))
+        { callback(attempt_->whois_.pending() || (awaitingResponse_ && awaitingResponse_->peer_) ? "busy" : "unconfirmed"); return; }
         if(Whois::Clock::now() >= scope->accepted_ + std::chrono::seconds(8)) { callback("unconfirmed"); return; }
         if(scope->command_ == "TOPIC")
         {
@@ -1156,7 +1229,7 @@ namespace SudaGureum
             const bool whoisOverlap = scope->command_ == "INVITE" && message.command_ == "401" &&
                 attempt_->whois_.mayOwn401(scope->argument_, [this](auto a, auto b) { return sameChannel(a, b); });
             const bool competing = message.command_ == "443" ? inviteOnlyOverlap || attempt_->retiredControls_.size() >= 32 :
-                message.command_ == "401" ? ambiguousInviteNick || whoisOverlap : startupTarget || retiredTarget;
+                message.command_ == "401" ? ambiguousInviteNick || whoisOverlap || peerFeedback(scope->argument_) : startupTarget || retiredTarget;
             if(recipient && (sharedRefusal || inviteRefusal || kickRefusal) &&
                 (labeled || (!competing && (message.command_ == "482" || !sendOverlap))))
             { finishControl("refused"); return true; }
@@ -1180,8 +1253,22 @@ namespace SudaGureum
     void IrcClient::submitChannelMessage(std::string target, std::string message, SubmissionStartCallback started,
         SubmissionCallback callback, std::string submissionId, int64_t channelId)
     {
+        submitMessage(std::move(target), std::move(message), std::nullopt, std::move(started),
+            std::move(callback), std::move(submissionId), channelId);
+    }
+
+    void IrcClient::submitPeerMessage(std::string target, std::string message, PeerAvailability scope,
+        SubmissionStartCallback started, SubmissionCallback callback, std::string submissionId, int64_t conversationId)
+    {
+        submitMessage(std::move(target), std::move(message), std::move(scope), std::move(started),
+            std::move(callback), std::move(submissionId), conversationId);
+    }
+
+    void IrcClient::submitMessage(std::string target, std::string message, std::optional<PeerAvailability> peer,
+        SubmissionStartCallback started, SubmissionCallback callback, std::string submissionId, int64_t channelId)
+    {
         asio::post(ioc_, [self = shared_from_this(), target = std::move(target), message = std::move(message),
-            callback = std::move(callback), started = std::move(started), submissionId = std::move(submissionId), channelId]() mutable
+            callback = std::move(callback), started = std::move(started), submissionId = std::move(submissionId), channelId, peer = std::move(peer)]() mutable
         {
             auto line = encodeMessage(IrcMessage("PRIVMSG", {target, message})) + "\r\n";
             if(line.size() > 512)
@@ -1190,9 +1277,10 @@ namespace SudaGureum
                 return;
             }
             if(self->closed_ || self->quitReady_ || !self->attempt_ || !self->attempt_->registered_ ||
-                self->findChannel(target) == self->channels_.end())
+                (peer ? !self->currentPeerScope(*peer, target) : self->findChannel(target) == self->channels_.end()))
             {
-                callback(WriteOutcome::Failed, {}, "Not joined to the channel. Submit again after joining.");
+                callback(WriteOutcome::Failed, {}, peer ? "The private destination is no longer available on this IRC attempt." :
+                    "Not joined to the channel. Submit again after joining.");
                 return;
             }
             // An IRC server may omit echoes. Give a new browser send ownership of matching future echoes.
@@ -1208,6 +1296,7 @@ namespace SudaGureum
             write->started_ = std::move(started);
             write->submissionId_ = std::move(submissionId);
             write->channelId_ = channelId;
+            write->peer_ = std::move(peer);
             {
                 std::lock_guard<std::mutex> lock(self->bufferWriteLock_);
                 self->bufferToWrite_.push_back(write);
@@ -1411,8 +1500,16 @@ namespace SudaGureum
         const auto &target = message.params_[0];
         const auto peer = own ? target : sender;
         if(!validPeerTarget(peer) || (!own && !sameChannel(target, nickname_))) return std::nullopt;
-        return PersonalMessageArgs{shared_from_this(), sender, body, peer, attempt_->echoScope_, caseMapping(), own,
+        PersonalMessageArgs args{shared_from_this(), sender, body, peer, attempt_->echoScope_, caseMapping(), own,
             own && attempt_->labelsEnabled_ ? label : std::string{}};
+        args.labeled_ = !args.label_.empty();
+        if(args.labeled_ && label.size() == 60 && label.starts_with(compactHex(attempt_->echoScope_)))
+        {
+            const auto parsed = std::from_chars(label.data() + 22, label.data() + 38, args.echoConversationId_, 16);
+            if(parsed.ec == std::errc{} && parsed.ptr == label.data() + 38 && args.echoConversationId_ > 0)
+                args.echoSubmission_ = expandHex(label.substr(38));
+        }
+        return args;
     }
 
     IrcMessage IrcClient::messageForDisplay(const IrcMessage &message) const
@@ -1524,6 +1621,7 @@ namespace SudaGureum
         attempt_->whoisScope_.reset();
         attempt_->whoisCallback_ = {};
         attempt_->whoisTimer_.cancel();
+        asio::post(ioc_, [self = shared_from_this()] { self->write(); });
     }
 
     void IrcClient::completeWhois(Whois::Result result)
@@ -1533,13 +1631,14 @@ namespace SudaGureum
         const auto callback = std::move(attempt_->whoisCallback_);
         attempt_->whoisTimer_.cancel();
         if(callback && validWhoisScope(scope)) callback(std::move(result));
+        asio::post(ioc_, [self = shared_from_this()] { self->write(); });
     }
 
     void IrcClient::requestWhois(std::shared_ptr<WhoisScope> scope, std::function<void(Whois::Result)> callback)
     {
         if(!validWhoisScope(scope)) { callback(Whois::Result{"whois_stale"}); return; }
         auto attempt = attempt_;
-        if(!attempt->labelsEnabled_ && inviteFeedback(scope->nickname_))
+        if(!attempt->labelsEnabled_ && (inviteFeedback(scope->nickname_) || peerFeedback(scope->nickname_)))
         { callback(Whois::Result{"whois_draining"}); return; }
         std::string label;
         if(attempt->labelsEnabled_)
@@ -1586,6 +1685,18 @@ namespace SudaGureum
         const auto eligible = [this](const auto &entry)
         {
             if(awaitingResponse_ && (entry->callback_ || entry->control_)) return false;
+            if(!attempt_->labelsEnabled_)
+            {
+                // Reserve the nickname for the sole plain WHOIS/INVITE before
+                // a queued peer write. Its own deadline bounds that reservation.
+                if(entry->peer_ && ((attempt_->whois_.pending() &&
+                    sameChannel(attempt_->whois_.nickname(), entry->target_)) ||
+                    (attempt_->control_ && attempt_->control_->command_ == "INVITE" &&
+                        sameChannel(attempt_->control_->argument_, entry->target_)))) return false;
+                if(entry->whois_ && ((awaitingResponse_ && awaitingResponse_->peer_ &&
+                    sameChannel(awaitingResponse_->target_, entry->whois_->nickname_)) ||
+                    (activeWrite_ && activeWrite_->peer_ && sameChannel(activeWrite_->target_, entry->whois_->nickname_)))) return false;
+            }
             // Plain channel controls and chat share absence numerics. Do not put
             // both on the wire for the same channel without label attribution.
             return !entry->callback_ || !attempt_->control_ || !attempt_->controlDispatched_ || attempt_->labelsEnabled_ ||
@@ -1609,7 +1720,9 @@ namespace SudaGureum
                 if(attempt->control_ != message->control_) {} // Retired before reaching the wire.
                 else if(!validControlScope(message->control_)) finishControl("stale");
                 else if(Whois::Clock::now() >= message->control_->accepted_ + std::chrono::seconds(8)) finishControl("unconfirmed");
-                else if(ambiguousControl(*message->control_, nickname_)) finishControl("unconfirmed");
+                else if(ambiguousControl(*message->control_, nickname_) ||
+                    (!attempt->labelsEnabled_ && message->control_->command_ == "INVITE" &&
+                        peerFeedback(message->control_->argument_))) finishControl("unconfirmed");
                 else
                 {
                     attempt->controlRecipient_ = nickname_; attempt->controlDispatched_ = true;
@@ -1620,13 +1733,22 @@ namespace SudaGureum
             {
                 if(attempt->whoisScope_ != message->whois_ || !validWhoisScope(message->whois_))
                     cancelWhois(message->whois_);
+                else if(!attempt->labelsEnabled_ && (inviteFeedback(message->whois_->nickname_) || peerFeedback(message->whois_->nickname_)))
+                {
+                    attempt->whois_.cancel(); completeWhois(Whois::Result{"whois_draining"});
+                }
                 else if(attempt->whois_.dispatch(Whois::Clock::now())) break;
                 else if(auto result = attempt->whois_.expire(Whois::Clock::now())) completeWhois(std::move(*result));
             }
             else if(!message->callback_) break;
             else if(message->attempt_ != attempt || quitReady_ || !attempt->registered_ ||
-                findChannel(message->target_) == channels_.end())
-                message->callback_(WriteOutcome::Failed, {}, "Not joined to the channel. Submit again after joining.");
+                (message->peer_ ? !currentPeerScope(*message->peer_, message->target_) : findChannel(message->target_) == channels_.end()))
+                message->callback_(WriteOutcome::Failed, {}, message->peer_ ?
+                    "The private destination is no longer available on this IRC attempt." : "Not joined to the channel. Submit again after joining.");
+            else if(message->peer_ && !attempt->labelsEnabled_ &&
+                (attempt->whois_.mayOwn401(message->target_, [this](auto a, auto b) { return sameChannel(a, b); }) ||
+                    inviteFeedback(message->target_) || peerFeedback(message->target_, true)))
+                message->callback_(WriteOutcome::Unknown, {}, "Send not dispatched: earlier nickname feedback is unresolved. Keep the draft.");
             else if(attempt->sendOrder_ == std::numeric_limits<int64_t>::max() ||
                 !message->started_(attempt->echoScope_, ++attempt->sendOrder_, nickname_))
                 message->callback_(WriteOutcome::Failed, {}, "The submission could not be prepared. Keep the draft and try again.");
@@ -1650,6 +1772,12 @@ namespace SudaGureum
                 message->barrier_ = message->channelId_ > 0 && !submission.empty() ?
                     compactHex(attempt->echoScope_) + std::format("{:016x}", message->channelId_) + submission :
                     attempt->echoScope_ + "-" + std::to_string(attempt->sendOrder_);
+                message->labeled_ = attempt->labelsEnabled_;
+                if(message->peer_)
+                {
+                    message->peerFeedback_.nickname_ = message->target_;
+                    message->peerFeedback_.observe(caseMapping());
+                }
                 if(attempt->labelsEnabled_) message->line_ = "@label=" + message->barrier_ + " " + message->line_;
             }
             if(message->startup_)
@@ -1893,7 +2021,11 @@ namespace SudaGureum
         auto message = std::move(awaitingResponse_);
         if(!message) return;
         responseTimer_.cancel();
-        if(timeout && !std::ranges::any_of(ambiguousFeedbackChannels_, [this, &message](const auto &channel)
+        if(message->peer_ && !message->echoConfirmed_ && timeout) message->uncertain_ = true;
+        if(message->peer_ && !message->labeled_ && !message->echoConfirmed_ &&
+            (timeout || message->uncertain_) && attempt_->retiredPeers_.size() < 32)
+            attempt_->retiredPeers_.push_back(message->peerFeedback_);
+        if(timeout && !message->peer_ && !std::ranges::any_of(ambiguousFeedbackChannels_, [this, &message](const auto &channel)
             { return sameChannel(channel, message->target_); }))
             ambiguousFeedbackChannels_.push_back(message->target_);
         if(!message->rejected_)
@@ -1917,8 +2049,21 @@ namespace SudaGureum
         if(!current) return false;
         const auto destination = feedbackTarget(message);
         const bool target = !destination.empty() && sameChannel(destination, current->target_);
+        if(current->peer_ && message.command_ == "401" &&
+            (message.params_.size() < 3 || !sameChannel(message.params_[0], nickname_))) return false;
         if(message.command_ == "FAIL" && (message.params_.empty() || message.params_[0] != "PRIVMSG")) return false;
         if(!target && !correlated) return false;
+        if(label.empty() && message.command_ == "401" && current->peer_ &&
+            (current->labeled_ || peerFeedback(destination, true) || inviteFeedback(destination) ||
+                attempt_->whois_.mayOwn401(destination, [this](auto a, auto b) { return sameChannel(a, b); })))
+        {
+            if(!current->echoConfirmed_)
+            {
+                current->uncertain_ = true;
+                current->callback_(WriteOutcome::Unknown, current->nickname_, "Send outcome unknown; nickname feedback is ambiguous.");
+            }
+            return false;
+        }
         // A channel-only refusal may answer an interactive control rather than
         // this chat. Preserve the chat outcome until its own evidence arrives.
         if(label.empty() && (message.command_ == "403" || message.command_ == "442" || message.command_ == "482") &&
@@ -2128,10 +2273,22 @@ namespace SudaGureum
         auto privateReply = attempt_->whois_.receive(message, label, nickname_, Whois::Clock::now(),
             [this](auto a, auto b) { return sameChannel(a, b); },
             label.empty() && message.command_ == "401" && message.params_.size() >= 3 &&
-                sameChannel(message.params_[0], nickname_) && inviteFeedback(message.params_[1]));
+                sameChannel(message.params_[0], nickname_) &&
+                (inviteFeedback(message.params_[1]) || peerFeedback(message.params_[1])));
         if(privateReply.result_) completeWhois(std::move(*privateReply.result_));
+        // 301 is also a WHOIS detail. Expose it only as evidence for the current peer send,
+        // after WHOIS has retained any pending, startup or drain claim. It never changes the outcome.
+        if(message.command_ == "301" && message.params_.size() == 3 && awaitingResponse_ && awaitingResponse_->peer_ &&
+            sameChannel(message.params_[0], nickname_) && sameChannel(message.params_[1], awaitingResponse_->target_) &&
+            (label.empty() || label == awaitingResponse_->barrier_) &&
+            !attempt_->whois_.ownsDetail(message.params_[1], label, [this](auto a, auto b) { return sameChannel(a, b); }))
+            onServerMessage(ServerMessageArgs{shared_from_this(), message.command_, message.params_[2],
+                message.params_, {}, false, {}, 0, message.params_[1]});
         if(privateReply.private_) return;
-        const auto safeFeedback = privateReply.redact_ ?
+        const bool peerRefusal = label.empty() && message.command_ == "401" && message.params_.size() >= 3 &&
+            sameChannel(message.params_[0], nickname_) &&
+            (peerFeedback(message.params_[1]) || inviteFeedback(message.params_[1]));
+        const auto safeFeedback = privateReply.redact_ || peerRefusal ?
             IrcMessage(message.command_, {message.params_[0], message.params_[1], "IRC feedback details omitted."}) : message;
         if(handleNickServReply(message)) return;
         if((message.command_ == "PRIVMSG" || message.command_ == "NOTICE") && reflectsCredential(message)) return;
@@ -2368,6 +2525,7 @@ namespace SudaGureum
                 if(attempt_->control_ && attempt_->control_->command_ == "AWAY" && sameChannel(attempt_->controlRecipient_, previous))
                     attempt_->controlRecipient_ = message.params_[0];
                 nickname_ = message.params_[0];
+                refreshPeerAvailability();
             }
             for(auto &channel : channels_)
             {
@@ -2521,6 +2679,7 @@ namespace SudaGureum
             else if(prefixesChanged)
                 for(auto &[channel, state] : channels_)
                     if(state.rosterState_ == "ready") publishRoster(channel, state);
+            refreshPeerAvailability();
         }
         else if(message.command_ == "331") // RPL_NOTOPIC
         {

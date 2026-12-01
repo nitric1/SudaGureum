@@ -33,7 +33,7 @@ namespace
             check(!Whois::validNickname(bad), "Unsafe target accepted");
         check(!Whois::validNickname(std::string("Peer\0Other", 10)), "NUL accepted");
         check(!Whois::validNickname(std::string("\xc0\xaf", 2)), "Invalid UTF-8 accepted");
-        check(Whois::validNickname("ÃªÂµÂ¬Ã«Â¦â€ž") && Whois::validNickname("Peer-12_[]"), "Valid nickname refused");
+        check(Whois::validNickname("ÃƒÂªÃ‚ÂµÃ‚Â¬ÃƒÂ«Ã‚Â¦Ã¢â‚¬Å¾") && Whois::validNickname("Peer-12_[]"), "Valid nickname refused");
         check(Whois::validNickname(std::string(504, 'A')) && !Whois::validNickname(std::string(505, 'A')), "Line limit wrong");
         check(Whois::validNickname(std::string(432, 'A'), 64) &&
             !Whois::validNickname(std::string(433, 'A'), 64), "Label overhead omitted");
@@ -244,6 +244,18 @@ int main()
     try
     {
         validation(); matching(); lifecycle(); failures(); limits(); startup(); mappingRetirement(); startupFeedback(); deliveryCauses();
+        Whois advisory;
+        check(!advisory.ownsDetail("Peer", "", same), "Idle WHOIS stole a send advisory");
+        advisory.startup(IrcMessage("PRIVMSG", {"Peer", "startup"}));
+        check(advisory.ownsDetail("Peer", "", same) && !advisory.ownsDetail("Other", "", same),
+            "Startup feedback detail ownership was not target-scoped");
+        check(!advisory.ownsDetail("Peer", "send-label", same) && advisory.ownsDetail("Other", "whois-label", same),
+            "Private WHOIS labels overlapped exact send labels");
+        Whois pendingAdvisory; begin(pendingAdvisory);
+        check(pendingAdvisory.ownsDetail("Peer", "", same), "Active WHOIS lost its 301 claim");
+        pendingAdvisory.cancel();
+        check(pendingAdvisory.ownsDetail("Peer", "", same), "Retired WHOIS lost its 301 claim");
+
         std::cout << "PASS: WHOIS validation, correlation, privacy routing, deadlines, drains, bounds and startup tails\n";
     }
     catch(const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
