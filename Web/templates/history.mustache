@@ -36,6 +36,13 @@
       <button id="invite-send" type="submit" disabled>Invite</button></p>
   </form>
   <p id="channel-control-status" role="status"></p>
+  <dialog id="kick-confirm" aria-label="Confirm kick">
+    <h3>Confirm kick</h3>
+    <p id="kick-target"></p>
+    <p><label>Reason (optional) <input id="kick-reason" autocomplete="off"></label></p>
+    <button id="kick-submit" type="button">Kick</button>
+    <button id="kick-cancel" type="button">Cancel</button>
+  </dialog>
   <form id="leave-channel" method="post" action="/part"{{^can_leave}} hidden{{/can_leave}}>
     <input type="hidden" name="channel" value="{{channel_id}}">
     <input type="hidden" name="csrf" value="{{csrf}}">
@@ -68,7 +75,7 @@
       </div>
       <p id="nickname-completion-help" class="visually-hidden">Tab completes a nickname. For multiple matches, use Up and Down to choose and Enter to confirm. Escape dismisses; Tab leaves the choices.</p>
       <p id="nickname-completion-status" role="status" class="visually-hidden"></p>
-      <p>Commands: /nick NewNick; /away [reason] sets or clears away; /me text sends an action; /topic [text] shows or sets the topic; /mode +o nick (or -o, +v, -v) changes a role; /invite nick invites. Start with // to send a literal slash.</p>
+      <p>Commands: /nick NewNick; /away [reason] sets or clears away; /me text sends an action; /topic [text] shows or sets the topic; /mode +o nick (or -o, +v, -v) changes a role; /invite nick invites; /kick nick [reason] asks for confirmation. Start with // to send a literal slash.</p>
       <button id="send" type="submit" disabled>Send</button>
       <p id="send-availability" role="status">Checking channel availability…</p>
       <p id="channel-feedback" role="status"></p>

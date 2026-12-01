@@ -173,12 +173,24 @@ def invite_flow(client, binding, irc):
 
 
 def kick_flow(client, binding, irc):
-    for nickname, reason in (("Peer", None), ("Alpha", "two  spaces 구름")):
+    for reason in ("bad\r\n", "bad\x00", "bad\x01", "x" * 510):
+        before = len(irc.controls)
+        result = client.command("channel.kick", **binding.member(client, "Peer", reason=reason))
+        check(result["type"] == "error" or result.get("data", {}).get("state") == "refused", result)
+        check(len(irc.controls) == before, "Invalid kick reason wrote IRC")
+    for numeric in ("482", "441"):
+        ident, native = pending(client, irc, "channel.kick", binding.member(client, "Peer"), "KICK #send Peer")
+        irc.reply(native, [":local " + numeric + " Collector " + ("Peer #send" if numeric == "441" else "#send") + " :Denied"], batch=irc.labels)
+        outcome(client, ident, "refused")
+        check(any(m["nickname"] == "Peer" for m in roster(client, binding.scope)["members"]), "Refusal removed target")
+    for nickname, reason in (("Peer", None), ("Alpha", "two  spaces 구름"), ("Collector", "self kick")):
         params = binding.member(client, nickname, **({} if reason is None else {"reason": reason}))
         wire = "KICK #send " + nickname + ("" if reason is None else " :" + reason)
         ident, native = pending(client, irc, "channel.kick", params, wire)
         check(any(m["nickname"] == nickname for m in roster(client, binding.scope)["members"]),
               "Kick removed target before server evidence")
+        no_terminal(client, ident)
+        irc.reply(native, [f":Collector!test@localhost KICK #other {nickname} :Wrong channel"])
         no_terminal(client, ident)
         irc.confirm(native, batch=irc.labels)
         outcome(client, ident, "confirmed")  # Must survive removal of its dispatch member token.
@@ -195,8 +207,7 @@ def stale_scope_no_write(client, binding, irc):
     check(result["type"] == "error", result)
     ping(irc, irc.connections[0], "Collector", "stale-join-fence")
     check(len(irc.controls) == before, "Old join token wrote a control")
-    # The runner must also retain a REAL old token across self PART/JOIN, and call
-    # again with auto_names=False to prove independence from roster readiness.
+    # Retain real member and join identities across rename/reuse and self rejoin.
     selected = binding.member(client, "Peer", mode="+o")
     conn = irc.connections[0]
     irc.send(conn, b":Peer!u@h NICK Renamed\r\n:Peer!new@h JOIN #send\r\n")
@@ -206,6 +217,16 @@ def stale_scope_no_write(client, binding, irc):
     check(result["type"] == "error", result)
     ping(irc, conn, "Collector", "stale-member-fence")
     check(len(irc.controls) == before, "Renamed/reused member token wrote a control")
+    del selected["mode"]
+    result = client.command("channel.kick", **selected)
+    check(result["type"] == "error", result)
+    old_join = binding.channel(nickname="Visitor")
+    irc.send(conn, b":Collector!u@h PART #send\r\n:Collector!u@h JOIN #send\r\n")
+    ping(irc, conn, "Collector", "rejoin-fence")
+    result = client.command("channel.invite", **old_join)
+    check(result["type"] == "error", result)
+    ping(irc, conn, "Collector", "stale-kick-fence")
+    check(len(irc.controls) == before, "Stale member or previous join wrote a control")
 
 
 def retired_label_keeps_state(client, binding, irc):
@@ -232,9 +253,4 @@ def wrong_reply_does_not_settle(client, binding, irc):
     no_terminal(client, ident)
     irc.confirm(native, batch=irc.labels)
     outcome(client, ident, "confirmed")
-
-
-# More involved attribution cases remain explicit in HANDOFF.md until the final
-# S1 send/control arbiter is handed over. In particular do not encode a fake
-# pre-dispatch race by merely holding a server reply: use IrcSend's mock socket.
 

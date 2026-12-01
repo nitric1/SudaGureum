@@ -85,12 +85,14 @@ async function roleUI({first, fixture, expect}) {
     await expect(row(first, 'Peer').locator('.member-nickname')).toHaveText('Peer');
   }
   for (const mode of ['+o', '-v', '+v', '-o']) {
+    const revision = await first.evaluate(() => window.SudaRoster.snapshot.revision);
     await submit(first, '/mode ' + mode + ' Peer');
     const held = await fixture('expect-control', 'MODE #send ' + mode + ' Peer');
     await first.locator('#draft').fill('newer role draft');
     await fixture('confirm-control', held);
     await expect(first.locator('#draft')).toHaveValue('newer role draft');
     await expect(first.locator('#send-status')).toHaveText('IRC confirmed the channel command.');
+    await first.waitForFunction(previous => window.SudaRoster.current && window.SudaRoster.snapshot.revision !== previous, revision);
   }
   const beforeNoop = await fixture('checkpoint');
   await submit(first, '/mode +v Peer');
@@ -137,6 +139,15 @@ async function kickUI({first, fixture, expect}) {
 
   await menu(first, 'Peer');
   await first.getByRole('menuitem', {name: 'Kick', exact: true}).click();
+  await confirmation.getByLabel('Reason (optional)', {exact: true}).fill('retained refusal');
+  await confirmation.getByRole('button', {name: 'Kick Peer', exact: true}).click();
+  const denied = await fixture('expect-control', 'KICK #send Peer :retained refusal');
+  await fixture('refuse-control', denied, '482');
+  await expect(first.locator('#channel-control-status')).toHaveText('IRC refused the kick. The reason is retained for this member.');
+  await expect(row(first, 'Peer')).toHaveCount(1);
+  await menu(first, 'Peer');
+  await first.getByRole('menuitem', {name: 'Kick', exact: true}).click();
+  await expect(confirmation.getByLabel('Reason (optional)', {exact: true})).toHaveValue('retained refusal');
   await confirmation.getByLabel('Reason (optional)', {exact: true}).fill('two  spaces 구름');
   await confirmation.getByRole('button', {name: 'Kick Peer', exact: true}).click();
   const held = await fixture('expect-control', 'KICK #send Peer :two  spaces 구름');
@@ -148,15 +159,19 @@ async function kickUI({first, fixture, expect}) {
 async function composerChannels({first, fixture, expect}) {
   for (const [input, wire] of [
     ['/topic from  composer', 'TOPIC #send :from  composer'],
-    ['/mode +o Peer', 'MODE #send +o Peer'], ['/mode -o Peer', 'MODE #send -o Peer'],
-    ['/mode +v Peer', 'MODE #send +v Peer'], ['/mode -v Peer', 'MODE #send -v Peer'],
+    ['/mode -o Peer', 'MODE #send -o Peer'], ['/mode -v Peer', 'MODE #send -v Peer'],
+    ['/mode +o Peer', 'MODE #send +o Peer'], ['/mode +v Peer', 'MODE #send +v Peer'],
     ['/invite Visitor', 'INVITE Visitor #send']
   ]) {
+    const revision = await first.evaluate(() => window.SudaRoster.snapshot.revision);
     await submit(first, input);
     const held = await fixture('expect-control', wire);
     await first.locator('#draft').fill('newer edit');
     await fixture('confirm-control', held);
+    await expect(first.locator('#send-status')).toHaveText('IRC confirmed the channel command.');
     await expect(first.locator('#draft')).toHaveValue('newer edit');
+    if (input.startsWith('/mode '))
+      await first.waitForFunction(previous => window.SudaRoster.current && window.SudaRoster.snapshot.revision !== previous, revision);
   }
   const checkpoint = await fixture('checkpoint');
   await submit(first, '/topic'); // Known local topic only; must emit no IRC query.
@@ -176,6 +191,7 @@ async function composerChannels({first, fixture, expect}) {
   await fixture('assert-no-actions', checkpoint);
   await expect(first.locator('#draft')).toHaveValue('/kick Peer');
   await submit(first, '/kick Peer');
+  await expect(confirmation).toBeVisible();
   await confirmation.getByRole('button', {name: 'Kick Peer', exact: true}).click();
   await release(fixture, 'KICK #send Peer');
   await expect(row(first, 'Peer')).toHaveCount(0);
@@ -187,11 +203,18 @@ async function staleConfirmation({first, fixture, expect}) {
   await first.getByRole('menuitem', {name: 'Kick', exact: true}).click();
   const confirmation = first.getByRole('dialog', {name: 'Confirm kick', exact: true});
   await expect(confirmation).toBeVisible();
+  await confirmation.getByLabel('Reason (optional)', {exact: true}).fill('never transfer this reason');
+  const oldMember = await row(first, 'Peer').getAttribute('data-member');
   await fixture('irc', ':Peer!old@host NICK Renamed', ':Peer!replacement@host JOIN #send');
   await expect(confirmation).toBeHidden();
   await fixture('assert-no-actions', checkpoint);
-  // Repeat with own PART/JOIN and auto_names=False in a separate installation:
-  // Topic/Invite regain the new join scope; member actions remain unavailable.
+  await first.waitForFunction(old => window.SudaRoster.current && window.SudaRoster.snapshot.members.some(member => member.nickname === 'Peer' && member.member !== old), oldMember);
+  await menu(first, 'Peer');
+  await first.getByRole('menuitem', {name: 'Kick', exact: true}).click();
+  await expect(confirmation.getByLabel('Reason (optional)', {exact: true})).toHaveValue('');
+  await fixture('irc', ':Collector!u@h PART #send', ':Collector!u@h JOIN #send');
+  await expect(confirmation).toBeHidden();
+  await fixture('assert-no-actions', checkpoint);
 }
 
 module.exports = {topicUI, roleUI, inviteUI, kickUI, composerChannels, staleConfirmation};

@@ -83,6 +83,14 @@ plain/labeled WSS and Chrome flows, matching and wrong-target 341 replies,
 invalid targets, refusal, newer draft preservation and no fabricated membership.
 The WSS flow also passed with the roster still unavailable.
 
+### Kick implementation
+
+The member menu and `/kick` now share one confirmation for the selected target.
+Cancel, rename/reuse and rejoin do not write; a refusal retains the reason.
+The controlled WSS and Chrome fixtures cover reasonless and reasoned KICK,
+server denial, authoritative removal, self-kick completion and stale dispatch.
+Native queued-write coverage repeats the rename/reuse check for MODE and KICK.
+
 ## S3. Durable one-to-one conversations (R8-R12)
 
 ### Archive model and ownership

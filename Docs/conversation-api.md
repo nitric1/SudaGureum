@@ -648,3 +648,29 @@ or composer draft editable. Startup/retired feedback and wrong recipients or
 arguments cannot complete a newer invite. An accepted invite never inserts a
 member: only a later authoritative JOIN changes the roster. The connection's
 interactive-control slot, deadline and no-replay policy also apply here.
+
+### Kick a current member
+
+`channel.kick` uses the selected channel's live join, public roster membership
+and opaque member token, with an optional `reason` string. It accepts no raw
+nickname and starts no WHOIS lookup.
+
+```json
+{"type":"request","id":"kick-1","op":"channel.kick","params":{"server":"network-a","channel":"9007199254741011","generation":"view-1","join":"opaque-token","membership":"8","member":"opaque-member-token","reason":"Please follow the channel rules"}}
+```
+
+The worker rechecks the current member and join before writing
+`KICK #channel nickname :reason`. An omitted or empty reason emits
+`KICK #channel nickname`. The built-in member action and `/kick nick [reason]`
+both require a confirmation dialog naming the channel and target. Cancel writes
+nothing. A rename, nickname reuse, rejoin or lost live binding invalidates the
+confirmation. Refusal retains the reason for that member, and a newer composer
+draft is never cleared by an older reply.
+
+Only a matching own KICK event confirms the request; the authoritative event
+removes the member. Plain replies require unique attribution, and labeled replies
+also match recipient and target arguments. A target-and-channel `441` is a
+refusal even if the target's PART arrived first. A confirmed self-kick can deliver
+its result after its member and join scopes disappear. Results echo the same
+channel, join, membership, member and resolved nickname as role operations.
+Unconfirmed controls are never replayed.

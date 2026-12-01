@@ -301,6 +301,8 @@ namespace SudaGureum
 
         static void queuedRoleControl(IrcClientPool &pool)
         {
+          for(const auto &command : {"MODE", "KICK"})
+          {
             auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 994));
             client->attempt_ = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");
             auto socket = std::make_shared<ControlledSocket>(); client->attempt_->socket_ = socket;
@@ -310,7 +312,7 @@ namespace SudaGureum
             channel.participants_.emplace(client->nicknameKey("Peer"), std::move(peer));
             client->sendMessage(IrcMessage("PING", {"hold-role"}));
             auto scope = std::make_shared<IrcClient::ControlScope>();
-            scope->attempt_ = client->attempt_->echoScope_; scope->command_ = "MODE"; scope->argument_ = "+o";
+            scope->attempt_ = client->attempt_->echoScope_; scope->command_ = command; scope->argument_ = std::string(command) == "MODE" ? "+o" : "reason";
             scope->channel_ = "#send"; scope->membership_ = 1; scope->nickname_ = "Peer"; scope->memberToken_ = "old-member";
             scope->mappingGeneration_ = client->mappingGeneration_; scope->accepted_ = Whois::Clock::now(); scope->valid_ = [] { return true; };
             std::string state;
@@ -318,8 +320,9 @@ namespace SudaGureum
             client->procMessage(IrcMessage("Peer!u@h", "NICK", {"Renamed"}));
             client->procMessage(IrcMessage("Peer!replacement@h", "JOIN", {"#send"}));
             socket->complete();
-            check(state == "stale" && socket->writes_ == 1, "Queued role reached a renamed or reused member");
+            check(state == "stale" && socket->writes_ == 1, "Queued member control reached a renamed or reused member");
             client->forceClose();
+          }
         }
 
         static void controlRoleKnowledge(IrcClientPool &pool)

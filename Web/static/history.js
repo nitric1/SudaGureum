@@ -63,6 +63,11 @@
       if (nicknames.length !== 1 || !validNick(nicknames[0])) throw new Error('Enter one valid nickname to invite.');
       return {operation: 'channel.invite', nickname: nicknames[0]};
     }
+    if (command === 'kick') {
+      const parts = /^([^ ]+)(?: ([\s\S]*))?$/.exec(argument.replace(/^ +/, ''));
+      if (!parts || /[\0\r\n\x01]/.test(parts[2] || '')) throw new Error('Enter one current nickname and an optional kick reason.');
+      return {operation: 'channel.kick', ...memberForCommand(parts[1]), reason: parts[2] || ''};
+    }
     if (command === 'topic') {
       if (!argument) return {operation: 'topic.local'};
       if (/[\0\r\n\x01]/.test(argument) || new TextEncoder().encode('TOPIC ' + form.dataset.target + ' :' + argument + '\r\n').length > 512)
@@ -137,7 +142,7 @@
   } catch (_) {}
   const updateSend = () => {
     const control = /^\/(?:nick|away)(?: |$)/i.test(draft.value);
-    const localTopic = /^\/topic *$/i.test(draft.value), channelControl = /^\/(?:topic|mode|invite)(?: |$)/i.test(draft.value);
+    const localTopic = /^\/topic *$/i.test(draft.value), channelControl = /^\/(?:topic|mode|invite|kick)(?: |$)/i.test(draft.value);
     send.disabled = stopped || controlPosting || !!pending || (localTopic ? false : channelControl ? !channelControlJoin || !selection :
       control ? !serverReady || !selection : !available);
     document.dispatchEvent(new CustomEvent('sudagureum:channel-controls'));
@@ -317,8 +322,17 @@
     if (parsed.operation.startsWith('channel.')) {
       const attempt = {text: draft.value, revision};
       try {
+        if (parsed.operation === 'channel.kick') {
+          const choice = await window.SudaMemberActions.confirmKick(parsed);
+          if (!choice) return;
+          if (choice.reason !== parsed.reason && revision === attempt.revision && draft.value === attempt.text) {
+            draft.value = '/kick ' + parsed.nickname + (choice.reason ? ' ' + choice.reason : '');
+            ++revision; attempt.text = draft.value; attempt.revision = revision; save();
+          }
+          parsed.reason = choice.reason;
+        }
         const args = parsed.operation === 'channel.topic' ? {text: parsed.text} : parsed.operation === 'channel.invite' ? {nickname: parsed.nickname} :
-          {membership: parsed.membership, member: parsed.member, mode: parsed.mode};
+          {membership: parsed.membership, member: parsed.member, ...(parsed.operation === 'channel.role' ? {mode: parsed.mode} : {reason: parsed.reason})};
         show('Waiting for IRC confirmation…');
         const result = await requestChannelControl(parsed.operation, args);
         if (!result) return;
@@ -556,7 +570,7 @@
             const summary = document.createElement('summary'); summary.textContent = 'Actions';
             summary.setAttribute('role', 'button'); summary.setAttribute('aria-label', 'Actions for ' + member.nickname);
             const options = document.createElement('div'); options.setAttribute('role', 'menu');
-            for (const [action, label] of [['+v', 'Grant voice'], ['-v', 'Revoke voice'], ['+o', 'Grant operator'], ['-o', 'Revoke operator']]) {
+            for (const [action, label] of [['+v', 'Grant voice'], ['-v', 'Revoke voice'], ['+o', 'Grant operator'], ['-o', 'Revoke operator'], ['kick', 'Kick']]) {
               const button = document.createElement('button'); button.type = 'button'; button.setAttribute('role', 'menuitem');
               button.dataset.channelAction = action; button.textContent = label; button.disabled = true; options.append(button);
             }
@@ -1002,4 +1016,71 @@
   for (const name of ['channel-controls', 'conversation-scope', 'disconnected'])
     document.addEventListener('sudagureum:' + name, update);
   update();
+})();
+
+// A kick is confirmed against the exact live join and member selected by the user.
+(() => {
+  const dialog = document.getElementById('kick-confirm'), actions = window.SudaMemberActions;
+  if (!dialog || !actions) return;
+  const input = document.getElementById('kick-reason'), submit = document.getElementById('kick-submit');
+  const status = document.getElementById('channel-control-status');
+  let pending = null, retained = null;
+  const same = (a, b) => a && b && ['server', 'channel', 'generation', 'join'].every(key => a[key] === b[key]);
+  const key = (binding, target) => JSON.stringify([binding.server, binding.channel, binding.join, target.membership, target.member]);
+  const finish = choice => {
+    if (!pending) return;
+    const selected = pending; pending = null;
+    retained = {key: key(selected.binding, selected.target), reason: input.value};
+    if (dialog.open) dialog.close();
+    selected.resolve(choice);
+  };
+  const update = () => {
+    if (pending && (!same(pending.binding, window.SudaChannelControls.binding) || !actions.current(pending.target))) {
+      status.textContent = 'The selected member or live channel changed. Review the current member before trying again.';
+      finish(null);
+    }
+  };
+  const confirmKick = target => {
+    const binding = window.SudaChannelControls.binding;
+    if (pending || !binding || window.SudaChannelControls.busy || !actions.current(target))
+      return Promise.reject(new Error('This member is no longer current. Review the live roster.'));
+    return new Promise(resolve => {
+      pending = {binding, target, resolve};
+      input.value = Object.hasOwn(target, 'reason') ? target.reason : retained?.key === key(binding, target) ? retained.reason : '';
+      document.getElementById('kick-target').textContent = 'Kick ' + target.nickname + ' from ' + document.getElementById('composer').dataset.target + '?';
+      submit.textContent = 'Kick ' + target.nickname;
+      dialog.showModal(); input.focus();
+    });
+  };
+  submit.addEventListener('click', () => {
+    update(); if (!pending) return;
+    if (/[\x00\r\n\x01]/.test(input.value)) { status.textContent = 'Enter one reason without protocol or CTCP delimiters.'; return; }
+    finish({reason: input.value});
+  });
+  document.getElementById('kick-cancel').addEventListener('click', () => finish(null));
+  dialog.addEventListener('cancel', event => { event.preventDefault(); finish(null); });
+  dialog.addEventListener('close', () => { if (!dialog.open) finish(null); });
+  window.SudaMemberActions = Object.freeze({...actions, confirmKick});
+  document.getElementById('members-list').addEventListener('click', async event => {
+    const button = event.target.closest('[data-channel-action="kick"]');
+    if (!button || button.disabled) return;
+    const selected = actions.target(button.closest('.member-row'));
+    if (!selected) return;
+    button.closest('details').open = false;
+    try {
+      const choice = await confirmKick(selected);
+      if (!choice) return;
+      if (!actions.current(selected)) throw new Error('This member is no longer current. Review the live roster.');
+      status.textContent = 'Waiting for IRC kick confirmation…';
+      const result = await window.SudaChannelControls.request('channel.kick',
+        {membership: selected.membership, member: selected.member, reason: choice.reason});
+      if (!result) return;
+      status.textContent = result.state === 'confirmed' ? 'IRC confirmed the kick of ' + selected.nickname + '.' :
+        result.state === 'refused' ? 'IRC refused the kick. The reason is retained for this member.' :
+        'Kick unconfirmed. The reason is retained; it will not be replayed.';
+    } catch (error) { status.textContent = error.code ? error.message : error.message || 'Kick unconfirmed. It will not be replayed.'; }
+  });
+  for (const name of ['channel-controls', 'roster', 'roster-stale', 'conversation-scope', 'disconnected'])
+    document.addEventListener('sudagureum:' + name, update);
+  window.addEventListener('pagehide', () => finish(null));
 })();
