@@ -516,16 +516,22 @@ namespace SudaGureum
                 std::cout << "PASS: worker-delayed NAMES deadlines, nickname reuse resync, atomic rename, no-op changes and sticky stream retirement\n";
             }
             auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 1));
-            User user("test", pool, {});
+            UserServerInfo profile;
+            profile.name_ = "server"; profile.displayName_ = "Fixture";
+            profile.host_ = "127.0.0.1"; profile.port_ = 1; profile.encoding_ = "UTF-8";
+            profile.nicknames_ = {"Collector"}; profile.channels_ = {"#send"};
+            UserServerInfoSet profiles; profiles.insert(profile);
+            User user("test", pool, profiles);
+            const auto conversation = user.servers().begin()->catalog_.channels_.front().id_;
             auto &archive = user.archive();
             archive.recoverSubmissions();
             std::vector<std::string> events;
             client->onChannelMessage += [&](const IrcClient::ChannelMessageArgs &args)
             {
                 events.push_back(args.message_);
-                if(args.ownIdentity_ && archive.reconcileEcho("server", "#send", args.attempt_, args.message_).matched_)
+                if(args.ownIdentity_ && archive.reconcileEcho("server", conversation, args.attempt_, args.message_, {args.labeled_, args.attempt_, args.echoChannelId_, args.echoSubmission_}).matched_)
                     return;
-                archive.insert("server", "#send", {std::chrono::system_clock::now(), args.nickname_, LogLine::PRIVMSG, args.message_});
+                archive.insert("server", conversation, {std::chrono::system_clock::now(), args.nickname_, LogLine::PRIVMSG, args.message_});
             };
             auto install = [&]()
             {
@@ -595,18 +601,18 @@ namespace SudaGureum
             auto submit = [&](const std::string &text)
             {
                 const auto id = std::to_string(++nextId);
-                archive.reserveSubmission("server", "#send", id, text);
+                archive.reserveSubmission("server", conversation, id, text);
                 client->submitChannelMessage("#send", text,
                     [&, id](const std::string &attempt, int64_t order, const std::string &nickname)
                     {
-                        archive.prepareSubmissionEcho("server", "#send", id, attempt, order, nickname); return true;
+                        archive.prepareSubmissionEcho("server", conversation, id, attempt, order, nickname); return true;
                     },
                     [&, id](IrcClient::WriteOutcome outcome, const std::string &nickname, const std::string &error)
                     {
                         if(outcome != IrcClient::WriteOutcome::Sent)
                             events.push_back(outcome == IrcClient::WriteOutcome::Written ? "sent" :
                                 outcome == IrcClient::WriteOutcome::Unknown ? "unknown" : "failed");
-                        archive.finishSubmission("server", "#send", id,
+                        archive.finishSubmission("server", conversation, id,
                             outcome == IrcClient::WriteOutcome::Written ? Submission::AwaitingFeedback :
                             outcome == IrcClient::WriteOutcome::Sent ? Submission::Sent :
                             outcome == IrcClient::WriteOutcome::Unknown ? Submission::Unknown : Submission::Failed, nickname, error);
@@ -620,7 +626,7 @@ namespace SudaGureum
             check(events.empty() && socket->reads_ == 1, "Incoming frames escaped an unfinished write or started another read");
             socket->complete();
             check(events == std::vector<std::string>{"sent", "A", "B"}, "Early echo/peer frames did not follow write completion");
-            auto records = archive.readRecentMessages("server", "#send", 100);
+            auto records = archive.readRecentMessages("server", conversation, 100);
             check(records.size() == 2 && records[0].message_ == "A" && records[1].message_ == "B", "Early echo duplicated or reordered A/B");
             socket->barrier();
             events.clear();
@@ -629,7 +635,7 @@ namespace SudaGureum
             socket->complete({}, true);
             check(events == std::vector<std::string>{"unknown", "C", "D"}, "Short write discarded already-received frames");
             check(socket->messageWrites_ == 2 && client->closed_, "Failed socket started another write");
-            records = archive.readRecentMessages("server", "#send", 100);
+            records = archive.readRecentMessages("server", conversation, 100);
             check(records.size() == 4 && records[2].message_ == "C" && records[3].message_ == "D", "Echo did not resolve unknown before peer history");
             socket->readCallback_ = {}; socket->writeCallback_ = {};
 
@@ -643,14 +649,14 @@ namespace SudaGureum
             auto current = submit("F");
             const auto currentWrite = client->activeWrite_;
             staleCallback({}, staleSize);
-            check(client->activeWrite_ == currentWrite && archive.submission("server", "#send", current)->state_ == Submission::Pending,
+            check(client->activeWrite_ == currentWrite && archive.submission("server", conversation, current)->state_ == Submission::Pending,
                 "Old completion claimed the new attempt");
             replacement->receive(":Collector NICK :Renamed\r\n:Renamed PRIVMSG #send :F\r\n:Collector PRIVMSG #send :F\r\n");
             replacement->complete();
-            records = archive.readRecentMessages("server", "#send", 100);
+            records = archive.readRecentMessages("server", conversation, 100);
             check(records.size() == 6 && records[4].nickname_ == "Collector" && records[4].message_ == "F" &&
                 records[5].nickname_ == "Collector" && records[5].message_ == "F", "Early nickname change or old nickname reuse lost a message");
-            check(archive.submission("server", "#send", obsolete)->state_ == Submission::Unknown, "Stale completion changed an unknown outcome");
+            check(archive.submission("server", conversation, obsolete)->state_ == Submission::Unknown, "Stale completion changed an unknown outcome");
             client->forceClose(); replacement->readCallback_ = {}; replacement->writeCallback_ = {};
             socket = install(); events.clear();
             submit("before membership loss");
@@ -659,7 +665,7 @@ namespace SudaGureum
             socket->complete();
             socket->barrier();
             check(events == std::vector<std::string>{"sent", "failed"} && socket->messageWrites_ == 1 &&
-                archive.submission("server", "#send", queued)->state_ == Submission::Failed,
+                archive.submission("server", conversation, queued)->state_ == Submission::Failed,
                 "A queued submission wrote after confirmed membership was lost");
             client->forceClose(); socket->readCallback_ = {}; socket->writeCallback_ = {};
             std::cout << "PASS: controlled early echo/read completion, ordered A/B, bounded read pause, short-write buffered frames, stale callbacks, nickname reuse and queued membership loss\n";

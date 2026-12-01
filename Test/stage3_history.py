@@ -11,6 +11,7 @@ import sqlite3
 import tempfile
 import time
 
+from fixture_sql import connect_archive, seed_log
 from stage1_integration import check, config_text, write_config
 from stage2_integration import MappingIrc, eventually, ping, rows, sender
 from stage3_auth import certificate, login, request, sign_out, web_server
@@ -66,7 +67,7 @@ def history(cookie, expected, path="/history"):
 
 
 def denied(cookie=None):
-    for path in ("/history", "/history?user_id=other&server=elsewhere&channel=%23private"):
+    for path in ("/history", "/history?user_id=other&server=elsewhere&conversation=%23private"):
         status, headers, body = request(path=path, cookie=cookie)
         check(status == 303 and headers.get("Location") == "/login", (status, headers, body))
         check(headers.get("Cache-Control") == "no-store" and "<table>" not in body, "Anonymous history leaked/cached data")
@@ -114,7 +115,7 @@ def restart_history_case(executable, directory, certificates):
             cookie_c = login(values)
             complete, _ = history(cookie_c, expected)
             check(complete[:2] == before, "Refreshing changed A/B metadata")
-            for parameter in ("user_id=other", "server=other", "channel=%23elsewhere", "before=invalid"):
+            for parameter in ("user_id=other", "server=other", "conversation=%23elsewhere", "before=invalid"):
                 status, headers, body = request(path="/history?" + parameter, cookie=cookie_c)
                 check(status == 400 and "<table>" not in body and headers.get("Cache-Control") == "no-store",
                       "A request selected history outside the configured keys")
@@ -186,7 +187,7 @@ def empty_and_recent_case(executable, directory, certificates):
         with web_server(executable, directory, irc, values) as conn:
             ping(irc, conn, values["irc_nickname"], "before-anonymous-storage-lock")
             # Collection has opened the database. Anonymous history must not read it.
-            with closing(sqlite3.connect(archive)) as db:
+            with closing(connect_archive(archive)) as db:
                 db.execute("BEGIN EXCLUSIVE")
                 denied()
                 db.rollback()
@@ -208,16 +209,15 @@ def empty_and_recent_case(executable, directory, certificates):
             eventually(lambda: len(rows(archive)) == len(expected), "Recent messages were not archived once")
             history(cookie, expected[-100:])
             # Mixed existing archives must filter ordinary messages before the recent LIMIT.
-            with closing(sqlite3.connect(archive)) as db:
-                insert = "INSERT INTO Log(userId,serverName,channel,logTime,nickname,logType,message) VALUES(?,?,?,?,?,?,?)"
+            with closing(connect_archive(archive)) as db:
+
                 now = int(time.time())
                 for index in range(120):
-                    db.execute(insert, (values["user_id"], values["irc_server_name"], values["irc_channel"], now,
-                                        "NoticeSender", 4, f"NOTICE_EXCLUDED_{index}"))
+                    seed_log(db, None, values['user_id'], values['irc_server_name'], values['irc_channel'], now, 'NoticeSender', 4, f'NOTICE_EXCLUDED_{index}', 1, 0)
                 for user, server, channel in (("other owner", values["irc_server_name"], values["irc_channel"]),
                                               (values["user_id"], "other server", values["irc_channel"]),
                                               (values["user_id"], values["irc_server_name"], "#other")):
-                    db.execute(insert, (user, server, channel, now, "Other", 5, "PRIVATE_OTHER_HISTORY"))
+                    seed_log(db, None, user, server, channel, now, 'Other', 5, 'PRIVATE_OTHER_HISTORY', 1, 0)
                 db.commit()
             _, body = history(cookie, expected[-100:])
             check("NOTICE_EXCLUDED" not in body and "PRIVATE_OTHER_HISTORY" not in body, "Mixed archive records leaked")

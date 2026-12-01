@@ -33,9 +33,10 @@ def run(args, password):
     try:
         catalog = data(client.command("catalog.list"))
         server = next(row for row in catalog["servers"] if not args.server or row["key"] == args.server)
-        channel = next(row for row in server["channels"] if not args.channel or row["id"] == args.channel)
-        key, channel_id = server["key"], channel["id"]
-        print(json.dumps(dict(step="discovery", server=key, channel=channel_id)), flush=True)
+        selected = next(row for row in server["conversations"] if not args.conversation or row["id"] == args.conversation)
+        key, conversation_id = server["key"], selected["id"]
+        identity = dict(account=args.user_id, server=key, conversation=conversation_id, kind=selected["kind"])
+        print(json.dumps(dict(step="discovery", server=key, conversation=conversation_id)), flush=True)
         unknown = client.command("example.unknown")
         if unknown.get("error", {}).get("code") != "unknown_operation":
             raise RuntimeError("Missing typed unknown-operation result")
@@ -43,8 +44,9 @@ def run(args, password):
         account.apply(data(client.command("account.open", generation=account.generation)))
 
         def apply_batch(batch):
-            conversation.apply(batch)
-            write_json(position_file, dict(position=conversation.position, entries=list(conversation.entries.values()),
+            if not conversation.apply(batch):
+                raise RuntimeError("Conversation batch does not match the selected typed identity")
+            write_json(position_file, dict(identity=identity, position=conversation.position, entries=list(conversation.entries.values()),
                                            submissions=list(conversation.submissions.values()), gaps=list(conversation.gaps.values())))
             for entry in batch["entries"]:
                 print(json.dumps(dict(step="entry", **entry), ensure_ascii=False), flush=True)
@@ -60,9 +62,11 @@ def run(args, password):
                     raise RuntimeError("Unexpected application envelope")
 
         def open_conversation():
-            params = dict(server=key, channel=channel_id, generation=conversation.generation)
+            params = dict(server=key, conversation=conversation_id, generation=conversation.generation)
             if position_file.exists():
                 saved = json.loads(position_file.read_text(encoding="utf-8"))
+                if saved["identity"] != identity:
+                    raise RuntimeError("Saved history belongs to another account or conversation; keep its state directory")
                 params["position"] = saved["position"]
                 conversation.entries = {row["id"]: row for row in saved["entries"]}
                 conversation.submissions = {row["id"]: row for row in saved["submissions"]}
@@ -84,21 +88,21 @@ def run(args, password):
             messages = [entry for entry in conversation.entries.values() if entry["kind"] == "message"]
             if messages:
                 displayed = max(messages, key=lambda entry: int(entry["id"]))["id"]
-                result = data(client.acknowledge_read(key, channel_id, displayed))
+                result = data(client.acknowledge_read(key, conversation_id, displayed))
                 account.acknowledge(result, account.epoch)
                 print(json.dumps(dict(step="read", **result)), flush=True)
 
         open_conversation()
         if attempt_file.exists():
             attempt = json.loads(attempt_file.read_text(encoding="utf-8"))
-            if (attempt["server"], attempt["channel"]) != (key, channel_id):
+            if any(attempt[field] != value for field, value in identity.items()):
                 raise RuntimeError("Saved attempt belongs to another conversation; keep its state directory")
         else:
-            attempt = dict(server=key, channel=channel_id, id=uuid.uuid4().hex, text=args.text)
+            attempt = dict(identity, id=uuid.uuid4().hex, text=args.text)
             write_json(attempt_file, attempt)  # Commit local recovery identity before the one allowed send.
-            data(client.send_submission(key, channel_id, attempt["id"], attempt["text"]))
+            data(client.send_submission(key, conversation_id, attempt["id"], attempt["text"]))
         for _ in range(40):
-            outcome = data(client.get_submission(key, channel_id, attempt["id"]))
+            outcome = data(client.get_submission(key, conversation_id, attempt["id"]))
             if outcome["state"] != "pending" and not outcome["feedback_pending"]:
                 break
             time.sleep(.1)
@@ -132,7 +136,7 @@ def main():
     parser.add_argument("--ca-file")
     parser.add_argument("--password-stdin", action="store_true", help="Read one password line from stdin instead of prompting")
     parser.add_argument("--server")
-    parser.add_argument("--channel")
+    parser.add_argument("--conversation")
     parser.add_argument("--state-directory", type=Path, required=True)
     parser.add_argument("--text", default="Hello from the API example")
     parser.add_argument("--reply-text", default="Reply to the API example")

@@ -86,8 +86,8 @@ async function run() {
         await expect(settings.locator('[name="nickname"]')).toHaveValue('EditedNick');
         await expect(settings.locator('[name="port"]')).toHaveValue('6699');
         await expect(settings.locator('[name="tls"]')).not.toBeChecked();
-        await page.goto(origin + '/history?channel=' + first);
-        const select = id => page.locator('#channel-list a[href="/history?channel=' + id + '"]').click();
+        await page.goto(origin + '/history?conversation=' + first);
+        const select = id => page.locator('#channel-list a[href="/history?conversation=' + id + '"]').click();
         await page.locator('#draft').fill('draft for A');
         await select(second);
         const bookmark = page.url();
@@ -108,10 +108,10 @@ async function run() {
         await expect(page.locator('tbody')).not.toContainText('browser send on B');
         await select(second);
         await expect(page.locator('tbody')).toContainText('browser send on B');
-        const outcome = async () => (await context.request.get(origin + '/submission?channel=' + second + '&id=' + submission.id)).json();
+        const outcome = async () => (await context.request.get(origin + '/submission?conversation=' + second + '&id=' + submission.id)).json();
         const readPosition = async () => {
             const response = await context.request.get(origin + '/unread');
-            return (await response.json()).channels.find(row => row.channel === second).read_position;
+            return (await response.json()).conversations.find(row => row.conversation === second).read_position;
         };
         await expect.poll(async () => (await outcome()).state).toBe('sent');
         const archiveId = (await outcome()).archive_id;
@@ -146,7 +146,7 @@ async function run() {
             expect(denied.status()).toBe(303);
             expect(denied.headers().location).toBe('/login');
         }
-        for (const path of ['/unread', '/mentions/updates', '/submission?channel=' + second + '&id=' + submission.id]) {
+        for (const path of ['/unread', '/mentions/updates', '/submission?conversation=' + second + '&id=' + submission.id]) {
             expect((await page.request.get(origin + path, {headers})).status()).toBe(401);
         }
         const settingsFields = {host: 'localhost', port: replacementPort, nickname: 'OtherNick'};
@@ -155,8 +155,8 @@ async function run() {
             ['/server/edit', {...settingsFields, server}], ['/server/rename', {server, display_name: 'New name'}],
             ['/server/connect', {server}], ['/server/stop', {server}],
             ['/join', {server, name: '#other'}], ['/part', {channel: second}],
-            ['/send', {channel: second, id: randomUUID().replaceAll('-', ''), text: 'signed-out send'}],
-            ['/read', {channel: second, displayed: archiveId}],
+            ['/send', {conversation: second, id: randomUUID().replaceAll('-', ''), text: 'signed-out send'}],
+            ['/read', {conversation: second, displayed: archiveId}],
         ]) {
             const denied = await page.request.post(origin + path, {headers, form: {csrf: token, ...fields}, maxRedirects: 0});
             expect(denied.status(), path).toBe(401);

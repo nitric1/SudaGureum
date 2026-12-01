@@ -9,7 +9,7 @@ namespace SudaGureum
     {
         constexpr const char *RequiredTemplates[] = {"page_open", "page_close", "login", "redirect", "method_error", "feedback",
             "server_label", "join_form", "server_join", "server_fields", "server_row", "servers",
-            "channel_row", "channel_list", "channels", "unread_row", "unread_channels",
+            "channel_row", "peer_row", "channel_list", "channels", "unread_row", "unread_channels",
             "mention_row", "mention_rows", "mentions", "history_row", "collection_gap", "history"};
 
         std::string filenameText(const std::filesystem::path &file)

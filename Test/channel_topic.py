@@ -19,7 +19,7 @@ from stage3_setup import PASSWORD
 
 
 def updates(channel):
-    return f"/updates?after=0&revision=0&channel={channel}"
+    return f"/updates?after=0&revision=0&conversation={channel}"
 
 
 def expect_topic(cookie, channel, freshness, value):
@@ -46,7 +46,7 @@ def initial_case(executable, directory, certs):
             state(cookie, second, "Joined")
             expect_topic(cookie, first, "waiting", None)
             expect_topic(cookie, second, "waiting", None)
-            path = "/history?channel=" + first
+            path = "/history?conversation=" + first
             check("Waiting for topic from IRC." in request(path=path, cookie=cookie)[2], "Missing initial topic state")
             check(request(path=updates(first))[0] == 401, "Anonymous topic access")
 

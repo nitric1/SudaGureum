@@ -10,11 +10,12 @@ import subprocess
 import tempfile
 import uuid
 
+from fixture_sql import connect_archive
 from channel_join import available, join, joined_id, membership
 from channel_routing import check_messages, response_json, submit_to
 from keyed_join import post_key
 from stage1_integration import certificate, check
-from stage1_send import csrf
+from stage1_send import csrf, selected_conversation
 from stage2_integration import eventually, ping
 from stage2_outcomes import FeedbackIrc
 from stage3_auth import login, request, sign_out, web_server
@@ -61,7 +62,7 @@ def leave_case(executable, directory, certs):
             first = joined_id(join(cookie, token, "#send"))
             other = joined_id(post_key(cookie, token, "#leave", uuid.uuid4().hex))
             state(cookie, other, "Joined")
-            page = request(path="/history?channel=" + other, cookie=cookie)[2]
+            page = request(path="/history?conversation=" + other, cookie=cookie)[2]
             check('action="/part"' in page, "No way to leave from the channel page")
             revoked = login(values)
             revoked_token = csrf(revoked)
@@ -70,12 +71,12 @@ def leave_case(executable, directory, certs):
             check(part(cookie, "0" * 64, other)[0] == 403, "Missing CSRF protection")
             for target in ("0", "1x", "999999"):
                 check(part(cookie, token, target)[0] in (400, 404), "Invalid channel reference accepted")
-            with closing(sqlite3.connect(archive)) as db, db:
+            with closing(connect_archive(archive)) as db, db:
                 db.execute("CREATE TRIGGER reject_key_clear BEFORE DELETE ON ChannelKey"
                            " BEGIN SELECT RAISE(FAIL,'fixture key write failure'); END")
             check(part(cookie, token, other)[0] == 503, "Unsaved departure was accepted")
-            with closing(sqlite3.connect(archive)) as db, db:
-                check(db.execute("SELECT desiredMembership FROM Channel WHERE idx=?", (other,)).fetchone() == (1,),
+            with closing(connect_archive(archive)) as db, db:
+                check(db.execute('SELECT desiredMembership FROM ChannelMembership WHERE conversationId=?', (other,)).fetchone() == (1,),
                       "Failed transaction changed the durable choice")
                 db.execute("DROP TRIGGER reject_key_clear")
             check(available(cookie, other) and not irc.targets("PART"), "Failed leave changed IRC membership")
@@ -83,7 +84,7 @@ def leave_case(executable, directory, certs):
 
             written, queued = uuid.uuid4().hex, uuid.uuid4().hex
             def result(identifier):
-                return response_json(cookie, f"/submission?id={identifier}&channel={other}")["state"]
+                return response_json(cookie, f"/submission?id={identifier}&conversation={other}")["state"]
 
             check(submit_to(cookie, token, other, written, "already written") in (200, 202), "Send failed")
             barrier = irc.barrier(0)
@@ -104,11 +105,11 @@ def leave_case(executable, directory, certs):
             irc.pong(conn, barrier)
             eventually(lambda: result(written) == "sent" and result(queued) == "failed", "Incorrect leave/send outcomes")
             check(irc.wire_messages() == [("Collector", "PRIVMSG #leave :already written")], "A queued send escaped")
-            with closing(sqlite3.connect(archive)) as db:
-                check(db.execute("SELECT desiredMembership FROM Channel WHERE idx=?", (other,)).fetchone() == (0,) and
-                      db.execute("SELECT count(*) FROM ChannelKey WHERE channelId=?", (other,)).fetchone() == (0,),
+            with closing(connect_archive(archive)) as db:
+                check(db.execute('SELECT desiredMembership FROM ChannelMembership WHERE conversationId=?', (other,)).fetchone() == (0,) and
+                      db.execute('SELECT count(*) FROM ChannelKey WHERE conversationId=?', (other,)).fetchone() == (0,),
                       "Membership choice and private key were not cleared together")
-            page = request(path="/history?channel=" + other, cookie=cookie)[2]
+            page = request(path="/history?conversation=" + other, cookie=cookie)[2]
             check("history to keep" in page and "Archived" in page, "Left channel lost its history")
             check(joined_id(join(cookie, token, "#leave")) == other, "Explicit join lost the archived identity")
             state(cookie, other, "Joined")
@@ -137,7 +138,7 @@ def leave_case(executable, directory, certs):
             cookie = login(values)
             page = request(path="/channels", cookie=cookie)[2]
             check(not irc.targets("JOIN") and 'action="/join"' in page and "#leave" in page, "Empty selection was lost")
-            check("history to keep" in request(path="/history?channel=" + other, cookie=cookie)[2], "Lost archived messages")
+            check("history to keep" in request(path="/history?conversation=" + other, cookie=cookie)[2], "Lost archived messages")
     finally:
         irc.close()
     print("PASS: saved PART, key cleanup, stale and queued sends, duplicate leave, archive access and last departure")
@@ -234,8 +235,8 @@ def identity_case(executable, directory, certs):
             check(rejoin_id(ids["#Twin"])[0] == 409, "Equivalent archived record replaced the active membership")
             irc.send(conn, b":Peer!p@localhost PRIVMSG #TWIN :after selected rejoin\r\n")
             ping(irc, conn, "Collector", "routed-to-selection")
-            check_messages(cookie, "/history?channel=" + selected, ["before #twin", "after selected rejoin"])
-            check_messages(cookie, "/history?channel=" + ids["#Twin"], ["before #Twin"])
+            check_messages(cookie, "/history?conversation=" + selected, ["before #twin", "after selected rejoin"])
+            check_messages(cookie, "/history?conversation=" + ids["#Twin"], ["before #Twin"])
             state(cookie, ids["#Twin"], "Archived")
             check(len(irc.targets("JOIN")) == before + 1, "Repeated rejoin caused multiple JOINs")
     finally:
@@ -292,24 +293,24 @@ def absence_case(executable, directory, certs):
             state(cookie, kept, "Joined")
             planned = joined_id(join(cookie, token, "#planned"))
             state(cookie, planned, "Joined")
-            path = "/history?channel=" + planned
+            path = "/history?conversation=" + planned
             irc.send(conn, b":Peer!p@localhost PRIVMSG #planned :before intentional absence\r\n")
             ping(irc, conn, "Collector", "before-leave")
-            with closing(sqlite3.connect(archive)) as db, db:
-                anchor = db.execute("SELECT idx FROM Log WHERE channel='#planned'").fetchone()[0]
+            with closing(connect_archive(archive)) as db, db:
+                anchor = db.execute("SELECT idx FROM Log WHERE conversationId IN (SELECT idx FROM Conversation WHERE kind='channel' AND target='#planned')").fetchone()[0]
                 db.execute("CREATE TRIGGER blocked_gap BEFORE INSERT ON CollectionGap BEGIN SELECT RAISE(FAIL,'fixture write failure'); END")
             check(part(cookie, token, planned)[0] == 503 and available(cookie, planned), "Unrecorded absence was accepted")
-            with closing(sqlite3.connect(archive)) as db, db:
+            with closing(connect_archive(archive)) as db, db:
                 db.execute("DROP TRIGGER blocked_gap")
             joined_id(part(cookie, token, planned))
             irc.send(conn, b":Peer!p@localhost PRIVMSG #planned :after collection cutoff\r\n")
             ping(irc, conn, "Collector", "part-still-pending")
-            updates_path = f"/updates?after=0&revision=0&channel={planned}"
+            updates_path = f"/updates?after=0&revision=0&conversation={planned}"
             initial = response_json(cookie, updates_path)["gaps"]
             check(len(initial) == 1 and "Planned absence began" in initial[0]["html"], "Missing deliberate absence in live updates")
-            check(str(anchor + 1) in initial[0]["html"] and "channel=" + planned in initial[0]["html"], "Missing scoped anchor")
+            check(str(anchor + 1) in initial[0]["html"] and "conversation=" + planned in initial[0]["html"], "Missing scoped anchor")
             check("after collection cutoff" not in request(path=path, cookie=cookie)[2], "Collection continued inside a planned absence")
-            check(not response_json(cookie, "/updates?after=0&revision=0")["gaps"], "Departure affected another channel")
+            check(not response_json(cookie, "/updates?after=0&revision=0&conversation=" + selected_conversation(cookie))["gaps"], "Departure affected another channel")
             process.kill()
             process.wait(timeout=5)
         with web_server(executable, directory, irc, values) as conn:
@@ -343,9 +344,8 @@ def absence_case(executable, directory, certs):
             check(len(mixed) == 2 and mixed[1]["id"] == forced[1]["id"] and
                   all(label in mixed[1]["html"] for label in ("Collection stopped", "Deliberate absence requested", "Not yet resumed")),
                   "Leave during outage lost the departure or relabeled the preceding outage")
-            with closing(sqlite3.connect(archive)) as db:
-                rows = db.execute("SELECT reason, afterMessageId, stoppedAt, leftAt, resumedAt"
-                                  " FROM CollectionGap WHERE channel='#planned' ORDER BY idx").fetchall()
+            with closing(connect_archive(archive)) as db:
+                rows = db.execute("SELECT reason, afterMessageId, stoppedAt, leftAt, resumedAt FROM CollectionGap WHERE conversationId IN (SELECT idx FROM Conversation WHERE kind='channel' AND target='#planned') ORDER BY idx").fetchall()
                 check(len(rows) == 2 and rows[0][:2] == (1, anchor) and rows[1][:2] == (0, anchor) and
                       rows[0][2] == rows[0][3] and rows[0][4] is not None and
                       rows[1][2] <= rows[1][3] and rows[1][4] is None, "Incorrect stored absence boundaries")
@@ -357,21 +357,20 @@ def absence_case(executable, directory, certs):
             check_messages(cookie, path, ["before intentional absence", "after rejoin"])
 
             # If an earlier outage could not be saved, a successful leave must persist both events.
-            with closing(sqlite3.connect(archive)) as db, db:
+            with closing(connect_archive(archive)) as db, db:
                 db.execute("CREATE TRIGGER blocked_outage BEFORE INSERT ON CollectionGap WHEN NEW.reason=0"
                            " BEGIN SELECT RAISE(FAIL,'fixture outage failure'); END")
             irc.held.add("#planned")
             irc.send(conn, b":Op!p@localhost KICK #planned Collector :again\r\n")
             ping(irc, conn, "Collector", "pending-outage")
             check(part(cookie, token, planned)[0] == 503, "Leave discarded an unsaved outage")
-            with closing(sqlite3.connect(archive)) as db, db:
-                check(db.execute("SELECT desiredMembership FROM Channel WHERE idx=?", (planned,)).fetchone() == (1,),
+            with closing(connect_archive(archive)) as db, db:
+                check(db.execute('SELECT desiredMembership FROM ChannelMembership WHERE conversationId=?', (planned,)).fetchone() == (1,),
                       "Failed leave changed the desired membership")
                 db.execute("DROP TRIGGER blocked_outage")
             joined_id(part(cookie, token, planned))
-            with closing(sqlite3.connect(archive)) as db:
-                pending = db.execute("SELECT reason, leftAt, resumedAt FROM CollectionGap"
-                                     " WHERE channel='#planned' AND resumedAt IS NULL").fetchall()
+            with closing(connect_archive(archive)) as db:
+                pending = db.execute("SELECT reason, leftAt, resumedAt FROM CollectionGap WHERE conversationId IN (SELECT idx FROM Conversation WHERE kind='channel' AND target='#planned') AND resumedAt IS NULL").fetchall()
                 check(len(pending) == 1 and pending[0][0] == 0 and pending[0][1] is not None,
                       "Retry lost the original outage or the later leave")
     finally:

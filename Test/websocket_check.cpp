@@ -3,6 +3,9 @@
 #include "WebSocketParser.h"
 #include "WebSocketServer.h"
 #include "User.h"
+#include "WebConversation.h"
+#include "WebUnreadRoutes.h"
+#include "WebTemplates.h"
 
 namespace
 {
@@ -72,7 +75,7 @@ namespace SudaGureum
             auto user = Users::instance().user("fixture-owner");
             const auto channel = user->servers().begin()->catalog_.channels_.front().id_;
             auto insert = [&](const std::string &text)
-            { return user->archive().insert(profile.name_, "#dev", {std::chrono::system_clock::now(), "Peer", LogLine::PRIVMSG, text}); };
+            { return user->archive().insert(profile.name_, channel, {std::chrono::system_clock::now(), "Peer", LogLine::PRIVMSG, text}); };
             const auto before = insert("before"); check(bool(before), "Initial archive insert failed");
             asio::io_context context;
             auto poll = [&] { context.restart(); return context.poll(); };
@@ -86,7 +89,7 @@ namespace SudaGureum
                 connection->start({});
                 SudaGureumRequest request;
                 request.valid_ = true; request.id_ = "open"; request.operation_ = "conversation.open";
-                request.parameters_ = std::format(R"({{"params":{{"server":"fixture-server","channel":"{}","generation":"held"}}}})", channel);
+                request.parameters_ = std::format(R"({{"params":{{"server":"fixture-server","conversation":"{}","generation":"held"}}}})", channel);
                 asio::post(strand, [connection, request] { connection->dispatch(request); }); poll();
                 check(socket->frames.size() == 1 && bool(socket->write), "Snapshot was not held");
                 return Client{connection, socket, session};
@@ -115,14 +118,14 @@ namespace SudaGureum
             while(healthy.socket->write) { healthy.socket->release(); poll(); }
             check(!healthy.socket->aborted && healthy.connection->messageId_ == *before + 271,
                 "Revoking a slow session stopped the healthy client");
-            user->archive().updateCollection(profile.name_, "#dev", {true, std::chrono::system_clock::now(), {}, std::chrono::system_clock::now()});
+            user->archive().updateCollection(profile.name_, channel, {true, std::chrono::system_clock::now(), {}, std::chrono::system_clock::now()});
             for(size_t index = 0; index < 135; ++index)
             {
                 const auto id = "failed-" + std::to_string(index);
-                user->archive().reserveSubmission(profile.name_, "#dev", id, "attempt");
-                user->archive().finishSubmission(profile.name_, "#dev", id, Submission::Failed, {}, "fixture refusal");
+                user->archive().reserveSubmission(profile.name_, channel, id, "attempt");
+                user->archive().finishSubmission(profile.name_, channel, id, Submission::Failed, {}, "fixture refusal");
                 for(bool active : {false, true})
-                    user->archive().updateCollection(profile.name_, "#dev", {active, std::chrono::system_clock::now(), {}, std::chrono::system_clock::now()});
+                    user->archive().updateCollection(profile.name_, channel, {active, std::chrono::system_clock::now(), {}, std::chrono::system_clock::now()});
             }
             poll();
             while(healthy.socket->write) { healthy.socket->release(); poll(); }
@@ -145,7 +148,7 @@ namespace SudaGureum
             const auto oldSubscription = switching.connection->subscription_;
             SudaGureumRequest replacement;
             replacement.valid_ = true; replacement.id_ = "replace"; replacement.operation_ = "conversation.open";
-            replacement.parameters_ = std::format(R"({{"params":{{"server":"fixture-server","channel":"{}","generation":"replacement"}}}})", channel);
+            replacement.parameters_ = std::format(R"({{"params":{{"server":"fixture-server","conversation":"{}","generation":"replacement"}}}})", channel);
             asio::post(switching.connection->strand_, [connection = switching.connection, replacement]
             { connection->dispatch(replacement); }); poll();
             switching.connection->changed(oldSubscription); // A notification queued by the detached interest.
@@ -345,10 +348,11 @@ namespace SudaGureum
             check(std::string_view(denied["error"]["code"].GetString()) == "conversation_not_found", "Second account selected a foreign catalog ID");
             while(secondSocket->write) { secondSocket->release(); poll(); }
             const auto ownChannel = secondUser->servers().begin()->catalog_.channels_.front().id_;
-            foreign.parameters_ = std::format(R"({{"params":{{"server":"fixture-server","channel":"{}","generation":"second"}}}})", ownChannel);
+            foreign.parameters_ = std::format(R"({{"params":{{"server":"fixture-server","conversation":"{}","generation":"second"}}}})", ownChannel);
             secondConnection->dispatch(foreign);
             while(secondSocket->write) { secondSocket->release(); poll(); }
             foreign.id_ = "second-members"; foreign.operation_ = "members.open";
+            foreign.parameters_ = std::format(R"({{"params":{{"server":"fixture-server","channel":"{}","generation":"second"}}}})", ownChannel);
             secondConnection->dispatch(foreign);
             auto isolated = decode(secondSocket->frames.back());
             check(isolated["data"]["count"].IsNull() && isolated["data"]["members"].Empty(), "Second account inherited a foreign roster");
@@ -359,7 +363,7 @@ namespace SudaGureum
             const auto repeated = user->archive().unreadState(50);
             check(unread.unread_.revision_ == unread.mentions_.revision_ && unread.unread_.revision_ == repeated.unread_.revision_,
                 "Account snapshot reads mutated revision or mixed unread/mention versions");
-            user->archive().publish(profile.name_, "#dev"); poll();
+            user->archive().publish(profile.name_, channel); poll();
             check(shared.socket->frames.size() == idleFrames && !shared.socket->write,
                 "Unchanged account state emitted an idle event");
             const auto acknowledged = user->archive().acknowledgeRead(profile.name_, channel, shared.connection->messageId_);
@@ -383,6 +387,67 @@ namespace SudaGureum
             poll();
             check(bounded.socket->aborted && bounded.connection->pendingBytes_ == 0,
                 "A slow socket exceeded its pending-output budget");
+            // Exercise the definitive shared identity without enabling peer IRC product entrypoints.
+            int64_t peer = 0;
+            {
+                SQLite::Database fixture("Data/Archive.db", SQLite::OPEN_READWRITE);
+                fixture.exec("PRAGMA foreign_keys=ON");
+                SQLite::Transaction transaction(fixture, SQLite::TransactionBehavior::IMMEDIATE);
+                SQLite::Statement insert(fixture, "INSERT INTO Conversation(userId,serverName,kind,target,caseMapping,foldedNickname)"
+                    " VALUES(?,?,'peer','Peer<&>','rfc1459','peer<&>')");
+                insert.bind(1, user->userId()); insert.bind(2, profile.name_); insert.exec();
+                peer = fixture.getLastInsertRowid();
+                transaction.commit();
+            }
+            const auto peerMessage = user->archive().insert(profile.name_, peer,
+                {std::chrono::system_clock::now(), "Peer", LogLine::PRIVMSG, "private archive fixture"});
+            check(bool(peerMessage), "Peer fixture insert failed");
+            check(user->conversation(peer)->kind_ == ConversationKind::Peer &&
+                !secondUser->conversation(peer) && !user->conversation(profile.name_, peer, ConversationKind::Channel),
+                "Owned selector or channel kind boundary failed");
+            HttpRequest::Queries selection{{"conversation", std::to_string(peer)}};
+            const auto selectedPeer = resolveConversation(*user, selection);
+            check(std::holds_alternative<Conversation>(selectedPeer) &&
+                std::get<Conversation>(selectedPeer).record_.id_ == peer, "Saved peer lookup required membership");
+            HttpResponse response;
+            check(!resolveJsonChannel(*user, {{"channel", std::to_string(peer)}}, response), "Peer reached a channel-only route");
+            check(!resolveJsonConversation(*user, {}, response), "A shared JSON operation guessed the default conversation");
+            auto privateClient = connect();
+            while(privateClient.socket->write) { privateClient.socket->release(); poll(); }
+            auto openPeer = replacement;
+            openPeer.id_ = "open-peer";
+            openPeer.parameters_ = std::format(R"({{"params":{{"server":"fixture-server","conversation":"{}","generation":"private"}}}})", peer);
+            privateClient.connection->dispatch(openPeer);
+            const auto peerFrame = decode(privateClient.socket->frames.back());
+            const auto &peerData = peerFrame["data"];
+            check(std::string_view(peerData["kind"].GetString()) == "peer" &&
+                std::string_view(peerData["conversation"].GetString()) == std::to_string(peer) &&
+                std::string_view(peerData["position"]["gap"].GetString()) == "0" &&
+                !peerData["state"].HasMember("topic") && !peerData["state"].HasMember("membership") &&
+                !peerData["state"].HasMember("collection") && peerData["state"].HasMember("send") &&
+                peerData["state"].HasMember("submissions"), "Peer shared batch leaked channel state");
+            while(privateClient.socket->write) { privateClient.socket->release(); poll(); }
+            SudaGureumRequest catalog;
+            catalog.valid_ = true; catalog.id_ = "typed-catalog"; catalog.operation_ = "catalog.list";
+            privateClient.connection->dispatch(catalog);
+            const auto catalogFrame = decode(privateClient.socket->frames.back());
+            const auto &conversations = catalogFrame["data"]["servers"][0]["conversations"];
+            bool foundPeer = false;
+            for(const auto &record : conversations.GetArray())
+                if(std::string_view(record["id"].GetString()) == std::to_string(peer))
+                    foundPeer = std::string_view(record["kind"].GetString()) == "peer" &&
+                        !record.HasMember("desired_membership");
+            check(foundPeer && !catalogFrame["data"]["servers"][0].HasMember("channels"), "Typed catalog shape drifted");
+            while(privateClient.socket->write) { privateClient.socket->release(); poll(); }
+            SudaGureumRequest read;
+            read.valid_ = true; read.id_ = "read-peer"; read.operation_ = "conversation.read";
+            read.parameters_ = std::format(R"({{"params":{{"server":"fixture-server","conversation":"{}","displayed":"{}"}}}})", peer, *peerMessage);
+            privateClient.connection->dispatch(read);
+            const auto readFrame = decode(privateClient.socket->frames.back());
+            check(std::string_view(readFrame["data"]["conversation"].GetString()) == std::to_string(peer) &&
+                std::string_view(readFrame["data"]["unread"].GetString()) == "0", "Shared peer read was not acknowledged");
+            privateClient.connection->stop(); poll();
+            std::cout << "PASS: owned typed catalog, saved peer read, peer-safe batches and channel kind rejection\n";
             healthy.connection->stop(); poll();
             std::cout << "PASS: deterministic held snapshot, coalesced notifications, bounded catch-up, healthy peer and queued revocation\n";
         }
@@ -431,10 +496,10 @@ int main(int argc, char **argv)
         WebSocketParser invalid;
         check(invalid.parse(frame(1, "{}"), control, [&](const auto &value) { check(!value.valid_, "Invalid request accepted"); }),
             "Envelope failure closed supported text transport");
-        const std::string open = R"({"type":"request","id":"open","op":"conversation.open","params":{"server":"a","channel":"1","generation":"v"}})";
+        const std::string open = R"({"type":"request","id":"open","op":"conversation.open","params":{"server":"a","conversation":"1","generation":"v"}})";
         check(invalid.parse(frame(1, open), control, [&](const auto &value)
             { check(value.valid_ && value.parameters_ == open, "Operation parameters were lost"); }), "Parameterized request rejected");
-        const std::string resume = R"({"type":"request","id":"open","op":"conversation.open","params":{"server":"a","channel":"1","generation":"v","position":{"server":"a","channel":"1","message":"9","submission":"2","gap":"0","send":"1","epoch":"process-a"}}})";
+        const std::string resume = R"({"type":"request","id":"open","op":"conversation.open","params":{"server":"a","conversation":"1","generation":"v","position":{"server":"a","conversation":"1","message":"9","submission":"2","gap":"0","send":"1","epoch":"process-a"}}})";
         check(invalid.parse(frame(1, resume), control, [&](const auto &value)
             { check(value.valid_ && value.parameters_ == resume, "Nested position was not preserved"); }), "Resume JSON transport rejected");
 

@@ -11,6 +11,7 @@ import socket
 import sqlite3
 import tempfile
 
+from fixture_sql import connect_archive, seed_gap, seed_submission
 from channel_routing import response_json
 from stage1_integration import check, config_text, write_config
 from stage2_integration import MappingIrc, ping
@@ -123,7 +124,7 @@ def check_list_partials(cookie):
 
     catalog = response_json(cookie, "/unread?settings=1")
     server, = catalog["server_names"]
-    channel, = catalog["channels"]
+    channel, = catalog["conversations"]
     unread, = response_json(cookie, "/unread-channels/updates")["channels"]
     mentions = response_json(cookie, "/mentions/updates")
     for fragment, name in ((server["row_html"], "server_row"), (server["join_html"], "server_join"),
@@ -139,19 +140,17 @@ def check_history_templates(cookie, values, irc, conn):
                     f":local 332 {values['irc_nickname']} {values['irc_channel']} :{topic}\r\n").encode())
     ping(irc, conn, values["irc_nickname"], "history-templates-ready")
     archive = Path(values["data_path"]) / "Archive.db"
-    with closing(sqlite3.connect(archive)) as db, db:
+    with closing(connect_archive(archive)) as db, db:
         owner = (values["user_id"], values["irc_server_name"], values["irc_channel"])
-        message_id = db.execute("SELECT MAX(idx) FROM Log WHERE userId=? AND serverName=? AND channel=?", owner).fetchone()[0]
+        message_id = db.execute("SELECT MAX(idx) FROM Log WHERE conversationId=(SELECT idx FROM Conversation WHERE userId=? AND serverName=? AND kind='channel' AND target=?)", owner).fetchone()[0]
         for boundary, uncertain, reason, left in ((0, 0, 0, None), (message_id, 1, 0, 1001),
-                                                 (9223372036854775807, 0, 1, 1000)):
-            db.execute("INSERT INTO CollectionGap(userId,serverName,channel,afterMessageId,stoppedAt,resumedAt,uncertainStart,reason,leftAt)"
-                       " VALUES(?,?,?,?,1000,1002,?,?,?)", (*owner, boundary, uncertain, reason, left))
-        db.execute("INSERT INTO OutgoingSubmission(userId,serverName,channel,submissionId,text,state,error) VALUES(?,?,?,?,?,2,?)",
-                   (*owner, "a" * 32, text, topic))
+                                                 (message_id, 0, 1, 1000)):
+            seed_gap(db, owner[0], owner[1], owner[2], boundary, 1000, 1002, uncertain, reason, left)
+        seed_submission(db, owner[0], owner[1], owner[2], 'a' * 32, text, 2, topic)
 
-    channel, = response_json(cookie, "/unread")["channels"]
-    channel_id = channel["channel"]
-    update = response_json(cookie, f"/updates?after=0&revision=0&channel={channel_id}")
+    channel, = response_json(cookie, "/unread")["conversations"]
+    channel_id = channel["conversation"]
+    update = response_json(cookie, f"/updates?after=0&revision=0&conversation={channel_id}")
     for fragment in update["messages"]:
         check("<!-- history_row -->" in fragment["html"], fragment)
     check(MessageTable(update["messages"][-1]["html"]).rows[-1][2] == text, update["messages"][-1])
@@ -159,8 +158,8 @@ def check_history_templates(cookie, values, irc, conn):
     for fragment in update["messages"] + update["gaps"]:
         check("<script>" not in fragment["html"], fragment)
 
-    for path in ("/", "/history", f"/history?channel={channel_id}",
-                 f"/history?channel={channel_id}&message={message_id}"):
+    for path in ("/", "/history", f"/history?conversation={channel_id}",
+                 f"/history?conversation={channel_id}&message={message_id}"):
         status, headers, page = request(path=path, cookie=cookie)
         check(status == 200 and all(f"<!-- {name} -->" in page for name in HISTORY_TEMPLATES), (path, status))
         check(headers.get("Content-Security-Policy") == "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self';"
@@ -170,8 +169,11 @@ def check_history_templates(cookie, values, irc, conn):
         check([node["attributes"].get("src") for node in scripts] == ["/live.js", "/channels.js", "/history.js"] and
               all("defer" in node["attributes"] for node in scripts), scripts)
         composer = elements.by_id("composer")
-        check(composer["attributes"]["data-scope"] == ":".join(owner) and
-              composer["attributes"]["data-latest"] == (f"/history?channel={channel_id}" if "channel=" in path else "/history"), composer)
+        check(composer["attributes"]["data-account"] == values["user_id"] and
+              composer["attributes"]["data-server"] == values["irc_server_name"] and
+              composer["attributes"]["data-kind"] == "channel" and
+              composer["attributes"]["data-target"] == values["irc_channel"] and
+              composer["attributes"]["data-latest"] == (f"/history?conversation={channel_id}" if "conversation=" in path else "/history"), composer)
         check(elements.by_id("topic-text")["text"] == topic, elements.by_id("topic-text"))
         check(elements.by_id(f"message-{message_id}")["attributes"]["data-archive-id"] == str(message_id) and
               MessageTable(page).rows[-1][2] == text, path)
@@ -185,14 +187,14 @@ def check_history_templates(cookie, values, irc, conn):
               any(node["tag"] == "input" and node["attributes"].get("name") == "name" and
                   node["attributes"].get("type") != "hidden" and join in node["parents"] for node in elements.nodes), join)
         # Scoped gap links and HTML fragments must agree with the corresponding fresh page.
-        if "channel=" in path:
+        if "conversation=" in path:
             check(all(fragment["html"] in page for fragment in update["messages"] + update["gaps"]), path)
         if "message=" in path:
             check("Message in context" in page and elements.by_id("history-messages")["attributes"]["data-earlier"] == "true", path)
 
-    for path, status, channels in (("/history?channel=invalid", 400, True), ("/history?channel=9223372036854775807", 404, True),
-                                   (f"/history?channel={channel_id}&before=invalid", 400, False),
-                                   (f"/history?channel={channel_id}&message=9223372036854775807", 404, False)):
+    for path, status, channels in (("/history?conversation=invalid", 400, True), ("/history?conversation=9223372036854775807", 404, True),
+                                   (f"/history?conversation={channel_id}&before=invalid", 400, False),
+                                   (f"/history?conversation={channel_id}&message=9223372036854775807", 404, False)):
         actual, headers, page = request(path=path, cookie=cookie)
         page_headers(headers)
         check(actual == status and "feedback-template-marker" in page and

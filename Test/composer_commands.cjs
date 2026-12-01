@@ -39,19 +39,22 @@ const fixture = async (command, ...args) => {
     await expect(draft).toHaveValue('//nick Alice');
     const apiId = await page.evaluate(async () => {
       const form = document.getElementById('composer'), id = crypto.randomUUID().replaceAll('-', '');
-      await window.SudaLive.request('submission.send', {server: form.dataset.server, channel: form.elements.channel.value, id, text: '/nick APILiteral'});
+      await window.SudaLive.request('submission.send', {server: form.dataset.server, conversation: form.elements.conversation.value, id, text: '/nick APILiteral'});
       return id;
     });
     const apiRecovery = page.locator('#updated-attempts > div').filter({hasText: '//nick APILiteral'});
     await expect(apiRecovery).toBeVisible(); await apiRecovery.getByRole('button').click();
     await expect(draft).toHaveValue('//nick APILiteral'); await send.click();
     await expect(status).toContainText('Action refused');
-    // Older persisted pending attempts have no operation field and stay literal during lookup recovery.
+    // A current saved plain attempt retains its typed identity and literal composer input during lookup recovery.
     await page.evaluate(id => {
-      const key = 'SudaGureumDraft:' + document.getElementById('composer').dataset.scope;
+      const key = (() => { const form = document.getElementById('composer'); return 'SudaGureumDraft:0.9:' + JSON.stringify([form.dataset.account, form.dataset.server, form.dataset.kind, form.elements.conversation.value]); })();
       const saved = JSON.parse(sessionStorage.getItem(key));
-      saved.pending = {id, text: '/nick APILiteral', revision: saved.revision};
-      saved.draft = '/nick APILiteral'; sessionStorage.setItem(key, JSON.stringify(saved));
+      const form = document.getElementById('composer');
+      saved.pending = {id, server: form.dataset.server, conversation: form.elements.conversation.value,
+        kind: form.dataset.kind, target: form.dataset.target, operation: 'submission.send',
+        payload: '/nick APILiteral', text: '//nick APILiteral', revision: saved.revision};
+      saved.draft = '//nick APILiteral'; sessionStorage.setItem(key, JSON.stringify(saved));
     }, apiId);
     await page.reload(); await expect(send).toBeEnabled();
     await expect(draft).toHaveValue('//nick APILiteral');
@@ -113,7 +116,7 @@ const fixture = async (command, ...args) => {
     await page.evaluate(() => { window.socketProbe.drop = 'conversation.batch'; });
     const lost = await holdSocketFrame(page, 'submission.action');
     await submit('/me lost reply'); await lost.ready();
-    const saved = await page.evaluate(() => JSON.parse(sessionStorage.getItem('SudaGureumDraft:' + document.getElementById('composer').dataset.scope)));
+    const saved = await page.evaluate(() => JSON.parse(sessionStorage.getItem((() => { const form = document.getElementById('composer'); return 'SudaGureumDraft:0.9:' + JSON.stringify([form.dataset.account, form.dataset.server, form.dataset.kind, form.elements.conversation.value]); })())));
     assert.equal(saved.pending.operation, 'submission.action'); assert.equal(saved.pending.text, '/me lost reply');
     await page.evaluate(() => { window.socketProbe.outage = true; window.socketProbe.connections.at(-1).close(); });
     await expect(status).toContainText(/outcome unknown/i); await expect(draft).toHaveValue('/me lost reply');
@@ -133,7 +136,7 @@ const fixture = async (command, ...args) => {
     await page.locator('[data-recover-id]').first().click(); await expect(draft).toHaveValue('/me refused action');
     const leadingId = await page.evaluate(async () => {
       const form = document.getElementById('composer'), id = crypto.randomUUID().replaceAll('-', '');
-      await window.SudaLive.request('submission.action', {server: form.dataset.server, channel: form.elements.channel.value, id, text: '  refused action'});
+      await window.SudaLive.request('submission.action', {server: form.dataset.server, conversation: form.elements.conversation.value, id, text: '  refused action'});
       return id;
     });
     await page.reload(); await expect(send).toBeEnabled();
@@ -145,7 +148,7 @@ const fixture = async (command, ...args) => {
     const separatorBody = 'unicode\u2028refused action\u2029body';
     const separatorId = await page.evaluate(async body => {
       const form = document.getElementById('composer'), id = crypto.randomUUID().replaceAll('-', '');
-      await window.SudaLive.request('submission.action', {server: form.dataset.server, channel: form.elements.channel.value, id, text: body});
+      await window.SudaLive.request('submission.action', {server: form.dataset.server, conversation: form.elements.conversation.value, id, text: body});
       return id;
     }, separatorBody);
     await page.reload(); await expect(send).toBeEnabled();

@@ -75,16 +75,18 @@ def web_server(executable, directory, irc, values, *, config_directory=None):
     finally:
         if process.poll() is None:
             signal_child(process.pid)
+        stalled = False
         try:
             process.wait(timeout=10)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
-            raise AssertionError("Shutdown stalled")
+            stalled = True
         reader.join(timeout=3)
         process.stdout.close()
         output = b"".join(chunks).decode(errors="replace")
         (directory / "last-output.txt").write_text(output, encoding="utf-8")
+        check(not stalled, "Shutdown stalled\n" + output)
         check(process.returncode == 0, output)
 
 
@@ -217,7 +219,7 @@ def expiry_case(executable, directory, certificates):
                     check(request(path=path, cookie=first)[0] == 401 and
                           request(path=path, cookie=other)[0] == 200, (path, "Asset session isolation failed"))
                 check(request(path="/live.js", cookie=first)[0] == 200, "Public live client required a session")
-                check(request("POST", "/read", {"csrf": "expired", "channel": "1", "displayed": "1"}, first)[0] == 401,
+                check(request("POST", "/read", {"csrf": "expired", 'conversation': "1", "displayed": "1"}, first)[0] == 401,
                       "Expired session retained mutation access")
                 send("#expiry", "after session expiry")
                 sign_out(other)

@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from channel_controls_peer import parse_wire
 from channel_routing import response_json
+from wss_client import conversation_scope
 from members_wss import roster
 from stage1_integration import check
 from stage2_integration import eventually, ping
@@ -61,7 +62,7 @@ def no_terminal(client, ident):
 
 
 def topic_text(cookie, channel):
-    return response_json(cookie, "/updates?after=0&revision=0&channel=" + channel)["topic"]["text"]
+    return response_json(cookie, "/updates?after=0&revision=0&conversation=" + channel)["topic"]["text"]
 
 
 def wait_topic_event(client, expected, scope, timeout=8):
@@ -72,7 +73,7 @@ def wait_topic_event(client, expected, scope, timeout=8):
             client.results[event["id"]] = event
             continue
         data = event.get("data", {})
-        if event.get("event") == "conversation.batch" and all(data.get(k) == v for k, v in scope.items()):
+        if event.get("event") == "conversation.batch" and all(data.get(k) == v for k, v in conversation_scope(scope).items()):
             if data["state"]["topic"]["text"] == expected:
                 return
     raise AssertionError(("Missing authoritative topic event", expected))

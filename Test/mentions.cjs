@@ -26,7 +26,7 @@ async function run() {
             const entry = reader.locator('li[data-message-id="' + id + '"]');
             await expect(entry).toHaveAttribute('data-channel-id', channel);
             await entry.getByRole('link').click();
-            await expect(reader).toHaveURL(origin + '/history?channel=' + channel + '&message=' + id + '#message-' + id);
+            await expect(reader).toHaveURL(origin + '/history?conversation=' + channel + '&message=' + id + '#message-' + id);
             await expect(reader.locator('tr:target')).toHaveAttribute('id', 'message-' + id);
             await expect(reader.locator('tr:target')).toContainText(text);
         }

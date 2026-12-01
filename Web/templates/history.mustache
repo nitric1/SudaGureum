@@ -1,12 +1,13 @@
 {{> page_open}}
 {{#conversation}}
   <p>Signed in as {{user_id}}</p>
-  <h2>{{> server_label}} / {{channel_name}}</h2>
+  <h2>{{> server_label}} / {{conversation_target}}</h2>
   <p><a href="{{latest_url}}">Refresh to latest</a></p>
   <form id="sign-out" method="post" action="/logout"><button type="submit">Sign out</button></form>
 {{/conversation}}
 {{> channel_list}}
 {{#conversation}}
+  {{#is_channel}}
   <p id="membership-status" role="status">{{membership_status}}</p>
   <section id="channel-topic" aria-label="Channel topic" data-state="{{topic_state}}" data-revision="{{topic_revision}}">
     <h3>Topic</h3>
@@ -44,12 +45,12 @@
     <button id="kick-cancel" type="button">Cancel</button>
   </dialog>
   <form id="leave-channel" method="post" action="/part"{{^can_leave}} hidden{{/can_leave}}>
-    <input type="hidden" name="channel" value="{{channel_id}}">
+    <input type="hidden" name="channel" value="{{conversation_id}}">
     <input type="hidden" name="csrf" value="{{csrf}}">
     <button type="submit">{{leave_label}}</button>
   </form>
   <form id="rejoin-channel" method="post" action="/rejoin"{{^can_rejoin}} hidden{{/can_rejoin}}>
-    <input type="hidden" name="channel" value="{{channel_id}}">
+    <input type="hidden" name="channel" value="{{conversation_id}}">
     <input type="hidden" name="csrf" value="{{csrf}}">
     <p><label>Channel key (optional) <input type="password" name="key" autocomplete="off"></label></p>
     <button type="submit">Rejoin</button>
@@ -62,22 +63,23 @@
       <ol id="collection-gaps">{{#gaps}}{{> collection_gap}}{{/gaps}}</ol>
     </section>
   </div>
+  {{/is_channel}}
   <section aria-label="Send a message">
-    <h3>Send to {{channel_name}} on {{> server_label}}</h3>
-    <form id="composer" method="post" action="/send" data-server="{{server_key}}" data-target="{{channel_name}}" data-scope="{{composer_scope}}" data-latest="{{latest_url}}">
-      <input type="hidden" name="channel" value="{{channel_id}}">
+    <h3>Send to {{conversation_target}} on {{> server_label}}</h3>
+    <form id="composer" method="post" action="/send" data-server="{{server_key}}" data-account="{{user_id}}" data-kind="{{conversation_kind}}" data-target="{{conversation_target}}" data-latest="{{latest_url}}">
+      <input type="hidden" name="conversation" value="{{conversation_id}}">
       <input type="hidden" name="csrf" value="{{csrf}}">
       <div class="draft-completion">
-        <p><label>Message <input id="draft" name="text" autocomplete="off" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="nickname-options" aria-describedby="nickname-completion-help" required></label></p>
-        <div id="nickname-completion" hidden>
+        <p><label>Message <input id="draft" name="text" autocomplete="off"{{#is_channel}} role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="nickname-options" aria-describedby="nickname-completion-help"{{/is_channel}} required></label></p>
+        {{#is_channel}}<div id="nickname-completion" hidden>
           <ul id="nickname-options" role="listbox" aria-label="Nickname matches"></ul>
-        </div>
+        </div>{{/is_channel}}
       </div>
-      <p id="nickname-completion-help" class="visually-hidden">Tab completes a nickname. For multiple matches, use Up and Down to choose and Enter to confirm. Escape dismisses; Tab leaves the choices.</p>
-      <p id="nickname-completion-status" role="status" class="visually-hidden"></p>
-      <p>Commands: /nick NewNick; /away [reason] sets or clears away; /me text sends an action; /topic [text] shows or sets the topic; /mode +o nick (or -o, +v, -v) changes a role; /invite nick invites; /kick nick [reason] asks for confirmation. Start with // to send a literal slash.</p>
+      {{#is_channel}}<p id="nickname-completion-help" class="visually-hidden">Tab completes a nickname. For multiple matches, use Up and Down to choose and Enter to confirm. Escape dismisses; Tab leaves the choices.</p>
+      <p id="nickname-completion-status" role="status" class="visually-hidden"></p>{{/is_channel}}
+      <p>Commands: /nick NewNick; /away [reason] sets or clears away; /me text sends an action{{#is_channel}}; /topic [text] shows or sets the topic; /mode +o nick (or -o, +v, -v) changes a role; /invite nick invites; /kick nick [reason] asks for confirmation{{/is_channel}}. Start with // to send a literal slash.</p>
       <button id="send" type="submit" disabled>Send</button>
-      <p id="send-availability" role="status">Checking channel availability…</p>
+      <p id="send-availability" role="status">Checking conversation availability…</p>
       <p id="channel-feedback" role="status"></p>
       <p id="send-status" role="status" aria-live="polite"></p>
     </form>

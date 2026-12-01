@@ -102,7 +102,8 @@ namespace SudaGureum
         std::optional<Whois::Clock::time_point> lastWhois_;
         uint64_t conversationObserver_ = 0, subscription_ = 0;
         std::string server_, channel_, generation_;
-        int64_t channelId_ = 0, messageId_ = 0;
+        int64_t conversationId_ = 0, channelId_ = 0, messageId_ = 0;
+        ConversationKind conversationKind_ = ConversationKind::Channel;
         int64_t submissionRevision_ = 0, gapId_ = 0;
         uint64_t sendRevision_ = 0;
         std::string lastState_, stateFingerprint_;

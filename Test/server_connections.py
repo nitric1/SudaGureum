@@ -12,6 +12,7 @@ import tempfile
 import threading
 import uuid
 
+from fixture_sql import connect_archive
 from channel_join import available, join, joined_id
 from channel_part import PartIrc, part, state
 from channel_routing import response_json, submit_to
@@ -101,11 +102,10 @@ def stop_resume(executable, directory, certs, browser_channel=None):
             state(cookie, left, "Archived")
             irc.send(conn, b":Peer!p@localhost PRIVMSG #private :saved message\r\n")
             ping(irc, conn, "Collector", "collected")
-            with closing(sqlite3.connect(archive)) as db:
-                db.execute("CREATE TRIGGER block_stop BEFORE UPDATE OF desiredConnection ON ChannelServer"
-                           " BEGIN SELECT RAISE(ABORT,'fixture write failure'); END")
+            with closing(connect_archive(archive)) as db:
+                db.execute("CREATE TRIGGER block_stop BEFORE UPDATE OF desiredConnection ON ServerProfile BEGIN SELECT RAISE(ABORT,'fixture write failure'); END")
             check(control(cookie, token, server, "stop")[0] == 503, "Unsaved Stop reported success")
-            with closing(sqlite3.connect(archive)) as db:
+            with closing(connect_archive(archive)) as db:
                 db.execute("DROP TRIGGER block_stop")
             check(available(cookie, channel), "Failed Stop disconnected the server")
             written, queued = uuid.uuid4().hex, uuid.uuid4().hex
@@ -116,11 +116,10 @@ def stop_resume(executable, directory, certs, browser_channel=None):
             eventually(lambda: conn in irc.closed, "Stop left the transport open")
             check(not available(cookie, channel), "Stopped channel remained writable")
             for identifier, expected in ((written, "unknown"), (queued, "failed")):
-                outcome = response_json(cookie, f"/submission?id={identifier}&channel={channel}")
+                outcome = response_json(cookie, f"/submission?id={identifier}&conversation={channel}")
                 check(outcome["state"] == expected, outcome)
-            with closing(sqlite3.connect(archive)) as db:
-                check(db.execute("SELECT channel, COUNT(*) FROM CollectionGap WHERE resumedAt IS NULL"
-                                 " AND channel IN ('#private','#send') GROUP BY channel ORDER BY channel").fetchall()
+            with closing(connect_archive(archive)) as db:
+                check(db.execute("SELECT c.target,COUNT(*) FROM CollectionGap g JOIN Conversation c ON c.idx=g.conversationId WHERE g.resumedAt IS NULL AND c.kind='channel' AND c.target IN ('#private','#send') GROUP BY c.target ORDER BY c.target").fetchall()
                       == [("#private", 1), ("#send", 1)], "Stop produced missing or duplicate gaps")
 
         with irc.changed:
@@ -132,7 +131,7 @@ def stop_resume(executable, directory, certs, browser_channel=None):
             second = login(values)
             sessions = [(cookie, token), (second, csrf(second))]
             check(len(irc.connections) == 1, "Stopped profile reconnected at startup")
-            check("saved message" in request(path=f"/history?channel={channel}", cookie=cookie)[2], "History lost")
+            check("saved message" in request(path=f"/history?conversation={channel}", cookie=cookie)[2], "History lost")
             check('action="/server/connect"' in request(path="/servers", cookie=cookie)[2], "Connect control missing")
 
             irc.hold_registration = True

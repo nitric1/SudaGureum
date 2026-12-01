@@ -9,6 +9,8 @@ import sqlite3
 import subprocess
 import tempfile
 
+
+from fixture_sql import missing_archive_column
 from archive_schema import (archive_0_2_schema, archive_0_3_schema, archive_before_mentions,
                             archive_before_nickserv, archive_before_server_password, archive_before_startup_commands,
                             current_archive_schema)
@@ -117,7 +119,7 @@ def check_wal_rejection(executable, directory, values, irc):
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("DROP INDEX LogIndex")
         db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        db.execute("CREATE INDEX LogIndex ON Log(userId,serverName,channel,logTime DESC)")
+        db.execute("CREATE INDEX LogIndex ON Log(conversationId,logTime DESC)")
         main_bytes, wal_bytes = path.read_bytes(), Path(str(path) + "-wal").read_bytes()
     path.write_bytes(main_bytes)
     Path(str(path) + "-wal").write_bytes(wal_bytes)
@@ -140,7 +142,7 @@ def run(executable, directory, openssl):
             db.executescript('DROP INDEX UserIndex; CREATE INDEX "UserIndex" ON [User] (`userId` ASC)')
         with closing(sqlite3.connect(archive)) as db:
             db.executescript('DROP INDEX LogIndex; CREATE INDEX [LogIndex] ON "Log"'
-                             ' (`userId` asc, "serverName", [channel] ASC, "logTime" DESC)')
+                             ' (`conversationId` ASC, "logTime" DESC)')
         with web_server(executable, directory, irc, values):
             history(login(values), [])
         archive.rename(directory / "fresh.db")
@@ -152,102 +154,96 @@ def run(executable, directory, openssl):
                        " VALUES(?,?,?,1,'Peer',5,'From 0.2')",
                        (values["user_id"], values["irc_server_name"], values["irc_channel"]))
             db.commit()
-        check_rejection(executable, directory, archive, irc, ("Channel", "move"))
+        check_rejection(executable, directory, archive, irc, ("ServerProfile", "retain"))
         account = archive.with_name("User.db")
         saved_account = directory / "saved-account.db"
         account.rename(saved_account)
-        check_rejection(executable, directory, archive, irc, ("Channel", "move"))
+        check_rejection(executable, directory, archive, irc, ("ServerProfile", "retain"))
         saved_account.rename(account)
         archive.rename(directory / "original-0.2.db")
 
         with closing(sqlite3.connect(archive)) as db:
             db.executescript(archive_0_3_schema())
-        check_rejection(executable, directory, archive, irc, ("ChannelServer", "move"))
+        check_rejection(executable, directory, archive, irc, ("ServerProfile", "retain"))
         archive.rename(directory / "original-0.3.db")
 
         schema = current_archive_schema()
         with closing(sqlite3.connect(archive)) as db:
             db.executescript(archive_before_mentions())
-        check_rejection(executable, directory, archive, irc, ("ChannelServer.serverPassword", "move"))
+        check_rejection(executable, directory, archive, irc, ("ServerProfile", "retain"))
         archive.rename(directory / "before-mentions.db")
 
         with closing(sqlite3.connect(archive)) as db:
             db.executescript(archive_before_server_password())
             db.execute("PRAGMA journal_mode=WAL")
-        check_rejection(executable, directory, archive, irc, ("ChannelServer.serverPassword", "move"))
+        check_rejection(executable, directory, archive, irc, ("ServerProfile", "retain"))
         archive.rename(directory / "before-server-password.db")
 
         with closing(sqlite3.connect(archive)) as db:
             db.executescript(archive_before_nickserv())
             db.execute("PRAGMA journal_mode=WAL")
-        check_rejection(executable, directory, archive, irc, ("ChannelServer.nickServAccount", "move"))
+        check_rejection(executable, directory, archive, irc, ("ServerProfile", "retain"))
         archive.rename(directory / "before-nickserv.db")
 
         with closing(sqlite3.connect(archive)) as db:
             db.executescript(archive_before_startup_commands())
             db.execute("PRAGMA journal_mode=WAL")
-        check_rejection(executable, directory, archive, irc, ("ChannelServer.startupCommands", "move"))
+        check_rejection(executable, directory, archive, irc, ("ServerProfile", "retain"))
         archive.rename(directory / "before-startup-commands.db")
 
         with closing(sqlite3.connect(archive)) as db:
-            db.executescript(schema)
-            db.execute("DROP INDEX UnreadMentionId")
-            db.execute("ALTER TABLE Log DROP COLUMN mention")
-        check_rejection(executable, directory, archive, irc, ("Log.mention", "move"))
+            db.executescript(missing_archive_column(schema, "Log", "mention"))
+        check_rejection(executable, directory, archive, irc, ("Log.mention", "retain"))
         archive.rename(directory / "missing-mention-column.db")
 
         with closing(sqlite3.connect(archive)) as db:
             db.executescript(schema)
             db.execute("DROP TABLE ChannelKey")
-        check_rejection(executable, directory, archive, irc, ("ChannelKey", "move"))
+        check_rejection(executable, directory, archive, irc, ("ChannelKey", "retain"))
         archive.rename(directory / "before-key-storage.db")
 
         with closing(sqlite3.connect(archive)) as db:
-            db.executescript(schema)
-            db.execute("DROP INDEX UnreadMentionId")
-            db.execute("ALTER TABLE Log DROP COLUMN incoming")
-        check_rejection(executable, directory, archive, irc, ("Log", "move"))
+            db.executescript(missing_archive_column(schema, "Log", "incoming"))
+        check_rejection(executable, directory, archive, irc, ("Log", "retain"))
         archive.rename(directory / "before-message-direction.db")
 
         for column in ("reason", "leftAt"):
             with closing(sqlite3.connect(archive)) as db:
-                db.executescript(schema)
-                db.execute(f"ALTER TABLE CollectionGap DROP COLUMN {column}")
-            check_rejection(executable, directory, archive, irc, ("CollectionGap", "move"))
+                db.executescript(missing_archive_column(schema, "CollectionGap", column))
+            check_rejection(executable, directory, archive, irc, ("CollectionGap", "retain"))
             archive.rename(directory / f"before-{column}.db")
 
         with closing(sqlite3.connect(archive)) as db:
-            db.executescript(schema)
-            db.execute("ALTER TABLE Log DROP COLUMN message")
-        check_rejection(executable, directory, archive, irc, ("Log", "message", "move"))
+            db.executescript(missing_archive_column(schema, "Log", "message"))
+        check_rejection(executable, directory, archive, irc, ("Log", "message", "retain"))
         archive.rename(directory / "missing-column.db")
 
-        for statement, name in (("DROP INDEX OpenCollectionGap", "CollectionGap"),
-                                ("DROP INDEX ChannelMessageId", "ChannelMessageId"),
-                                ("DROP INDEX LogIndex; CREATE INDEX LogIndex ON Log(userId)", "LogIndex"),
+        for statement, name in (("DROP INDEX OpenCollectionGap", "OpenCollectionGap"),
+                                ("DROP INDEX ConversationMessageId", "ConversationMessageId"),
+                                ("DROP INDEX LogIndex; CREATE INDEX LogIndex ON Log(nickname)", "LogIndex"),
                                 ("CREATE VIEW ExtraView AS SELECT idx FROM Log", "ExtraView"),
-                                ("CREATE INDEX ExtraIndex ON Log(channel)", "ExtraIndex"),
+                                ("CREATE INDEX ExtraIndex ON Log(message)", "ExtraIndex"),
                                 ("DROP INDEX UnreadMentionId", "UnreadMentionId"),
                                 ("DROP TRIGGER SubmissionUpdated", "SubmissionUpdated")):
             with closing(sqlite3.connect(archive)) as db:
                 db.executescript(schema)
                 db.executescript(statement)
-            check_rejection(executable, directory, archive, irc, (name, "move"))
+            check_rejection(executable, directory, archive, irc, (name, "retain"))
             archive.rename(directory / f"missing-{name}.db")
 
         for old, new, description in (
                 ("message TEXT", "message TEXT CHECK(length(message) < 10)", "restricted-messages"),
-                ("channel TEXT NOT NULL", "channel TEXT COLLATE NOCASE NOT NULL", "channel-collation"),
-                ("PRIMARY KEY(userId, serverName, channel, submissionId)",
-                 "PRIMARY KEY(userId, serverName, channel, submissionId) ON CONFLICT REPLACE", "duplicate-send")):
+                ("target TEXT NOT NULL", "target TEXT COLLATE NOCASE NOT NULL", "target-collation"),
+                ("PRIMARY KEY(conversationId,submissionId)",
+                 "PRIMARY KEY(conversationId,submissionId) ON CONFLICT REPLACE", "duplicate-send")):
             check(old in schema, f"Missing fixture definition for {description}")
             with closing(sqlite3.connect(archive)) as db:
                 db.executescript(schema.replace(old, new, 1))
-            check_rejection(executable, directory, archive, irc, ("move",))
+            check_rejection(executable, directory, archive, irc, ("retain",))
             archive.rename(directory / f"{description}.db")
 
         archive.touch()
-        check_rejection(executable, directory, archive, irc, ("move",))
+        check_rejection(executable, directory, archive, irc, ("retain",))
         archive.rename(directory / "empty-file.db")
         archive.write_bytes(b"This is not a SQLite database.")
         check_rejection(executable, directory, archive, irc, ())

@@ -14,7 +14,7 @@ from stage1_send import csrf
 from stage2_integration import eventually, ping
 from stage3_auth import login, web_server
 from stage3_history import prepare
-from wss_client import Client
+from wss_client import conversation_scope, Client
 
 
 def names(irc, conn, channel, members, end=True, recipient="Collector"):
@@ -33,7 +33,7 @@ def names(irc, conn, channel, members, end=True, recipient="Collector"):
 
 def select(client, server, channel, generation="roster"):
     scope = dict(server=server, channel=channel, generation=generation)
-    check(client.command("conversation.open", **scope)["type"] == "result", scope)
+    check(client.command("conversation.open", **conversation_scope(scope))["type"] == "result", scope)
     return scope
 
 
@@ -155,7 +155,7 @@ def protocol_case(executable, directory, certs):
                 check(client.command("members.open", **new_scope, extra="x")["error"]["code"] == "invalid_request", "Unknown parameter accepted")
                 irc.send(conn, b":Peer!u@h PRIVMSG #other :still collecting\r\n")
                 ping(irc, conn, "Collector", "history")
-                history = client.command("conversation.open", **dict(new_scope, generation="history"))["data"]
+                history = client.command("conversation.open", **conversation_scope(dict(new_scope, generation="history")))["data"]
                 check(any(row["text"] == "still collecting" for row in history["entries"]), history)
 
                 # Previously distinct saved channel identities must both retire

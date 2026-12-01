@@ -6,21 +6,46 @@
 
 namespace SudaGureum
 {
+    namespace
+    {
+        ConversationSelection select(const User &user, const HttpRequest::Queries &parameters,
+            const char *selector, std::optional<ConversationKind> kind, bool defaultChannel)
+        {
+            int64_t selected = 0;
+            if(!positiveBoundary(parameters, selector, selected)) return ConversationError::InvalidReference;
+            const auto servers = user.servers();
+            if(selected)
+            {
+                const auto record = user.conversation(selected, kind);
+                if(!record) return ConversationError::NotFound;
+                const auto server = servers.find(record->serverName_);
+                if(server == servers.end() || server->name_ != record->serverName_) return ConversationError::NotFound;
+                return Conversation{*server, *record};
+            }
+            if(!defaultChannel) return ConversationError::InvalidReference;
+            for(const auto &server : servers)
+                if(server.originalProfile_)
+                    for(const auto &channel : server.catalog_.channels_)
+                        if(channel.channel_ == server.catalog_.initialChannel_)
+                            if(auto record = user.conversation(server.name_, channel.id_, ConversationKind::Channel))
+                                return Conversation{server, *record};
+            return ConversationError::NotFound;
+        }
+
+        std::optional<Conversation> jsonSelection(ConversationSelection selection, HttpResponse &response)
+        {
+            if(auto conversation = std::get_if<Conversation>(&selection)) return std::move(*conversation);
+            const auto error = std::get<ConversationError>(selection);
+            jsonErrorResponse(response, conversationErrorStatus(error),
+                error == ConversationError::InvalidReference ? "Invalid conversation reference." : "Conversation not found.");
+            return std::nullopt;
+        }
+    }
+
     ConversationSelection resolveConversation(const User &user, const HttpRequest::Queries &parameters)
     {
-        int64_t selected = 0;
-        if(!positiveBoundary(parameters, "channel", selected))
-            return ConversationError::InvalidReference;
-
-        const auto catalog = user.servers();
-        for(const auto &server : catalog)
-        {
-            if(!selected && !server.originalProfile_) continue;
-            for(const auto &channel : server.catalog_.channels_)
-                if(selected ? channel.id_ == selected : channel.channel_ == server.catalog_.initialChannel_)
-                    return Conversation{server, channel};
-        }
-        return ConversationError::NotFound;
+        if(parameters.contains("channel")) return ConversationError::InvalidReference;
+        return select(user, parameters, "conversation", std::nullopt, true);
     }
 
     uint16_t conversationErrorStatus(ConversationError error)
@@ -31,12 +56,14 @@ namespace SudaGureum
     std::optional<Conversation> resolveJsonConversation(const User &user, const HttpRequest::Queries &parameters,
         HttpResponse &response)
     {
-        auto selection = resolveConversation(user, parameters);
-        if(auto conversation = std::get_if<Conversation>(&selection)) return std::move(*conversation);
+        if(parameters.contains("channel"))
+            return jsonSelection(ConversationError::InvalidReference, response);
+        return jsonSelection(select(user, parameters, "conversation", std::nullopt, false), response);
+    }
 
-        const auto error = std::get<ConversationError>(selection);
-        jsonErrorResponse(response, conversationErrorStatus(error),
-            error == ConversationError::InvalidReference ? "Invalid channel reference." : "Channel not found.");
-        return std::nullopt;
+    std::optional<Conversation> resolveJsonChannel(const User &user, const HttpRequest::Queries &parameters,
+        HttpResponse &response)
+    {
+        return jsonSelection(select(user, parameters, "channel", ConversationKind::Channel, false), response);
     }
 }

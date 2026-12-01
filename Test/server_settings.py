@@ -11,6 +11,7 @@ import tempfile
 import threading
 from unittest.mock import patch
 
+from fixture_sql import connect_archive
 from channel_join import available
 from channel_routing import response_json
 from channel_part import state
@@ -25,8 +26,8 @@ from stage3_history import prepare
 
 
 def saved_endpoint(archive, key):
-    with closing(sqlite3.connect(archive)) as db:
-        return db.execute("SELECT host,port,tls,nickname FROM ChannelServer WHERE serverName=?", (key,)).fetchone()
+    with closing(connect_archive(archive)) as db:
+        return db.execute('SELECT host,port,tls,nickname FROM ServerProfile WHERE serverName=?', (key,)).fetchone()
 
 
 def edit_profile(executable, directory):
@@ -81,11 +82,10 @@ def edit_profile(executable, directory):
                                       (dict(port="bad"), 400), (dict(nickname="bad nick"), 400)):
                 check(post(dict(form, **changes))[0] == expected, "Invalid edit accepted")
             check(saved_endpoint(archive, key) == ("127.0.0.1", old.port, 0, "OtherNick"), "Rejected edit changed part of the profile")
-            with closing(sqlite3.connect(archive)) as db:
-                db.execute("CREATE TRIGGER reject_endpoint BEFORE UPDATE OF host ON ChannelServer"
-                           " BEGIN SELECT RAISE(ABORT,'simulate unavailable storage'); END")
+            with closing(connect_archive(archive)) as db:
+                db.execute("CREATE TRIGGER reject_endpoint BEFORE UPDATE OF host ON ServerProfile BEGIN SELECT RAISE(ABORT,'simulate unavailable storage'); END")
             check(post(form)[0] == 503, "Unstored endpoint reported success")
-            with closing(sqlite3.connect(archive)) as db:
+            with closing(connect_archive(archive)) as db:
                 db.execute("DROP TRIGGER reject_endpoint")
             check(saved_endpoint(archive, key) == ("127.0.0.1", old.port, 0, "OtherNick"), "Failed write changed the profile")
             initial_password, next_password = os.urandom(16).hex(), os.urandom(16).hex()
@@ -108,7 +108,7 @@ def edit_profile(executable, directory):
             check([line for _, line in new.frames if line.startswith("PASS ")] == ["PASS :" + initial_password],
                   "An edit changed credentials on an in-flight TLS attempt")
             state(cookie, channel, "Joined")
-            bookmark = "/history?channel=" + channel
+            bookmark = "/history?conversation=" + channel
             check("before endpoint edit" in request(path=bookmark, cookie=cookie)[2]
                   and unread(cookie)[channel]["read_position"] == boundary, "Edit broke the bookmark or read position")
 

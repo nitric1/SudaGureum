@@ -11,8 +11,9 @@ import sqlite3
 import subprocess
 import tempfile
 
+from fixture_sql import connect_archive, seed_gap, seed_log, seed_submission
 from stage1_integration import check, write_config
-from stage1_send import SendingIrc
+from stage1_send import SendingIrc, selected_conversation
 from stage2_integration import eventually, ping
 from stage3_auth import certificate, login, request, sign_out, web_server
 from stage3_history import MessageTable, prepare
@@ -100,7 +101,7 @@ def assert_web_rejected(executable, directory, config, irc, expected):
 
 
 def updates(cookie, after="0", revision="0", pending=None, collection_after="0"):
-    path = f"/updates?after={after}&revision={revision}&collection_after={collection_after}"
+    path = f"/updates?conversation={selected_conversation(cookie)}&after={after}&revision={revision}&collection_after={collection_after}"
     if pending:
         path += "&pending=" + pending
     status, headers, body = request(path=path, cookie=cookie)
@@ -151,25 +152,24 @@ def main():
                 check(request(path="/updates?after=0&revision=0")[0] == 401, "Anonymous updates leaked")
                 for query in ("", "after=0", "after=-1&revision=0", "after=1.0&revision=0",
                               "after=9223372036854775808&revision=0", "after=0&revision=+1",
-                              "after=0&revision=0&channel=elsewhere", "after=0&revision=0&pending=bad"):
+                              "after=0&revision=0&conversation=elsewhere", "after=0&revision=0&pending=bad"):
                     check(request(path="/updates?" + query, cookie=cookie)[0] == 400, query)
                 check(request("POST", "/updates?after=0&revision=0", cookie=cookie)[0] == 405,
                       "Updates accepted a write method")
                 base = 9007199254741000
                 expected = []
-                with closing(sqlite3.connect(archive)) as db, db:
+                with closing(connect_archive(archive)) as db, db:
                     for index in range(205):
                         idx = base + index * 7
                         text = '<script>같은 시각 & "quoted" \'single\'</script>' if index == 0 else f"arrival {index}"
                         expected.append(str(idx))
-                        db.execute("INSERT INTO Log(idx,userId,serverName,channel,logTime,nickname,logType,message) VALUES(?,?,?,?,?,?,?,?)",
-                                   (idx, values["user_id"], values["irc_server_name"], "#live", 1234567890, "Peer<&>", 5, text))
+                        seed_log(db, idx, values['user_id'], values['irc_server_name'], '#live', 1234567890, 'Peer<&>', 5, text, 1, 0)
                     for offset, user, server, channel, kind in (
                         (1, "other", values["irc_server_name"], "#live", 5),
                         (2, values["user_id"], "elsewhere", "#live", 5),
                         (3, values["user_id"], values["irc_server_name"], "#elsewhere", 5),
                         (4, values["user_id"], values["irc_server_name"], "#live", 4)):
-                        db.execute("INSERT INTO Log(idx,userId,serverName,channel,logTime,nickname,logType,message) VALUES(?,?,?,?,?,?,?,?)", (base + offset, user, server, channel, 1234567890, "Hidden", kind, "hidden"))
+                        seed_log(db, base + offset, user, server, channel, 1234567890, 'Hidden', kind, 'hidden', 1, 0)
                 # Simulate a browser absent for more than two bounded pages; replay is repeatable.
                 first = updates(cookie)
                 check(len(first["messages"]) == 100 and first["more"], first)
@@ -192,15 +192,14 @@ def main():
                 check('data-cursor="' + expected[-1] + '"' in page and 'data-earlier="true"' in page,
                       "Earlier page did not capture the channel live end")
                 # More than the old in-memory revision window must be recoverable after an outage.
-                with closing(sqlite3.connect(archive)) as db, db:
+                with closing(connect_archive(archive)) as db, db:
                     for index in range(125):
-                        db.execute("INSERT INTO OutgoingSubmission(userId,serverName,channel,submissionId,text,state) VALUES(?,?,?,?,?,?)",
-                                   (values["user_id"], values["irc_server_name"], "#live", f"{index:032x}", f"attempt {index}", 1))
+                        seed_submission(db, values['user_id'], values['irc_server_name'], '#live', f'{index:032x}', f'attempt {index}', 1, '')
                 changed = updates(cookie, cursor)
                 check(len(changed["attempts"]) == 100 and changed["attempts_more"], changed)
                 next_changes = updates(cookie, cursor, changed["revision"])
                 check(len(next_changes["attempts"]) == 25 and not next_changes["attempts_more"], next_changes)
-                with closing(sqlite3.connect(archive)) as db, db:
+                with closing(connect_archive(archive)) as db, db:
                     db.execute("UPDATE OutgoingSubmission SET state=2,error='late rejection' WHERE submissionId=?", (f"{0:032x}",))
                 revised = updates(cookie, cursor, next_changes["revision"])
                 check(revised["messages"] == [] and len(revised["attempts"]) == 1 and revised["attempts"][0]["state"] == "failed", revised)
@@ -216,25 +215,24 @@ def main():
                 _, _, page = request(path="/history", cookie=cookie)
                 token = re.search(r'name="csrf" value="([a-f0-9]{64})"', page).group(1)
                 transient_id = f"{777:032x}"
-                with closing(sqlite3.connect(archive)) as db, db:
-                    db.execute("CREATE TRIGGER block_live_result BEFORE UPDATE ON OutgoingSubmission "
+                with closing(connect_archive(archive)) as db, db:
+                    db.execute("CREATE TRIGGER block_live_result BEFORE UPDATE OF state ON OutgoingSubmission "
                                "WHEN NEW.text='temporary result failure' BEGIN SELECT RAISE(FAIL, 'injected outage'); END")
-                check(request("POST", "/send", {"id": transient_id, "text": "temporary result failure", "csrf": token}, cookie)[0] in (200, 202),
+                check(request("POST", "/send", {"conversation": selected_conversation(cookie), "id": transient_id, "text": "temporary result failure", "csrf": token}, cookie)[0] in (200, 202),
                       "Transient-failure submission was rejected")
                 eventually(lambda: any(entry["id"] == transient_id and entry["state"] == "unknown"
                                        for entry in updates(cookie, cursor, revised["revision"])["attempts"]),
                            "Reading tab did not expose transient Unknown without a pending ID")
-                with closing(sqlite3.connect(archive)) as db, db:
+                with closing(connect_archive(archive)) as db, db:
                     check(db.execute("SELECT state FROM OutgoingSubmission WHERE submissionId=?", (transient_id,)).fetchone()[0] == 0,
                           "Fixture did not prevent the fallback transaction")
                     db.execute("DROP TRIGGER block_live_result")
                 updates(cookie, cursor, revised["revision"])
-                with closing(sqlite3.connect(archive)) as db, db:
+                with closing(connect_archive(archive)) as db, db:
                     check(db.execute("SELECT state FROM OutgoingSubmission WHERE submissionId=?", (transient_id,)).fetchone()[0] == 3,
                           "Reading tab did not persist Unknown after storage recovery")
                     for index in range(205):
-                        db.execute("INSERT INTO CollectionGap(userId,serverName,channel,afterMessageId,stoppedAt,resumedAt,uncertainStart) VALUES(?,?,?,?,?,?,0)",
-                                   (values["user_id"], values["irc_server_name"], "#live", int(cursor), 1000 + index, 1001 + index))
+                        seed_gap(db, values['user_id'], values['irc_server_name'], '#live', int(cursor), 1000 + index, 1001 + index, 0, 0, None)
                 gap_ids, gap_cursor = set(), "0"
                 while True:
                     delta = updates(cookie, cursor, revised["revision"], collection_after=gap_cursor)
@@ -261,10 +259,10 @@ def main():
                 persisted = updates(cookie, cursor, next_changes["revision"])
                 check(any(entry["id"] == f"{0:032x}" and entry["state"] == "failed" for entry in persisted["attempts"]),
                       "Outcome revision did not survive restart")
-                with closing(sqlite3.connect(archive)) as db, db:
-                    plan = db.execute("EXPLAIN QUERY PLAN SELECT idx FROM Log WHERE userId=? AND serverName=? AND channel=? AND logType=5 AND idx>? ORDER BY idx LIMIT 101",
+                with closing(connect_archive(archive)) as db, db:
+                    plan = db.execute("EXPLAIN QUERY PLAN SELECT idx FROM Log WHERE conversationId=(SELECT idx FROM Conversation WHERE userId=? AND serverName=? AND kind='channel' AND target=?) AND logType=5 AND idx>? ORDER BY idx LIMIT 101",
                                       (values["user_id"], values["irc_server_name"], "#live", int(cursor))).fetchall()
-                    check(any("ChannelMessageId" in str(row) for row in plan), plan)
+                    check(any("ConversationMessageId" in str(row) for row in plan), plan)
         finally:
             irc.close()
     print("PASS: configured static resources, startup rejection, absolute/working-directory paths and restart loading; authenticated bounded live reads, sparse 64-bit IDs, filtering, replay/catch-up, escaping, snapshot cursors, durable outcome revisions, collection changes and sign-out")

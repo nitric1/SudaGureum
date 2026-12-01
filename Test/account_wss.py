@@ -11,6 +11,7 @@ import sqlite3
 import ssl
 import tempfile
 
+from fixture_sql import connect_archive, seed_log
 from channel_part import state
 from channel_unread import acknowledge, row_id
 from conversation_wss import opened
@@ -72,8 +73,8 @@ def catalog_case(executable, directory):
                 b.wait_registered("OtherNick")
                 second = join_dev(cookie, token, other, "private-key-b")
                 state(cookie, second, "Joined")
-                joined = until_account(client, lambda d: any(c["id"] == second and c["membership"]["state"] == "joined"
-                                                            for c in server(d, other)["channels"]))
+                joined = until_account(client, lambda d: any(c["kind"] == "channel" and c["id"] == second and c["membership"]["state"] == "joined"
+                                                            for c in server(d, other)['conversations']))
                 opened(client, "conversation", other, second, "conversation")
                 check(rename(cookie, token, other, "Renamed B")[0] == 303, "Rename failed")
                 renamed = until_account(client, lambda d: server(d, other)["name"] == "Renamed B")
@@ -111,11 +112,11 @@ def catalog_case(executable, directory):
             client = Client("https://127.0.0.1:44444", cookie, context)
             try:
                 fresh = account_open(client, "reconnected")
-                check(server(fresh, other)["name"] == "Renamed B" and any(c["id"] == second for c in server(fresh, other)["channels"]), fresh)
+                check(server(fresh, other)["name"] == "Renamed B" and any(c["id"] == second for c in server(fresh, other)['conversations']), fresh)
                 client.send_request("catalog")
                 catalog = client.result("catalog")["data"]["servers"]
-                check([(s["key"], s["name"], [(c["id"], c["name"]) for c in s["channels"]]) for s in fresh["state"]["servers"]] ==
-                      [(s["key"], s["name"], [(c["id"], c["name"]) for c in s["channels"]]) for s in catalog], "Account and saved catalog diverged")
+                check([(s["key"], s["name"], [(c["id"], c["kind"], c["target"]) for c in s['conversations']]) for s in fresh["state"]["servers"]] ==
+                      [(s["key"], s["name"], [(c["id"], c["kind"], c["target"]) for c in s['conversations']]) for s in catalog], "Account and saved catalog diverged")
             finally:
                 client.close()
         check_logs(directory, [a.secret, "private-key-b"])
@@ -123,14 +124,14 @@ def catalog_case(executable, directory):
 
 
 def unread(data, channel):
-    return next(c for c in data["state"]["unread"]["channels"] if c["channel"] == channel)
+    return next(c for c in data["state"]["unread"]['conversations'] if c['conversation'] == channel)
 
 
 def consistent(data):
     state = data["state"]
     check(state["unread"]["revision"] == state["mentions"]["revision"], "Mixed unread/mention revisions")
-    positions = {c["channel"]: int(c["read_position"]) for c in state["unread"]["channels"]}
-    check(all(int(m["message"]) > positions[m["channel"]] for m in state["mentions"]["entries"]),
+    positions = {c['conversation']: int(c["read_position"]) for c in state["unread"]['conversations']}
+    check(all(int(m["message"]) > positions[m['conversation']] for m in state["mentions"]["entries"]),
           "A cleared mention survived its read position")
     check(len(state["mentions"]["entries"]) <= 50, "Unbounded mention page")
 
@@ -149,9 +150,8 @@ def unread_case(executable, directory):
             first, second = join_dev(cookie, token, original, ""), join_dev(cookie, token, other, "")
             for channel in (first, second):
                 state(cookie, channel, "Joined")
-            with closing(sqlite3.connect(archive)) as db, db:
-                db.execute("INSERT INTO Log(idx,userId,serverName,channel,logTime,nickname,logType,message)"
-                           " VALUES(?,'other owner','private','#private',1,'Peer',5,'foreign')", (2**53,))
+            with closing(connect_archive(archive)) as db, db:
+                seed_log(db, 2 ** 53, 'other owner', 'private', '#private', 1, 'Peer', 5, 'foreign', 1, 0)
             context = ssl._create_unverified_context()
             client = Client("https://127.0.0.1:44444", cookie, context)
             reader = Client("https://127.0.0.1:44444", login(values), context)
@@ -190,7 +190,7 @@ def unread_case(executable, directory):
                 check(len(old) == 7 and not older["state"]["mentions"]["more"], old)
                 oldest = row_id(archive, "Collector: mention-0")
                 target = next(m for m in old if m["message"] == oldest)
-                check(int(oldest) > 2**53 and target["channel"] == first and target["server"] == original, target)
+                check(int(oldest) > 2**53 and target['conversation'] == first and target["server"] == original, target)
                 status, _, history = request(path=target["target"].split("#")[0], cookie=cookie)
                 check(status == 200 and 'id="message-' + oldest + '"' in history and 'context-74' not in history,
                       "Older mention did not open its exact history context")
@@ -216,14 +216,14 @@ def unread_case(executable, directory):
                 check(applied.acknowledge(ack, applied.epoch), "Read result rejected")
                 delayed = copy.deepcopy(before_read)
                 delayed["revision"] = str(int(before_read["revision"]) + 1)
-                check(applied.apply(delayed) and all(m["channel"] != first for m in applied.state["mentions"]["entries"]),
+                check(applied.apply(delayed) and all(m['conversation'] != first for m in applied.state["mentions"]["entries"]),
                       "Delayed snapshot restored a cleared mention")
                 final = until_account(client, lambda d: unread(d, first)["count"] == "0" and unread(d, second)["count"] == "3")
                 consistent(final)
                 check(len(final["state"]["mentions"]["entries"]) == 0, "Older page gained newer mentions")
                 current = account_open(reader, "current")
                 consistent(current)
-                check([m["channel"] for m in current["state"]["mentions"]["entries"]] == [second, second], current)
+                check([m['conversation'] for m in current["state"]["mentions"]["entries"]] == [second, second], current)
                 check(all("wrong case" not in m["text"] and "no longer" not in m["text"] for m in current["state"]["mentions"]["entries"]),
                       "Mentions were rematched with the wrong nickname")
                 last_b = row_id(archive, "OtherNick: concurrent B")

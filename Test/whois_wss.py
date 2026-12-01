@@ -11,6 +11,7 @@ import tempfile
 import time
 from uuid import uuid4
 
+from fixture_sql import connect_archive
 from channel_join import join, joined_id, available
 from server_connections import checked_control
 from members_wss import names, roster, select
@@ -123,7 +124,7 @@ def code(envelope, expected):
 
 def no_saved_details(directory, values):
     for database in Path(values["data_path"]).glob("*.db"):
-        with closing(sqlite3.connect(database)) as db:
+        with closing(connect_archive(database)) as db:
             text = "\n".join(db.iterdump())
             check(not any(item in text for item in DETAILS), f"WHOIS detail persisted in {database.name}")
     for file in directory.rglob("*"):
@@ -237,8 +238,8 @@ def startup_case(executable, directory, certs):
         # First startup seeds the real saved profile through normal initialization.
         with web_server(executable, directory, irc, values):
             pass
-        with closing(sqlite3.connect(Path(values["data_path"]) / "Archive.db")) as db, db:
-            db.execute("UPDATE ChannelServer SET startupCommands=? WHERE userId=? AND serverName=?",
+        with closing(connect_archive(Path(values["data_path"]) / "Archive.db")) as db, db:
+            db.execute('UPDATE ServerProfile SET startupCommands=? WHERE userId=? AND serverName=?',
                        ("WHOIS Peer", values["user_id"], values["irc_server_name"]))
         with web_server(executable, directory, irc, values) as conn:
             irc.query(0)  # Native startup write completed before automatic JOIN.
@@ -275,8 +276,8 @@ def startup_feedback_case(executable, directory, certs, labels):
         values = prepare(executable, directory, irc, certs, "#send")
         with web_server(executable, directory, irc, values):
             pass
-        with closing(sqlite3.connect(Path(values["data_path"]) / "Archive.db")) as db, db:
-            db.execute("UPDATE ChannelServer SET startupCommands=? WHERE userId=? AND serverName=?",
+        with closing(connect_archive(Path(values["data_path"]) / "Archive.db")) as db, db:
+            db.execute('UPDATE ServerProfile SET startupCommands=? WHERE userId=? AND serverName=?',
                        ("PRIVMSG Peer :startup hello", values["user_id"], values["irc_server_name"]))
         with web_server(executable, directory, irc, values) as conn:
             cookie = login(values)

@@ -14,6 +14,16 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 
+def channel_conversations(server):
+    """Select channel-only fixture targets from the typed public catalog."""
+    return [row for row in server["conversations"] if row["kind"] == "channel"]
+
+
+def conversation_scope(channel_scope):
+    """Build a shared open selector from a fixture's channel control binding."""
+    return {"conversation" if key == "channel" else key: value for key, value in channel_scope.items()}
+
+
 class UpgradeRejected(Exception):
     def __init__(self, status):
         super().__init__(f"WebSocket upgrade rejected: HTTP {status}")
@@ -149,14 +159,14 @@ class Client:
         self.send_request(ident, operation, params=params or None)
         return self.result(ident)
 
-    def send_submission(self, server, channel, identifier, text):
-        return self.command("submission.send", server=server, channel=channel, id=identifier, text=text)
+    def send_submission(self, server, conversation, identifier, text):
+        return self.command("submission.send", server=server, conversation=conversation, id=identifier, text=text)
 
-    def get_submission(self, server, channel, identifier):
-        return self.command("submission.get", server=server, channel=channel, id=identifier)
+    def get_submission(self, server, conversation, identifier):
+        return self.command("submission.get", server=server, conversation=conversation, id=identifier)
 
-    def acknowledge_read(self, server, channel, displayed):
-        return self.command("conversation.read", server=server, channel=channel, displayed=displayed)
+    def acknowledge_read(self, server, conversation, displayed):
+        return self.command("conversation.read", server=server, conversation=conversation, displayed=displayed)
 
     def close(self):
         if self.closed:
@@ -229,12 +239,12 @@ class Account:
         if self.state is None or epoch != self.epoch or result.get("epoch", epoch) != epoch or revision < self.unread_revision:
             return False
         self.unread_revision = revision
-        self.state["unread"] = dict(self.state["unread"], revision=str(revision), channels=[
+        self.state["unread"] = dict(self.state["unread"], revision=str(revision), conversations=[
             dict(row, read_position=result["read_position"], count=result["unread"])
-            if row["channel"] == result["channel"] else row for row in self.state["unread"]["channels"]])
+            if row["conversation"] == result["conversation"] else row for row in self.state["unread"]["conversations"]])
         self.state["mentions"] = dict(self.state["mentions"], revision=str(revision), entries=[
             row for row in self.state["mentions"]["entries"]
-            if row["channel"] != result["channel"] or int(row["message"]) > int(result["read_position"])])
+            if row["conversation"] != result["conversation"] or int(row["message"]) > int(result["read_position"])])
         return True
 
 
@@ -246,10 +256,18 @@ class Conversation:
         self.entries, self.submissions, self.gaps = {}, {}, {}
         self.position = None
         self.state = None
+        self.identity = None
 
     def apply(self, data):
         if data["generation"] != self.generation:
             return False
+        identity = (data["server"], data["conversation"], data["kind"])
+        position = data["position"]
+        if data["kind"] not in ("channel", "peer") or self.identity is not None and identity != self.identity:
+            return False
+        if (position["server"], position["conversation"]) != identity[:2] or data["kind"] == "peer" and position["gap"] != "0":
+            return False
+        self.identity = identity
         if data["history"] == "recent" and data["mode"] in ("snapshot", "fresh_state"):
             self.entries.clear()
             self.submissions.clear()
@@ -259,7 +277,8 @@ class Conversation:
             self.gaps.clear()
         self.entries.update((entry["id"], entry) for entry in data["entries"])
         self.submissions.update((entry["id"], entry) for entry in data["state"]["submissions"]["changes"])
-        self.gaps.update((entry["id"], entry) for entry in data["state"]["collection"]["gaps"])
+        if data["kind"] == "channel":
+            self.gaps.update((entry["id"], entry) for entry in data["state"]["collection"]["gaps"])
         self.state = data["state"]
         self.position = dict(data["position"])
         return True
@@ -271,19 +290,19 @@ def main():
     parser.add_argument("--user-id", required=True)
     parser.add_argument("--ca-file")
     parser.add_argument("--server", help="Stable catalog server key for a conversation")
-    parser.add_argument("--channel", help="Catalog channel ID; requires --server")
+    parser.add_argument("--conversation", help="Typed catalog conversation ID; requires --server")
     parser.add_argument("--position-file", type=Path, help="Resume/save a conversation position between runs")
     parser.add_argument("--account", action="store_true", help="Follow public account state on the same socket")
     parser.add_argument("--mentions-before", help="Follow mentions older than this message ID; requires --account")
-    parser.add_argument("--send", help="Send this single line once; requires --server, --channel and --submission-id")
+    parser.add_argument("--send", help="Send this single line once; requires --server, --conversation and --submission-id")
     parser.add_argument("--submission-id", help="Saved 32-character lowercase hex attempt ID; use again only for lookup")
-    parser.add_argument("--read", action="store_true", help="Acknowledge each displayed complete live-end batch (requires --channel)")
+    parser.add_argument("--read", action="store_true", help="Acknowledge each displayed complete live-end batch (requires --conversation)")
     parser.add_argument("--lookup", action="store_true", help="Look up --submission-id without sending")
     args = parser.parse_args()
-    if (args.send is not None or args.lookup) and not (args.server and args.channel and args.submission_id):
-        parser.error("--send/--lookup require --server, --channel and --submission-id")
-    if args.read and not args.channel:
-        parser.error("--read requires --server and --channel")
+    if (args.send is not None or args.lookup) and not (args.server and args.conversation and args.submission_id):
+        parser.error("--send/--lookup require --server, --conversation and --submission-id")
+    if args.read and not args.conversation:
+        parser.error("--read requires --server and --conversation")
     if args.send is not None and args.lookup:
         parser.error("Choose either --send or --lookup")
     context = ssl.create_default_context(cafile=args.ca_file)
@@ -307,10 +326,10 @@ def main():
             if result["type"] == "result":
                 account.apply(result["data"])
             print(json.dumps(result, ensure_ascii=False), flush=True)
-        if args.channel:
+        if args.conversation:
             if not args.server:
-                parser.error("--channel requires --server")
-            params = dict(server=args.server, channel=args.channel, generation="1")
+                parser.error("--conversation requires --server")
+            params = dict(server=args.server, conversation=args.conversation, generation="1")
             if args.position_file and args.position_file.exists():
                 params["position"] = json.loads(args.position_file.read_text(encoding="utf-8"))
             conversation = Conversation("1")
@@ -329,14 +348,14 @@ def main():
             if result["type"] == "error":
                 return
             if args.send is not None or args.lookup:
-                outcome = client.send_submission(args.server, args.channel, args.submission_id, args.send) if args.send is not None else \
-                    client.get_submission(args.server, args.channel, args.submission_id)
+                outcome = client.send_submission(args.server, args.conversation, args.submission_id, args.send) if args.send is not None else \
+                    client.get_submission(args.server, args.conversation, args.submission_id)
                 print(json.dumps(outcome, ensure_ascii=False), flush=True)
             # --read is explicit: this CLI displays and follows the live end, unlike a background reader.
             def acknowledge():
                 if args.read and conversation.position and conversation.position["message"] != "0":
                     dispatched_epoch = account.epoch
-                    reply = client.acknowledge_read(args.server, args.channel, conversation.position["message"])
+                    reply = client.acknowledge_read(args.server, args.conversation, conversation.position["message"])
                     print(json.dumps(reply, ensure_ascii=False), flush=True)
                     if reply["type"] == "result":
                         account.acknowledge(reply["data"], dispatched_epoch)

@@ -11,13 +11,13 @@ from stage1_integration import certificate, check
 from stage2_integration import eventually, ping
 from stage3_auth import login, web_server
 from stage3_history import prepare
-from wss_client import Client
+from wss_client import Client, channel_conversations, conversation_scope
 
 
 def scope(client, generation):
     server = client.command('catalog.list')['data']['servers'][0]
-    selected = dict(server=server['key'], channel=server['channels'][0]['id'], generation=generation)
-    opened = client.command('conversation.open', **selected)
+    selected = dict(server=server['key'], channel=channel_conversations(server)[0]['id'], generation=generation)
+    opened = client.command('conversation.open', **conversation_scope(selected))
     return Binding(selected, opened['data']['state']['controls']['join'])
 
 

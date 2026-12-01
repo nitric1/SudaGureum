@@ -13,6 +13,7 @@ import time
 
 sys.dont_write_bytecode = True
 
+from fixture_sql import connect_archive
 from stage1_integration import (LocalIrc, check, config_text, launch, signal_child,
                                 write_config)
 
@@ -44,10 +45,9 @@ def eventually(predicate, message, timeout=8):
 def rows(path):
     if not path.exists():
         return []
-    with contextlib.closing(sqlite3.connect(path, timeout=0.2)) as db:
+    with contextlib.closing(connect_archive(path, timeout=0.2)) as db:
         try:
-            return db.execute("SELECT idx, userId, serverName, channel, logTime, nickname, logType, message "
-                              "FROM Log ORDER BY idx").fetchall()
+            return db.execute('SELECT l.idx,c.userId,c.serverName,c.target,l.logTime,l.nickname,l.logType,l.message FROM Log l JOIN Conversation c ON c.idx=l.conversationId ORDER BY l.idx').fetchall()
         except sqlite3.OperationalError as error:
             if "no such table" in str(error):
                 return []  # The first INSERT may still be creating the schema.
@@ -203,35 +203,48 @@ def failure_case(executable, directory):
                 send(values["irc_channel"], "before-failures")
                 eventually(lambda: len(rows(archive)) >= 1, "Fresh startup did not resume collection")
                 for action in ("FAIL, 'injected storage failure'", "IGNORE"):
-                    with contextlib.closing(sqlite3.connect(archive)) as db:
+                    with contextlib.closing(connect_archive(archive)) as db:
                         db.execute(f"CREATE TRIGGER block_insert BEFORE INSERT ON Log BEGIN SELECT RAISE({action}); END")
                         db.commit()
                     token = "exception" if action.startswith("FAIL") else "no-row"
                     send(values["irc_channel"], token)
                     # sender() waits for relay completion, so PING is an ordered receive barrier.
                     ping(irc, conn, values["irc_nickname"], f"after-{token}")
-                    with contextlib.closing(sqlite3.connect(archive)) as db:
+                    with contextlib.closing(connect_archive(archive)) as db:
                         db.execute("DROP TRIGGER block_insert")
                         db.commit()
                 send(values["irc_channel"], "after-failures")
                 eventually(lambda: len(rows(archive)) >= 2, "Collection stopped after a storage failure")
                 ping(irc, conn, values["irc_nickname"], "after-recovery")
         check([row[-1] for row in rows(archive)] == ["before-failures", "after-failures"], rows(archive))
-        with contextlib.closing(sqlite3.connect(archive)) as db:
+        with contextlib.closing(connect_archive(archive)) as db:
             check(db.execute("SELECT state FROM CollectionState").fetchone() == (2,),
                   "Collection state did not recover before the final shutdown")
         output = (directory / "last-output.txt").read_text(encoding="utf-8")
         check(output.count("Archive write failed for user 'test owner' server 'test network' channel '#failures'") == 2, output)
-        check("injected storage failure" in output and "no row inserted" in output, output)
+        check("injected storage failure" in output and "Message insertion failed" in output, output)
     finally:
         irc.close()
     print("PASS: unusable data directory blocks startup; collection recovers from runtime insert failures")
 
 
-def read_archive(reader, values):
+def saved_channel_id(values):
+    with contextlib.closing(connect_archive(Path(values["data_path"]) / "Archive.db")) as db:
+        row = db.execute(
+            "SELECT idx FROM Conversation WHERE userId=? AND serverName=? AND kind='channel' AND target=?",
+            (values["user_id"], values["irc_server_name"], values["irc_channel"]),
+        ).fetchone()
+    check(row is not None, "Saved fixture channel is missing")
+    return str(row[0])
+
+
+def read_archive(reader, values, conversation=None, missing=False):
     # The test-only reader uses Archive's default Data directory, with the same actual file.
-    result = subprocess.run([str(reader), values["user_id"], values["irc_server_name"], values["irc_channel"]],
+    result = subprocess.run([str(reader), values["user_id"], values["irc_server_name"], conversation or saved_channel_id(values)],
                             cwd=Path(values["data_path"]).parent, capture_output=True, timeout=8)
+    if missing:
+        check(result.returncode != 0, "Foreign or missing conversation unexpectedly resolved")
+        return []
     check(result.returncode == 0, result.stderr.decode(errors="replace"))
     result = json.loads(result.stdout.decode("utf-8"))
     check(result["range"] == result["recent"], f"Archive read paths disagree: {result}")
@@ -273,9 +286,11 @@ def restart_case(executable, directory, reader):
             check(after[:2] == before and after[2][0] > before[-1][0], "C did not follow unchanged A/B")
             check(read_archive(reader, values) == [list(row[4:]) for row in after], "Archive::read lost A/B/C")
         check(read_archive(reader, values) == [list(row[4:]) for row in after], "Final reopen lost A/B/C")
-        for key in ("user_id", "irc_server_name", "irc_channel"):
-            check(read_archive(reader, dict(values, **{key: "not the configured history"})) == [],
-                  f"Archive::read did not isolate {key}")
+        conversation = saved_channel_id(values)
+        for key in ("user_id", "irc_server_name"):
+            check(read_archive(reader, dict(values, **{key: "not the configured history"}),
+                               conversation, missing=True) == [], f"Archive::read did not isolate {key}")
+        read_archive(reader, values, str(2**63 - 1), missing=True)
     finally:
         irc.close()
     print("PASS: same Archive.db after restart retains A/B metadata and IDs, appends C once, and reads through both Archive paths")

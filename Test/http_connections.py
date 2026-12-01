@@ -11,6 +11,7 @@ import ssl
 import tempfile
 import time
 
+from fixture_sql import connect_archive, seed_channel
 from stage1_integration import check, config_text
 from stage2_integration import MappingIrc, ping
 from stage3_auth import certificate, login, request, sign_out, signed_in, web_server
@@ -22,7 +23,7 @@ from multiple_servers import Network, add_profile, join_dev
 from server_connections import checked_control
 from channel_part import state
 from channel_routing import response_json
-from wss_client import Client, UpgradeRejected, sign_in
+from wss_client import channel_conversations, Client, UpgradeRejected, sign_in
 
 
 def connect():
@@ -94,10 +95,9 @@ def websocket_case(executable, directory, certs):
             context = ssl._create_unverified_context()
             cookie = sign_in("https://127.0.0.1:44444", values["user_id"], PASSWORD, context)
             token = csrf(cookie)
-            with closing(sqlite3.connect(archive)) as db, db:
-                db.execute("UPDATE sqlite_sequence SET seq=? WHERE name='Channel'", (2**53 + 17,))
-                db.execute("INSERT INTO Channel(userId,serverName,channel,desiredMembership,readPosition)"
-                           " VALUES('another-account','private-server','#private-channel',0,0)")
+            with closing(connect_archive(archive)) as db, db:
+                db.execute("UPDATE sqlite_sequence SET seq=? WHERE name='Conversation'", (2**53 + 17,))
+                seed_channel(db, 'another-account', 'private-server', '#private-channel', 0, None)
             first_channel = join_dev(cookie, token, values["irc_server_name"], secrets[0])
             state(cookie, first_channel, "Joined")
             other_server = add_profile(cookie, token, second_irc.port, archive)
@@ -133,7 +133,7 @@ def websocket_case(executable, directory, certs):
                 b.send_request("same-account")
                 check(b.result("same-account")["data"] == catalog["data"], "Session sockets saw different catalogs")
                 found = {(server["key"], channel["id"], channel["name"])
-                         for server in catalog["data"]["servers"] for channel in server["channels"]}
+                         for server in catalog["data"]["servers"] for channel in channel_conversations(server)}
                 check((values["irc_server_name"], first_channel, "#dev") in found and
                       (other_server, second_channel, "#dev") in found and first_channel != second_channel and
                       int(first_channel) > 2**53, "Discovery lost server/channel identity or JavaScript precision")
@@ -155,7 +155,7 @@ def websocket_case(executable, directory, certs):
                           for secret in secrets + [PASSWORD, cookie, "#private-channel", "fixture-account"]),
                           "Private settings escaped the account subscription")
                 b.send_request("conversation", "conversation.open", params=dict(server=values["irc_server_name"],
-                               channel=first_channel, generation="conversation"))
+                               conversation=first_channel, generation="conversation"))
                 check(b.result("conversation")["type"] == "result", "Same-socket conversation failed")
                 sign_out(cookie)
                 expect_closed(a)
@@ -183,7 +183,7 @@ def websocket_case(executable, directory, certs):
                 expect_closed(b)
                 expect_rejected(expiring, 401)
                 check(not signed_in(expiring) and signed_in(healthy_cookie), "Expiry crossed sessions")
-                check(request("POST", "/read", dict(csrf="expired", channel=first_channel, displayed="1"), expiring)[0] == 401,
+                check(request("POST", "/read", dict(csrf="expired", conversation=first_channel, displayed="1"), expiring)[0] == 401,
                       "Expired session could mutate")
                 healthy.send_request("after-expiry")
                 check(healthy.result("after-expiry")["type"] == "result", "Expiry revoked an independent socket")

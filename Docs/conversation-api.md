@@ -1,12 +1,12 @@
 # Conversation API
 
-This reference includes the SudaGureum 0.9 composer operations alongside the existing conversation API. Discovery, account status/unread/mentions, conversation history and recovery, submission send/lookup, read acknowledgements, bounded mention recovery, live channel members with role prefixes and private member WHOIS are available.
+Use the signed-in account catalog to find a conversation, follow its history, acknowledge displayed messages and recover outgoing submissions. Conversation IDs are archive-wide decimal strings. The server resolves each ID under the signed-in account and its owning server.
 
 ## Supported operations
 
 | Operation | Purpose |
 | --- | --- |
-| catalog.list | Discover saved server keys and channel IDs. |
+| catalog.list | List saved servers and conversations with their IDs, kinds and targets. |
 | account.open | Follow account catalog, connection state, unread and mention updates. |
 | conversation.open | Open or resume one selected conversation. |
 | conversation.read | Acknowledge its displayed read position. |
@@ -15,9 +15,10 @@ This reference includes the SudaGureum 0.9 composer operations alongside the exi
 | mentions.since | Read bounded mention recovery pages. |
 | members.open / members.page | Read one consistent live roster, including member tokens and optional role prefixes. |
 | members.whois | Explicitly request private structured identity for one current member token. |
+| channel.topic / channel.role / channel.invite / channel.kick | Act on the selected channel and its current join or member scope. |
 
-The catalog response contains saved identities. This reference defines operation
-support; an older server returns unknown_operation for an unavailable operation.
+Use `unknown_operation` to identify a request outside the server's supported operations.
+
 
 ## Sign in and connect
 
@@ -56,7 +57,7 @@ Errors have a stable code:
 | `invalid_request` | Invalid JSON or request envelope, including extra or duplicate fields. | Correct the request. The ID is null when no unambiguous valid ID can be read. |
 | `unknown_operation` | The operation is unavailable. | Use an operation in this reference. |
 | `unavailable` | The operation could not complete. | Retry reads while the session is valid; recover a send by lookup. |
-| `conversation_not_found` | The server/channel pair is outside this account's saved catalog. | Refresh discovery and preserve the owning server key. |
+| `conversation_not_found` | The server/conversation pair is outside this account's saved catalog. | Refresh discovery and preserve the owning server key. |
 | `invalid_content` | Send text violates the IRC line constraints. | Keep and correct the text before a new attempt. |
 | `submission_conflict` | This attempt ID already belongs to different text. | Keep its saved identity/text and look up the original outcome. |
 | `submission_not_found` | No durable attempt exists for this ID in this conversation. | Retain its text; require an explicit new-attempt decision. |
@@ -74,8 +75,8 @@ Discovery emits no unsolicited events. Conversation subscriptions emit `conversa
 
 ## Live members
 
-After `conversation.open` succeeds, opt in on that same socket with exactly its
-`server`, decimal `channel` and `generation`:
+After `conversation.open` selects a channel, use its `conversation` ID as the `channel`
+field for `members.open`, together with the same `server` and `generation` on that socket:
 
 ```json
 {"type":"request","id":"members-1","op":"members.open","params":{"server":"network","channel":"1","generation":"view-1"}}
@@ -166,7 +167,7 @@ at most 128 rows per batch off-DOM, then replaces the visible list atomically.
 
 Archive IDs and revision counters are decimal strings, including values greater than JavaScript's safe integer range. Keep them as strings for identity and transport. No revisions are returned by discovery. Server keys and process epochs are opaque strings. Never derive server identity from display names, hostnames or channel names.
 
-## List servers and channels
+## List servers and conversations
 
 `catalog.list` returns the signed-in account's saved catalog:
 
@@ -176,16 +177,20 @@ Archive IDs and revision counters are decimal strings, including values greater 
   "id":"catalog-1",
   "data":{
     "servers":[
-      {"key":"network-a","name":"Work","channels":[{"id":"9007199254741011","name":"#dev"}]},
-      {"key":"network-b","name":"Community","channels":[{"id":"9007199254741012","name":"#dev"}]}
+      {"key":"network-a","name":"Work","conversations":[{"id":"9007199254741011","kind":"channel","target":"#dev"}]},
+      {"key":"network-b","name":"Community","conversations":[{"id":"9007199254741012","kind":"channel","target":"#dev"}]}
     ]
   }
 }
 ```
 
-Each server exposes only its stable `key`, display `name` and saved `channels`. Each channel exposes only its archive `id` and display `name`. Saved channels remain discoverable while their server is stopped or their membership is archived. A result is a snapshot taken for that request. Request discovery again to refresh it.
+Each server has a stable `key`, display `name` and saved `conversations`. Each row supplies its stable `id`, `kind` and display `target`. Use the ID in requests. A channel remains discoverable after leaving it or stopping its server. Request discovery again for a fresh snapshot.
 
-Two channels named `#dev` on different servers remain distinct. Preserve each owning server key with its channel ID. Credentials, channel keys, startup commands, account identifiers and editor settings are excluded. The catalog does not grant authority for later writes.
+Two channels named `#dev` on different servers remain distinct. Preserve each owning server key with its conversation ID. Credentials, channel keys, startup commands, account identifiers and editor settings are excluded. The catalog does not grant authority for later writes.
+
+A signed-in HTTPS client opens `/history?conversation=<id>`. Use `&before=<message-id>` for an earlier page or `&message=<message-id>#message-<message-id>` for an exact passage. Use one boundary at a time. An exact message must belong to the selected conversation. Visiting the URL alone does not acknowledge reading.
+
+Shared WSS history, read and submission operations use `{server,conversation}`. The roster, WHOIS and `channel.*` operations use `channel` for the same ID after selecting a channel. Their join, membership and member tokens retain their existing meanings.
 
 ## Follow the account catalog and connection state
 
@@ -200,24 +205,83 @@ Install one account subscription per socket, independently of its selected conve
 The result and `account.batch` event data share this shape:
 
 ```json
-{"generation":"account-view-1","scope":"opaque-public-account-scope","notification_scope":"opaque-public-notification-scope","epoch":"opaque-process-epoch","revision":"1","state":{"mention_through":"9007199254741020","servers":[{"key":"network-a","name":"Work","label":"Work","edit_revision":"opaque-edit-token","desired_connection":true,"connection":{"state":"connected","diagnostic":"","retry_eligible":false,"retry_token":""},"channels":[{"id":"9007199254741011","name":"#dev","desired_membership":true,"membership":{"state":"joined","reason":""}}]}],"unread":{"revision":"12","channels":[{"channel":"9007199254741011","read_position":"9007199254741019","count":"1"}]},"mentions":{"revision":"12","before":null,"more":false,"entries":[{"message":"9007199254741020","server":"network-a","channel":"9007199254741011","sender":"Alice","text":"Hello, Collector","target":"/history?channel=9007199254741011&message=9007199254741020#message-9007199254741020"}]}}}
+{
+  "generation": "account-view-1",
+  "scope": "opaque-public-account-scope",
+  "notification_scope": "opaque-public-notification-scope",
+  "epoch": "opaque-process-epoch",
+  "revision": "1",
+  "state": {
+    "mention_through": "9007199254741020",
+    "servers": [
+      {
+        "key": "network-a",
+        "name": "Work",
+        "label": "Work",
+        "edit_revision": "opaque-edit-token",
+        "desired_connection": true,
+        "connection": {
+          "state": "connected",
+          "diagnostic": "",
+          "retry_eligible": false,
+          "retry_token": ""
+        },
+        "conversations": [
+          {
+            "id": "9007199254741011", "kind": "channel", "target": "#dev",
+            "desired_membership": true,
+            "membership": {
+              "state": "joined",
+              "reason": ""
+            }
+          }
+        ]
+      }
+    ],
+    "unread": {
+      "revision": "12",
+      "conversations": [
+        {
+          "conversation": "9007199254741011", "read_position": "9007199254741019", "count": "1"
+        }
+      ]
+    },
+    "mentions": {
+      "revision": "12",
+      "before": null,
+      "more": false,
+      "entries": [
+        {
+          "message": "9007199254741020",
+          "server": "network-a",
+          "sender": "Alice",
+          "text": "Hello, Collector",
+          "target": "/history?conversation=9007199254741011&message=9007199254741020#message-9007199254741020",
+          "conversation": "9007199254741011"
+        }
+      ]
+    }
+  }
+}
 ```
 
-Replace the complete `state` after applying a batch, subject to the unread revision rule below. Preserve server keys and channel IDs. `name` is the saved display name; `label` disambiguates duplicate names as on the Servers page. Channel membership uses the conversation state names. Connection state is `stopped`, `connecting`, `connected`, `waiting_to_retry` or `needs_attention`; `diagnostic` is public plain text. Retry eligibility and its opaque `retry_token` can populate the existing authenticated HTTPS `/server/retry` form, which still requires CSRF protection. They are not authorization. Automatic retry timing is not exposed by the existing Servers view.
+Replace the complete `state` after applying a batch, subject to the unread revision rule below. Match each `unread.conversations[].conversation` to `servers[].conversations[].id`. Preserve server keys and conversation IDs. `name` is the saved display name; `label` disambiguates duplicate names as on the Servers page. Channel membership uses the conversation state names. Connection state is `stopped`, `connecting`, `connected`, `waiting_to_retry` or `needs_attention`; `diagnostic` is public plain text. Retry eligibility and its opaque `retry_token` can populate the existing authenticated HTTPS `/server/retry` form, which still requires CSRF protection. They are not authorization. Automatic retry timing is not exposed by the existing Servers view.
 
 `edit_revision` changes when saved connection settings are accepted, even if connection status stays unchanged. It only invalidates a cached editor snapshot: fetch saved values through the signed-in HTTPS settings flow and preserve its concurrent-edit checks and unsaved form values. The token can change after a process restart. Passwords, channel keys, startup commands, saved endpoint/nickname editor values and credential revisions are excluded from the account stream. Duplicate-name labels may include the endpoint used for disambiguation, as on the existing Servers page.
 
 Discard a mismatched generation. Within one subscription and epoch, ignore revisions no greater than the last applied revision. Revisions order complete deliveries, not individual profile edits, and restart at `1` on each successful open. Use a new generation for every open/reconnect. Account state is resnapshotted on changes, so coalescing may omit intermediate states while retaining current state. Registration, worker failures, retries, stops, joins, profile additions and edits wake the subscription without chat traffic. Unchanged state produces no periodic events. Account and conversation delivery share one bounded transport and take turns during conversation recovery. Closing or revoking the socket detaches both subscriptions.
 
-### Unread channels and the displayed mention page
+### Unread counts and the displayed mention page
 
-Every account batch includes all saved channel counts and read positions, including zero counts, and up to 50 current unread mentions in decreasing message ID order. `unread.revision` and `mentions.revision` are equal: both queries run under one archive lock and read transaction. Counts include incoming archived chat messages, excluding notices and outgoing messages/echoes. Mentions retain the nickname match recorded when IRC received the message; a later nickname change does not rematch history. Each mention carries stable message/server/channel identity, plain sender/text and its exact same-origin HTTPS `target`. Opening the link reads the archived context even when the entry predates recent history, and does not acknowledge reading.
+Every account batch includes all saved conversation counts and read positions, including zero counts, and up to 50 current unread mentions in decreasing message ID order. `unread.revision` and `mentions.revision` are equal: both queries run under one archive lock and read transaction. Counts include incoming archived chat messages, excluding notices and outgoing messages/echoes. Mentions retain the nickname match recorded when IRC received the message; a later nickname change does not rematch history. Each mention carries stable message/server/conversation identity, plain sender/text and its exact same-origin HTTPS `target`. Opening the link reads the archived context even when the entry predates recent history, and does not acknowledge reading.
 
 With no `mentions_before`, the page contains the latest mentions. When `more` is true, use the last entry's `message` as `mentions_before` in another `account.open` with a new generation. That subscription follows the fixed exclusive message boundary: later messages can update counts without displacing the older page, while acknowledgements remove read rows and fill from remaining older rows. `before` echoes the chosen boundary or is null. An empty older page can still have unread mentions on the latest page. Omit `mentions_before` to return to the latest page. Page boundaries are selection parameters, not recovery positions: reconnect always returns current unread state for the selected page.
 
-The existing HTTPS `/read` path wakes account subscriptions after successful progress, including reads made from another tab or session. Already-read acknowledgements succeed without moving the position or emitting an unchanged batch. Unread revision advances after committed incoming messages, new saved channels and actual read progress; reads of snapshots do not advance it. Revisions are process-local and meaningful within `epoch`, independent of the outer per-subscription delivery revision. On an epoch change, replace cached unread state from the fresh account snapshot.
+The existing HTTPS `/read` path wakes account subscriptions after successful progress, including reads made from another tab or session. Already-read acknowledgements succeed without moving the position or emitting an unchanged batch. Unread revision advances after committed incoming messages, new saved conversations and actual read progress; reads of snapshots do not advance it. Revisions are process-local and meaningful within `epoch`, independent of the outer per-subscription delivery revision. On an epoch change, replace cached unread state from the fresh account snapshot.
 
-Within the current epoch, compare `unread.revision` with the most recent account snapshot or read result's `unread_revision`. Apply counts and mentions together only if the incoming revision is at least that value. An earlier account frame must not restore mentions cleared by a newer read result. Apply a successful read result immediately to its channel's position/count and remove mentions through that position, then let the next full account snapshot fill the page. Associate an outstanding read with the epoch in which it was dispatched and ignore its response after that epoch has changed. `Account.apply` and `Account.acknowledge` in the independent client demonstrate this ordering.
+Signed-in HTTPS `GET /unread` returns `conversations` rows with `server`, `conversation`, `kind`, `target`, `read_position` and `unread`. WSS calls that count `count`. HTTPS can also return `row_html` for newly listed rows and `server_names` for navigation. `/unread-channels` and `/unread-channels/updates` list channels only.
+
+Within the current epoch, compare `unread.revision` with the most recent account snapshot or read result's `unread_revision`. Apply counts and mentions together only if the incoming revision is at least that value. An earlier account frame must not restore mentions cleared by a newer read result. Apply a successful read result immediately to its conversation's position/count and remove mentions in that conversation through that position, then let the next full account snapshot fill the page. Associate an outstanding read with the epoch in which it was dispatched and ignore its response after that epoch has changed. `Account.apply` and `Account.acknowledge` in the independent client demonstrate this ordering.
 
 `scope` is the existing public cross-tab coordination scope shared by tabs using the same sign-in cookie. Independently signed-in sessions can have different scopes while receiving the same account state. It contains no account name and grants no authentication, subscription or mutation authority. Do not send it as a read/write credential. Complete account snapshots remain private to the authenticated socket.
 
@@ -231,24 +295,80 @@ Every account batch also includes `notification_scope`, an opaque public identit
 {"type":"request","id":"notification-page","op":"mentions.since","params":{"after":"9007199254741019"}}
 ```
 
-The result contains `through`, `more` and `entries`. Each entry has the same `message`, `server`, `channel`, `sender`, `text` and `target` fields as account mentions. At most 50 incoming receipt-time mentions are returned, strictly after `after`. Account ownership, saved-channel eligibility and outgoing-echo exclusions are identical to the mention list. Saved read positions do not filter this receipt feed: a visible unfocused window or independent client can acknowledge a new mention before an open notification client recovers it. Only a focused visible conversation suppresses the bundled browser's notification. Apply the page before saving `through`, then request the next page from it while `more` is true. A final `through` can advance past non-mention archive entries. Decimal boundaries must be nonnegative signed-64-bit strings; extra or malformed parameters receive `invalid_request`.
+The result contains `through`, `more` and `entries`. Each entry has the same `message`, `server`, `conversation`, `sender`, `text` and `target` fields as account mentions. At most 50 incoming receipt-time mentions are returned, strictly after `after`. Account ownership, saved-channel eligibility and outgoing-echo exclusions are identical to the mention list. Saved read positions do not filter this receipt feed: a visible unfocused window or independent client can acknowledge a new mention before an open notification client recovers it. Only a focused visible conversation suppresses the bundled browser's notification. Apply the page before saving `through`, then request the next page from it while `more` is true. A final `through` can advance past non-mention archive entries. Decimal boundaries must be nonnegative signed-64-bit strings; extra or malformed parameters receive `invalid_request`.
 
 Send `params:{}` to obtain only the current `through` with an empty `entries` array and `more:false`. Use this baseline on explicit opt-in, so permission approval does not announce earlier mentions. A still-open browser group retains its applied boundary through socket reconnect and tab handover and drains every page on recovery. When every tab has closed, a new group establishes a fresh baseline from its initial account snapshot; mentions collected during the absence remain in the signed-in list without historic notifications. No service worker, Web Push subscription or database migration is involved.
 
-The bundled browser coordinates exact server/channel focus with lifetime Web Locks and commits a browser-local IndexedDB claim before each native notification call. This gives at most one invocation per archive message across participating tabs and reconnects, including messages suppressed because a focused visible tab already displays that conversation. A crash after the claim can lose a notification, while the archived mention remains available. Enabling requires an explicit permission gesture. Disabled, unavailable, denied or revoked permission falls back to the mention view. Logout/expiry ends native delivery with the authenticated connection. Clicking a notification navigates to its exact HTTPS message target.
+The bundled browser coordinates exact server/conversation focus with lifetime Web Locks and commits a browser-local IndexedDB claim before each native notification call. This gives at most one invocation per archive message across participating tabs and reconnects, including messages suppressed because a focused visible tab already displays that conversation. A crash after the claim can lose a notification, while the archived mention remains available. Enabling requires an explicit permission gesture. Disabled, unavailable, denied or revoked permission falls back to the mention view. Logout/expiry ends native delivery with the authenticated connection. Clicking a notification navigates to its exact HTTPS message target.
 
 ## Open and follow a conversation
 
-Use one selected conversation per socket. Supply the exact owning server key and decimal channel ID from discovery, and a client-chosen nonempty `generation` string (up to 256 bytes):
+Use one selected conversation per socket. Supply the exact owning server key and decimal `conversation` ID from discovery, and a client-chosen nonempty `generation` string (up to 256 bytes):
 
 ```json
-{"type":"request","id":"open-1","op":"conversation.open","params":{"server":"network-a","channel":"9007199254741011","generation":"view-1"}}
+{"type":"request","id":"open-1","op":"conversation.open","params":{"server":"network-a","conversation":"9007199254741011","generation":"view-1"}}
 ```
 
 The result's `data`, and subsequent `conversation.batch` event `data`, share this form:
 
 ```json
-{"server":"network-a","channel":"9007199254741011","generation":"view-1","mode":"snapshot","history":"recent","reset":null,"more":false,"entries":[{"id":"9007199254741020","timestamp":"1796000000000","sender":"Alice","kind":"message","direction":"incoming","text":"Hello"}],"position":{"server":"network-a","channel":"9007199254741011","epoch":"opaque-process-epoch","message":"9007199254741020","submission":"12","gap":"0","send":"2"},"state":{"topic":{"text":null,"state":"waiting","revision":"0"},"membership":{"state":"joined","reason":""},"send":{"available":true,"feedback":""},"collection":{"state":"collecting","more":false,"gaps":[]},"submissions":{"more":false,"changes":[]}}}
+{
+  "server": "network-a",
+  "conversation": "9007199254741011",
+  "generation": "view-1",
+  "mode": "snapshot",
+  "history": "recent",
+  "reset": null,
+  "more": false,
+  "entries": [
+    {
+      "id": "9007199254741020",
+      "timestamp": "1796000000000",
+      "sender": "Alice",
+      "kind": "message",
+      "direction": "incoming",
+      "text": "Hello"
+    }
+  ],
+  "position": {
+    "server": "network-a",
+    "conversation": "9007199254741011",
+    "epoch": "opaque-process-epoch",
+    "message": "9007199254741020",
+    "submission": "12",
+    "gap": "0",
+    "send": "2"
+  },
+  "state": {
+    "topic": {
+      "text": null,
+      "state": "waiting",
+      "revision": "0"
+    },
+    "membership": {
+      "state": "joined",
+      "reason": ""
+    },
+    "send": {
+      "available": true,
+      "feedback": ""
+    },
+    "collection": {
+      "state": "collecting",
+      "more": false,
+      "gaps": []
+    },
+    "submissions": {
+      "more": false,
+      "changes": []
+    },
+    "controls": {
+      "available": true,
+      "join": "opaque-token"
+    }
+  },
+  "kind": "channel"
+}
 ```
 
 Without a continuation position, the initial result contains at most 50 recent archived messages in increasing archive ID order. Subsequent events contain at most 50 later entries, including arrivals committed while the snapshot was read. Entries use stable archive IDs, receipt timestamps as decimal Unix milliseconds, `message` or `notice` kinds, and `incoming` or `outgoing` direction. Text and sender are plain UTF-8 strings, never HTML. IRC action/control text remains in `text` for the client to present. Outgoing entries associated with a submission also expose `submission`, `outcome` and `error`. An empty conversation has message position `"0"`.
@@ -257,13 +377,13 @@ Apply a complete batch before advancing its position. A successful open replaces
 
 `catalog.list` accepts no params. `conversation.open` requires the three string fields above and accepts an optional `position` object described below; duplicate or unknown fields are invalid. Server keys are limited only by the transport request bound. The server registers interest before reading, drains committed entries after the snapshot boundary, and serializes results and events on the connection. A notification only schedules work outside IRC and archive locks. Notifications coalesce while delivery waits.
 
-Every conversation batch also includes `state` and additional position fields:
+For a channel, the following excerpt shows its state and the four progress counters in its position:
 
 ```json
-{"state":{"topic":{"text":"Work","state":"current","revision":"1"},"membership":{"state":"joined","reason":""},"send":{"available":true,"feedback":""},"collection":{"state":"collecting","more":false,"gaps":[]},"submissions":{"more":false,"changes":[]}},"position":{"message":"9007199254741020","submission":"12","gap":"0","send":"2"}}
+{"state":{"topic":{"text":"Work","state":"current","revision":"1"},"membership":{"state":"joined","reason":""},"send":{"available":true,"feedback":""},"collection":{"state":"collecting","more":false,"gaps":[]},"submissions":{"more":false,"changes":[]},"controls":{"available":true,"join":"opaque-token"}},"position":{"message":"9007199254741020","submission":"12","gap":"0","send":"2"}}
 ```
 
-Replace topic, membership, send availability/feedback and collection state on every batch. Topic state is `waiting` (text null), `current`, or `last_known`; an empty current text means no topic. Membership is `joining`, `joined`, `refused`, `leaving`, `archived`, or `stopped`. Collection is `waiting`, `collecting`, `interrupted`, `unknown`, or `absent`. A web transport outage alone creates no IRC collection gap.
+Replace the returned state on every batch. A channel supplies topic, controls, membership, send availability/feedback, collection and submissions. Topic state is `waiting` (text null), `current`, or `last_known`; an empty current text means no topic. Membership is `joining`, `joined`, `refused`, `leaving`, `archived`, or `stopped`. Collection is `waiting`, `collecting`, `interrupted`, `unknown`, or `absent`. A web transport outage alone creates no IRC collection gap.
 
 Upsert `collection.gaps` by `id`. A gap has decimal string `id` and `after_message`, Unix millisecond `stopped_at`, nullable `resumed_at`, boolean `uncertain_start`, `reason` (`outage` or `planned_absence`) and nullable `left_at`. Subsequent batches repeat the most recent gap so its resume time can be updated in place. A batch contains at most 100 gaps; `more` continues in following batches.
 
@@ -276,10 +396,10 @@ Positions include the durable submission change revision (`submission`), last co
 Save the complete `position` only after applying the entire batch. Include it unchanged in the next open, with a new view generation:
 
 ```json
-{"type":"request","id":"resume-1","op":"conversation.open","params":{"server":"network-a","channel":"9007199254741011","generation":"view-2","position":{"server":"network-a","channel":"9007199254741011","epoch":"opaque-process-epoch","message":"9007199254741020","submission":"12","gap":"0","send":"2"}}}
+{"type":"request","id":"resume-1","op":"conversation.open","params":{"server":"network-a","conversation":"9007199254741011","generation":"view-2","position":{"server":"network-a","conversation":"9007199254741011","epoch":"opaque-process-epoch","message":"9007199254741020","submission":"12","gap":"0","send":"2"}}}
 ```
 
-The position object requires exactly `server`, `channel`, `epoch`, `message`, `submission`, `gap` and `send`, all strings. Counters must be nonnegative decimal values fitting a signed 64-bit integer, except `send`, which fits an unsigned 64-bit integer. Malformed objects receive `invalid_request`. Positions are conversation-specific and are never authority for access.
+The position object requires exactly `server`, `conversation`, `epoch`, `message`, `submission`, `gap` and `send`, all strings. Counters must be nonnegative decimal values fitting a signed 64-bit integer, except `send`, which fits an unsigned 64-bit integer. Malformed objects receive `invalid_request`. Positions are conversation-specific and are never authority for access.
 
 The first result describes how the position was handled:
 
@@ -300,32 +420,32 @@ Upsert messages by archive ID, submissions by submission ID, and gaps by gap ID.
 
 ## Send and recover one submission
 
-The request correlation `id` identifies exactly one WSS reply. The separate submission `params.id` is a client-created, 32-character lowercase hexadecimal identity for one attempted IRC send in one conversation. Persist that identity and its exact text before sending. These operations do not require an active conversation subscription and always resolve `server` and `channel` under the authenticated account.
+The request correlation `id` identifies exactly one WSS reply. The separate submission `params.id` is a client-created, 32-character lowercase hexadecimal identity for one attempted IRC send in one conversation. Persist that identity and its exact text before sending. These operations do not require an active conversation subscription and always resolve `server` and `conversation` under the authenticated account.
 
 ```json
-{"type":"request","id":"send-request-1","op":"submission.send","params":{"server":"network-a","channel":"9007199254741011","id":"0123456789abcdef0123456789abcdef","text":"Hello from the API"}}
-{"type":"result","id":"send-request-1","data":{"server":"network-a","channel":"9007199254741011","id":"0123456789abcdef0123456789abcdef","text":"Hello from the API","state":"pending","feedback_pending":false,"detail":"","archive_id":null}}
-{"type":"request","id":"lookup-request-1","op":"submission.get","params":{"server":"network-a","channel":"9007199254741011","id":"0123456789abcdef0123456789abcdef"}}
+{"type":"request","id":"send-request-1","op":"submission.send","params":{"server":"network-a","conversation":"9007199254741011","id":"0123456789abcdef0123456789abcdef","text":"Hello from the API"}}
+{"type":"result","id":"send-request-1","data":{"server":"network-a","conversation":"9007199254741011","id":"0123456789abcdef0123456789abcdef","text":"Hello from the API","state":"pending","feedback_pending":false,"detail":"","archive_id":null}}
+{"type":"request","id":"lookup-request-1","op":"submission.get","params":{"server":"network-a","conversation":"9007199254741011","id":"0123456789abcdef0123456789abcdef"}}
 ```
 
-Both operations return the same data shape. `state` is `pending`, `sent`, `failed` or `unknown`. A `sent` record with `feedback_pending:true` is still awaiting IRC feedback; preserve its text until feedback settles. `archive_id` is a nullable decimal archive ID and `detail` is plain text. Conversation batches publish later outcomes as documented above; their `awaiting_feedback` state corresponds to `sent` with `feedback_pending:true` here. Route replies using their explicit server/channel, even if the selected conversation changed while the request was pending.
+Both operations return the same data shape. `state` is `pending`, `sent`, `failed` or `unknown`. A `sent` record with `feedback_pending:true` is still awaiting IRC feedback; preserve its text until feedback settles. `archive_id` is a nullable decimal archive ID and `detail` is plain text. Conversation batches publish later outcomes as documented above; their `awaiting_feedback` state corresponds to `sent` with `feedback_pending:true` here. Route replies using their explicit server/conversation, even if the selected conversation changed while the request was pending.
 
-`submission.send` requires exactly four string parameters and `submission.get` exactly three. Sending requires one nonempty UTF-8 line, with no NUL, CR, LF or CTCP delimiter, fitting the IRC 512-byte frame limit including its channel and protocol overhead. Malformed fields return `invalid_request`; unacceptable text returns `invalid_content`. Unknown or mismatched conversations return `conversation_not_found`. Reusing a saved identity with different text returns `submission_conflict` without sending. Repeating it with identical text returns its saved reservation/outcome without transmitting again. `submission.get` returns `submission_not_found` when there is no record. Storage failures return `unavailable`; they do not prove whether an attempt reached IRC.
+`submission.send` requires exactly four string parameters and `submission.get` exactly three. Sending requires one nonempty UTF-8 line, with no NUL, CR, LF or CTCP delimiter, fitting the IRC 512-byte frame limit including the IRC target and protocol overhead. Malformed fields return `invalid_request`; unacceptable text returns `invalid_content`. Unknown or mismatched conversations return `conversation_not_found`. Reusing a saved identity with different text returns `submission_conflict` without sending. Repeating it with identical text returns its saved reservation/outcome without transmitting again. `submission.get` returns `submission_not_found` when there is no record. Storage failures return `unavailable`; they do not prove whether an attempt reached IRC.
 
-After a lost send reply, reconnect and call `submission.get` using the persisted identity. Never automatically issue another `submission.send` during recovery. Retain text when the lookup is absent, unavailable or `unknown`; let the user decide whether to make a new attempt with a new identity. A result is a local archived outcome, not proof that every IRC peer received it. The independent client's `send_submission` and `get_submission` correlate one request each and never retry a mutation. Its CLI accepts `--send "text" --submission-id <saved-identity>` or `--lookup --submission-id <saved-identity>` together with `--server` and `--channel`.
+After a lost send reply, reconnect and call `submission.get` using the persisted identity. Never automatically issue another `submission.send` during recovery. Retain text when the lookup is absent, unavailable or `unknown`; let the user decide whether to make a new attempt with a new identity. A result is a local archived outcome, not proof that every IRC peer received it. The independent client's `send_submission` and `get_submission` correlate one request each and never retry a mutation. Its CLI accepts `--send "text" --submission-id <saved-identity>` or `--lookup --submission-id <saved-identity>` together with `--server` and `--conversation`.
 
 ## Acknowledge displayed reading
 
-Send this command only when the client is visible and following the conversation's live end, after it applies a complete batch and displays the message. A background client or one reading an older passage should keep receiving without acknowledging. The browser requires the last rendered message to be in the visible viewport. The server cannot determine a remote client's visibility; it enforces account, server, channel and real-message ownership for every write.
+Send this command only when the client is visible and following the conversation's live end, after it applies a complete batch and displays the message. A background client or one reading an older passage should keep receiving without acknowledging. The browser requires the last rendered message to be in the visible viewport. The server cannot determine a remote client's visibility; it enforces account, server, conversation and real-message ownership for every write.
 
 ```json
-{"type":"request","id":"read-request-1","op":"conversation.read","params":{"server":"network-a","channel":"9007199254741011","displayed":"9007199254741020"}}
-{"type":"result","id":"read-request-1","data":{"server":"network-a","channel":"9007199254741011","epoch":"opaque-process-epoch","read_position":"9007199254741020","unread":"0","unread_revision":"19"}}
+{"type":"request","id":"read-request-1","op":"conversation.read","params":{"server":"network-a","conversation":"9007199254741011","displayed":"9007199254741020"}}
+{"type":"result","id":"read-request-1","data":{"server":"network-a","conversation":"9007199254741011","epoch":"opaque-process-epoch","read_position":"9007199254741020","unread":"0","unread_revision":"19"}}
 ```
 
-The three parameters are required strings, with no additional fields. `displayed` must be a positive decimal ID of an archived chat message in this authenticated conversation. Malformed IDs return `invalid_request`; a real-looking boundary outside this conversation returns `invalid_read_position`. An unknown or mismatched server/channel returns `conversation_not_found`. Public account/cross-tab scope tokens never authorize this write and are not accepted as parameters. No conversation subscription is required.
+The three parameters are required strings, with no additional fields. `displayed` must be a positive decimal ID of an archived chat message in this authenticated conversation. Malformed IDs return `invalid_request`; a real-looking boundary outside this conversation returns `invalid_read_position`. An unknown or mismatched server/conversation returns `conversation_not_found`. Public account/cross-tab scope tokens never authorize this write and are not accepted as parameters. No conversation subscription is required.
 
-`read_position` is the saved maximum, so repeating an acknowledgement or delivering an older one later cannot move it backward. `unread` counts incoming chat messages remaining after that saved boundary, including arrivals after the displayed message. The result and subsequent account snapshots refer to the same process `epoch` and atomic `unread_revision`. Apply them monotonically using the account ordering above; a delayed result cannot erase a newer count/mention update. Keep the epoch observed when dispatching the command, require the result epoch to match, and ignore it after a process change. A read affects only its channel. Successful advancement wakes account subscriptions, including those in other sessions; identical repeated acknowledgements do not advance the revision. `Client.acknowledge_read` and `Account.acknowledge` demonstrate the wire operation and immediate local application.
+`read_position` is the saved maximum, so repeating an acknowledgement or delivering an older one later cannot move it backward. `unread` counts incoming chat messages remaining after that saved boundary, including arrivals after the displayed message. The result and subsequent account snapshots refer to the same process `epoch` and atomic `unread_revision`. Apply them monotonically using the account ordering above; a delayed result cannot erase a newer count/mention update. Keep the epoch observed when dispatching the command, require the result epoch to match, and ignore it after a process change. A read affects only its conversation. Successful advancement wakes account subscriptions, including those in other sessions; identical repeated acknowledgements do not advance the revision. `Client.acknowledge_read` and `Account.acknowledge` demonstrate the wire operation and immediate local application.
 
 ## Transport and lifecycle
 
@@ -339,7 +459,7 @@ For a normal client shutdown, send a WebSocket close frame with status 1000, rea
 
 Each signed-in live view uses one WSS connection per tab. Server, channel, unread-channel and mention pages follow the account subscription; conversation pages share it with the selected conversation subscription. The initial HTTPS page, older history and exact message links remain available. The browser continues from the rendered page's latest message boundary, applies complete structured batches by stable identity and resumes from its last applied position. It preserves drafts, pending submissions, the visible passage and latest-follow mode during web recovery. Navigating away closes subscriptions; returning through the page cache resumes them.
 
-The browser keeps web reconnect progress separate from IRC connection and collection state. After a failed transport it checks `GET /session` (204 for a current session, 401 otherwise), with a bounded request deadline. A rejected session ends reconnection until sign-in. Connected live views perform no periodic HTTP update reads. Saved server forms refresh over HTTPS only when their account edit token changes. A refresh retries at most twice after its first failure, then offers an explicit retry while preserving unsaved values. Mention views retain their selected older-page boundary on reconnect. The composer and saved-submission lookup use WSS on that same connection. Visible read acknowledgements use `conversation.read` on the same socket. HTTPS action routes remain available for compatible clients and direct regression coverage. A failed pending-submission lookup has the same bounded retry budget and then offers a manual result check, retaining its text and ID without another send.
+The browser keeps web reconnect progress separate from IRC connection and collection state. After a failed transport it checks `GET /session` (204 for a current session, 401 otherwise), with a bounded request deadline. A rejected session ends reconnection until sign-in. Connected live views perform no periodic HTTP update reads. Saved server forms refresh over HTTPS only when their account edit token changes. A refresh retries at most twice after its first failure, then offers an explicit retry while preserving unsaved values. Mention views retain their selected older-page boundary on reconnect. The composer and saved-submission lookup use WSS on that same connection. Visible read acknowledgements use `conversation.read` on the same socket. Signed-in HTTPS actions are also available. A failed pending-submission lookup has the same bounded retry budget and then offers a manual result check, retaining its text and ID without another send.
 
 ## Independent client
 
@@ -349,7 +469,7 @@ The standard-library client in [Test/wss_client.py](../Test/wss_client.py) promp
 python -B Test/wss_client.py https://localhost:44444 --user-id owner
 ```
 
-For a local certificate issued by a private CA, add `--ca-file <ca.pem>`. Add `--account` to follow account state, unread counts and mentions, alone or alongside a conversation. Add `--mentions-before <message-id>` to follow an older mention page. Add `--server <key> --channel <id> --position-file <position.json>` to apply a history snapshot and live batches by stable identity, print their envelopes and save the last applied position. Interrupt the client, receive more IRC messages, then run the same command again to sign in and resume. The position file contains no session cookie. Its conversation identifiers should still be treated as private local data. The `Conversation` helper demonstrates applying whole batches; an application retaining rendered history must persist that history consistently with its position.
+For a local certificate issued by a private CA, add `--ca-file <ca.pem>`. Add `--account` to follow account state, unread counts and mentions, alone or alongside a conversation. Add `--mentions-before <message-id>` to follow an older mention page. Add `--server <key> --conversation <id> --position-file <position.json>` to apply a history snapshot and live batches by stable identity, print their envelopes and save the last applied position. Interrupt the client, receive more IRC messages, then run the same command again to sign in and resume. The position file contains no session cookie. Its conversation identifiers should still be treated as private local data. The `Conversation` helper demonstrates applying whole batches; an application retaining rendered history must persist that history consistently with its position.
 
 Run `Test/http_connections.py` against the application for real TLS listener coverage. Build `Test/WebSocketCheck.vcxproj`, then run `Test/conversation_wss.py <executable> --native-check <WebSocketCheck.exe>` for deterministic held-write paging/revocation checks and real TLS history, state and restart recovery. Run `Test/account_wss.py <executable>` for same-socket catalog/status, atomic unread/mention pages, cross-tab reads and reconnects. Run `Test/submission_wss.py <executable>` for sends and lost-result recovery, and `Test/read_wss.py <executable>` for read ownership/order and the worked example below. No browser page is required.
 
@@ -361,7 +481,7 @@ Run `Test/http_connections.py` against the application for real TLS listener cov
 python -B Test/api_worked_example.py https://localhost:44444 --user-id owner --ca-file ca.pem --state-directory private-client-state
 ```
 
-Choose a conversation with `--server <key> --channel <id>` when needed. From an independent IRC peer in that channel, send `Reply to the API example` after receiving `Hello from the API example`. The script then reads the displayed end, disconnects briefly and resumes. Use `--resume-delay <seconds> --resume-text "expected offline reply"` to arrange missed messages during that interval. The script prints structured entries and each completed step, but no session cookie or password. Its TLS context validates the supplied CA and hostname.
+Choose a conversation with `--server <key> --conversation <id>` when needed. From an independent IRC peer in that channel, send `Reply to the API example` after receiving `Hello from the API example`. The script then reads the displayed end, disconnects briefly and resumes. Use `--resume-delay <seconds> --resume-text "expected offline reply"` to arrange missed messages during that interval. The script prints structured entries and each completed step, but no session cookie or password. Its TLS context validates the supplied CA and hostname.
 
 The private state directory stores exact attempt ID/text and atomically stores applied messages, submission/gap records and their continuation position together. Keep it across interrupted runs: a subsequent invocation looks up the stored attempt and never sends it again. An absent, pending, failed or unknown result keeps that local state for the user's explicit decision. A new intended send uses a separate state directory. `--password-stdin` is available for a parent process to pass one password line through stdin instead of an interactive prompt; do not place passwords in arguments. The TLS fixture runs this exact program, recovers 53 offline entries over multiple batches, then runs it again to verify that its saved attempt is not retransmitted.
 
@@ -494,16 +614,16 @@ it does not edit saved settings or replay on reconnect, and other servers remain
 ## Action submissions and composer recovery
 
 `submission.action` takes exactly the same four string parameters as `submission.send`:
-`server`, `channel`, `id` and `text`. Its text is the nonempty plain ACTION body, without
+`server`, `conversation`, `id` and `text`. Its text is the nonempty plain ACTION body, without
 CTCP framing. Validate UTF-8 and reject NUL, CR, LF and SOH before adding one canonical
-SOH + `ACTION ` + body + SOH wrapper. The resulting PRIVMSG including channel, protocol
+SOH + `ACTION ` + body + SOH wrapper. The resulting PRIVMSG including its target, protocol
 framing and CRLF must fit 512 bytes. For `#send` the maximum body is 486 UTF-8 bytes.
 
 Only this typed operation introduces the wrapper. Plain WSS and HTTPS sends still reject
 raw SOH. The canonical payload is the durable submission text, conflict identity, archive
 text and exact echo key. Sending plain text and an action with the same ID and body
 therefore conflicts. Results and conversation changes expose the canonical text through
-the existing fields. No schema or selector change is needed. Existing ACTION presentation
+the existing fields. Existing ACTION presentation
 renders both live and reloaded history.
 
 A composer interprets `/me waves hello` as an action body `waves hello`, preserving its
@@ -557,11 +677,11 @@ guards. Different, malformed or rewritten bodies are not guessed as earlier subm
 
 A negotiated direct label or labeled batch on an own channel echo can identify its
 reserved submission even when the server changes the body. Decode only the current
-attempt label format, verify its catalog channel ID in the owning account, and match
-the existing echo reservation by user, server, channel, attempt and submission ID.
+attempt label format, verify its catalog conversation ID in the owning account, and match
+the existing echo reservation by user, server, conversation, attempt and submission ID.
 Keep the original canonical archive text and consume that reservation once. Unknown,
 foreign-target and retired-attempt labels cannot fall back to a different text-only
-reservation. Untagged echoes retain the exact-body/narrow ACTION-equivalence rules.
+reservation. Replaying a consumed exact label cannot insert another message or revision. Untagged echoes retain the exact-body/narrow ACTION-equivalence rules.
 
 An untagged NICK event on a labeled connection still requires an unambiguous startup
 target before it can be paired with ACK. An exact labeled own NICK remains authoritative.

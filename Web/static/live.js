@@ -69,7 +69,7 @@
               const code = envelope.error.code;
               const messages = {invalid_content: 'Enter one nonempty line within the IRC byte limit, without protocol or CTCP delimiters.',
                 submission_conflict: 'This submission ID already belongs to different text.',
-                submission_not_found: 'Submission not found.', conversation_not_found: 'Channel not found.',
+                submission_not_found: 'Submission not found.', conversation_not_found: 'Conversation not found.',
                 invalid_request: 'The request was rejected.', unavailable: 'The saved result is temporarily unavailable.'};
               const error = new Error(messages[code] || code); error.code = code; kind.reject(error);
             } else kind.resolve(envelope.data);
@@ -161,8 +161,8 @@
   const focusedName = (server, channel) => lockName('focus:' + JSON.stringify([server, channel]));
   const updateFocus = () => {
     const form = document.getElementById('composer');
-    const active = initialized && !disposed && form && document.visibilityState === 'visible' && document.hasFocus();
-    const name = active ? focusedName(form.dataset.server, form.elements.channel.value) : null;
+    const active = initialized && !disposed && form && form.dataset.kind === 'channel' && document.visibilityState === 'visible' && document.hasFocus();
+    const name = active ? focusedName(form.dataset.server, form.elements.conversation.value) : null;
     if (active && focusLease?.name === name) return;
     if (focusLease) { focusLease.release(); focusLease = null; }
     if (!active) return;
@@ -193,9 +193,9 @@
           const page = await window.SudaLive.request('mentions.since', {after: current.cursor});
           for (const mention of page.entries) {
             if (disposed || !online || version !== lifecycle || Notification.permission !== 'granted') return;
-            const target = new URL('/history?channel=' + mention.channel + '&message=' + mention.message + '#message-' + mention.message, location.origin);
+            const target = new URL('/history?conversation=' + mention.conversation + '&message=' + mention.message + '#message-' + mention.message, location.origin);
             const locks = await navigator.locks.query();
-            const focused = locks.held.some(lock => lock.name === focusedName(mention.server, mention.channel));
+            const focused = locks.held.some(lock => lock.name === focusedName(mention.server, mention.conversation));
             let claimed = false;
             current = await state(value => {
               if (value.enabled && compare(mention.message, value.cursor) > 0) { value.cursor = mention.message; claimed = true; }

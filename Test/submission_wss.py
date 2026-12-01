@@ -15,7 +15,7 @@ from stage2_integration import eventually, ping
 from stage2_outcomes import FeedbackIrc
 from stage3_auth import certificate, login, request, sign_out, web_server
 from stage3_history import prepare
-from wss_client import Client
+from wss_client import channel_conversations, Client
 
 BASE = "https://127.0.0.1:44444"
 CONTEXT = ssl._create_unverified_context()
@@ -24,7 +24,7 @@ CONTEXT = ssl._create_unverified_context()
 def catalog(client):
     client.send_request("catalog")
     server = client.result("catalog")["data"]["servers"][0]
-    return server["key"], server["channels"][0]["id"]
+    return server["key"], channel_conversations(server)[0]["id"]
 
 
 def settled(client, server, channel, identifier, state):
@@ -49,7 +49,7 @@ def recovered_send(executable, directory, certs):
             server, channel = catalog(client)
             identifier, text = uuid.uuid4().hex, "one WSS send after lost result"
             # Send the request but deliberately lose all its replies after the peer sees it.
-            client.send_request("lost-result", "submission.send", params=dict(server=server, channel=channel, id=identifier, text=text))
+            client.send_request("lost-result", "submission.send", params=dict(server=server, conversation=channel, id=identifier, text=text))
             eventually(lambda: len(peer.transcript) == 1, "Peer missed WSS send")
             client.dispose()
             peer.send("reply during WSS outage")
@@ -64,16 +64,16 @@ def recovered_send(executable, directory, certs):
                 check(conflict["error"]["code"] == "submission_conflict", conflict)
                 check(client.get_submission(server, channel, uuid.uuid4().hex)["error"]["code"] == "submission_not_found", "Absent lookup succeeded")
                 for operation, extra in (("submission.send", dict(text="private")), ("submission.get", {})):
-                    wrong = client.command(operation, server="wrong-server", channel=channel, id=identifier, **extra)
+                    wrong = client.command(operation, server="wrong-server", conversation=channel, id=identifier, **extra)
                     check(wrong["error"]["code"] == "conversation_not_found", wrong)
-                    wrong = client.command(operation, server=server, channel="9223372036854775807", id=identifier, **extra)
+                    wrong = client.command(operation, server=server, conversation="9223372036854775807", id=identifier, **extra)
                     check(wrong["error"]["code"] == "conversation_not_found", wrong)
                 for text in ("", "line\r\ninjection", "control\x01", "nul\0text", "x" * 512):
                     result = client.send_submission(server, channel, uuid.uuid4().hex, text)
                     check(result["error"]["code"] == "invalid_content", result)
-                invalid = client.command("submission.send", server=server, channel=channel, id=identifier, text="hello", unread_scope="forged")
+                invalid = client.command("submission.send", server=server, conversation=channel, id=identifier, text="hello", unread_scope="forged")
                 check(invalid["error"]["code"] == "invalid_request", invalid)
-                client.send_request("open", "conversation.open", params=dict(server=server, channel=channel, generation="recovered"))
+                client.send_request("open", "conversation.open", params=dict(server=server, conversation=channel, generation="recovered"))
                 entries = client.result("open")["data"]["entries"]
                 check([entry["text"] for entry in entries] == ["one WSS send after lost result", "reply during WSS outage"], entries)
                 with closing(sqlite3.connect(archive)) as db:
@@ -150,27 +150,27 @@ def actions(executable, directory, certs, echo, rewrite=False):
             identifier, body = uuid.uuid4().hex, "  waves  hello 한별"
             canonical = "\x01ACTION " + body + "\x01"
             try:
-                client.send_request("lost-action", "submission.action", params=dict(server=server, channel=channel, id=identifier, text=body))
+                client.send_request("lost-action", "submission.action", params=dict(server=server, conversation=channel, id=identifier, text=body))
                 eventually(lambda: any(line.endswith(" :" + canonical) for line in peer.transcript), "Peer missed ACTION")
                 client.dispose()  # Lose the reply; recovery is lookup only on a new WSS.
                 client = Client(BASE, cookie, CONTEXT)
                 recovered = settled(client, server, channel, identifier, "sent")
                 check(recovered["text"] == canonical and recovered["archive_id"], recovered)
-                repeated = client.command("submission.action", server=server, channel=channel, id=identifier, text=body)
+                repeated = client.command("submission.action", server=server, conversation=channel, id=identifier, text=body)
                 check(repeated["data"]["archive_id"] == recovered["archive_id"], repeated)
                 conflict = client.send_submission(server, channel, identifier, body)
                 check(conflict["error"]["code"] == "submission_conflict", "Plain text claimed an action ID")
                 for operation in ("submission.send", "submission.action"):
                     for text in ("\x01ACTION raw\x01", "bad\r\n", "bad\0"):
-                        invalid = client.command(operation, server=server, channel=channel, id=uuid.uuid4().hex, text=text)
+                        invalid = client.command(operation, server=server, conversation=channel, id=uuid.uuid4().hex, text=text)
                         check(invalid["error"]["code"] == "invalid_content", invalid)
                 maximum = 512 - len("PRIVMSG #send :\r\n".encode()) - 9
                 boundary = "한" * (maximum // 3) + "a" * (maximum % 3)
                 for text, expected in (("", "invalid_content"), (boundary + "a", "invalid_content")):
-                    rejected = client.command("submission.action", server=server, channel=channel, id=uuid.uuid4().hex, text=text)
+                    rejected = client.command("submission.action", server=server, conversation=channel, id=uuid.uuid4().hex, text=text)
                     check(rejected["error"]["code"] == expected, rejected)
                 limit_id = uuid.uuid4().hex
-                check(client.command("submission.action", server=server, channel=channel, id=limit_id, text=boundary)["type"] == "result", "Boundary ACTION refused")
+                check(client.command("submission.action", server=server, conversation=channel, id=limit_id, text=boundary)["type"] == "result", "Boundary ACTION refused")
                 settled(client, server, channel, limit_id, "sent")
                 ping(irc, conn, "Collector", "actions-complete")
                 check(len(peer.transcript) == 2, "Action recovery/rejection retransmitted")
@@ -180,7 +180,7 @@ def actions(executable, directory, certs, echo, rewrite=False):
                 with closing(sqlite3.connect(archive)) as db:
                     check(db.execute("SELECT count(*) FROM OutgoingSubmission").fetchone() == (2,), "Invalid actions reserved rows")
                     check(db.execute("SELECT count(*) FROM Log WHERE message=?", (canonical,)).fetchone() == (1,), "Echo duplicated ACTION history")
-                status, _, page = request(path="/history?channel=" + channel, cookie=cookie)
+                status, _, page = request(path="/history?conversation=" + channel, cookie=cookie)
                 check(status == 200 and "* Collector " + body in page, "Reloaded ACTION not rendered")
                 irc.send(conn, b":Collector!test@localhost PRIVMSG #send :\x01ACTION different body\r\n")
                 ping(irc, conn, "Collector", "different-action-body")

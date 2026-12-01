@@ -8,7 +8,7 @@ from stage1_integration import check
 from stage2_integration import eventually, ping
 from stage3_auth import login, web_server
 from stage3_history import prepare
-from wss_client import Client
+from wss_client import channel_conversations, conversation_scope, Client
 
 
 def run(executable, directory, certificates, labels=False, auto_names=True):
@@ -20,12 +20,12 @@ def run(executable, directory, certificates, labels=False, auto_names=True):
             with closing(Client("https://localhost:44444", cookie, context)) as client:
                 client.socket.settimeout(12)
                 server = client.command("catalog.list")["data"]["servers"][0]
-                scope = dict(server=server["key"], channel=server["channels"][0]["id"], generation="topic-controls")
-                opened = client.command("conversation.open", **scope)
+                scope = dict(server=server["key"], channel=channel_conversations(server)[0]["id"], generation="topic-controls")
+                opened = client.command("conversation.open", **conversation_scope(scope))
                 controls = opened["data"]["state"]["controls"]
                 check(controls["available"] and len(controls["join"]) == 32, controls)
                 params = dict(scope, join=controls["join"])
-                old_topic = lambda: response_json(cookie, "/updates?after=0&revision=0&channel=" + scope["channel"])["topic"]["text"]
+                old_topic = lambda: response_json(cookie, "/updates?after=0&revision=0&conversation=" + scope["channel"])["topic"]["text"]
                 previous = old_topic()
                 for text in ("two  spaces <b>& 구름", ""):
                     count = len(irc.controls)
@@ -84,7 +84,7 @@ def run(executable, directory, certificates, labels=False, auto_names=True):
                 # Keep the real old token; joining again must never revive it.
                 irc.send(connection, b":Collector!u@h PART #send\r\n:Collector!u@h JOIN #send\r\n")
                 ping(irc, connection, "Collector", "replacement-join")
-                replacement = client.command("conversation.open", **scope)["data"]["state"]["controls"]
+                replacement = client.command("conversation.open", **conversation_scope(scope))["data"]["state"]["controls"]
                 check(replacement["available"] and replacement["join"] != params["join"], replacement)
                 before = len(irc.controls)
                 result = client.command("channel.topic", **params, text="old join")
@@ -109,9 +109,9 @@ def chat_isolation_case(executable, directory, certificates):
                 with closing(Client("https://localhost:44444", cookie, context)) as topic, closing(Client("https://localhost:44444", cookie, context)) as chat:
                     topic.socket.settimeout(12); chat.socket.settimeout(12)
                     selected = topic.command("catalog.list")["data"]["servers"][0]
-                    scope = dict(server=selected["key"], channel=selected["channels"][0]["id"], generation="topic-tab")
-                    controls = topic.command("conversation.open", **scope)["data"]["state"]["controls"]
-                    chat.command("conversation.open", **dict(scope, generation="chat-tab"))
+                    scope = dict(server=selected["key"], channel=channel_conversations(selected)[0]["id"], generation="topic-tab")
+                    controls = topic.command("conversation.open", **conversation_scope(scope))["data"]["state"]["controls"]
+                    chat.command("conversation.open", **conversation_scope(dict(scope, generation="chat-tab")))
                     topic.send_request("held-topic", "channel.topic", params=dict(scope, join=controls["join"], text="held topic"))
                     record = irc.wait_control(0)
                     identifier = "c" * 32

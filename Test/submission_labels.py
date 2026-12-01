@@ -19,6 +19,7 @@ from wss_client import Client
 class EchoIrc(CommandIrc):
     def __init__(self):
         self.variant = "direct"
+        self.previous_verified = ""
         super().__init__(labels=True)
 
     def send(self, conn, data):
@@ -34,12 +35,23 @@ class EchoIrc(CommandIrc):
                     label = ("A" if label[0] != "A" else "B") + label[1:]
                 elif self.variant == "unknown-id":
                     label = label[:38] + "A" * 22
+                if self.variant in ("direct", "batch") and self.previous_verified:
+                    super().send(conn, (f"@label={self.previous_verified} " + rewritten).encode())
                 if self.variant == "batch":
                     super().send(conn, f"@label={label} :local BATCH +echo labeled-response\r\n".encode())
                     super().send(conn, ("@batch=echo " + rewritten).encode())
                     super().send(conn, b":local BATCH -echo\r\n")
                 else:
                     super().send(conn, (f"@label={label} " + rewritten).encode())
+                if self.variant in ("direct", "batch"):
+                    repeated = rewritten.replace("rewritten by server", "rewritten again by server")
+                    if self.variant == "batch":
+                        super().send(conn, f"@label={label} :local BATCH +repeat labeled-response\r\n".encode())
+                        super().send(conn, ("@batch=repeat " + repeated).encode())
+                        super().send(conn, b":local BATCH -repeat\r\n")
+                    else:
+                        super().send(conn, (f"@label={label} " + repeated).encode())
+                    self.previous_verified = label
                 return
         super().send(conn, data)
 
@@ -51,17 +63,21 @@ def run(executable, root):
         with web_server(executable, root, irc, values) as conn, closing(Peer(irc, "#send")) as peer:
             with closing(Client(BASE, login(values), CONTEXT)) as client:
                 server, channel = catalog(client)
+                expected_rows = {}
                 for index, variant in enumerate(("direct", "batch", "foreign-channel", "old-attempt", "unknown-id")):
                     irc.variant = variant
-                    identifier, body = uuid.uuid4().hex, "original action " + variant
+                    identifier, body = uuid.uuid4().hex, "identical intentional action" if index < 2 else "original action " + variant
                     canonical = "\x01ACTION " + body + "\x01"
-                    client.command("submission.action", server=server, channel=channel, id=identifier, text=body)
+                    expected_rows[canonical] = expected_rows.get(canonical, 0) + 1
+                    client.command("submission.action", server=server, conversation=channel, id=identifier, text=body)
                     result = settled(client, server, channel, identifier, "sent")
                     ping(irc, conn, "Collector", "echo-" + variant)
                     with closing(sqlite3.connect(archive)) as db:
-                        check(db.execute("SELECT count(*) FROM Log WHERE message=?", (canonical,)).fetchone() == (1,), "Canonical row missing or duplicated")
+                        check(db.execute("SELECT count(*) FROM Log WHERE message=?", (canonical,)).fetchone() == (expected_rows[canonical],), "Canonical row missing or duplicated")
                         count = db.execute("SELECT count(*) FROM Log WHERE message=?", ("\x01ACTION rewritten by server\x01",)).fetchone()[0]
                         check(count == max(0, index - 1), "Foreign label borrowed an unrelated echo reservation" if index >= 2 else "Verified rewritten echo duplicated history")
+                        check(db.execute("SELECT count(*) FROM Log WHERE message=?", ("\x01ACTION rewritten again by server\x01",)).fetchone() == (0,),
+                              "Repeated verified rewritten label duplicated history")
                         remaining = db.execute("SELECT count(*) FROM OutgoingEcho WHERE submissionId=?", (identifier,)).fetchone()[0]
                         check(remaining == (0 if index < 2 else 1), "Echo proof consumed the wrong reservation")
                         check(db.execute("SELECT count(*) FROM OutgoingSubmission WHERE submissionId=?", (identifier,)).fetchone() == (1,), "Submission repeated")

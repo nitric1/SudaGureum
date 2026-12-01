@@ -314,6 +314,7 @@ namespace SudaGureum
             {
                 const auto user = Users::instance().user(session_.userId_);
                 const auto servers = user->servers();
+                const auto catalog = user->archive().unreadState(0);
                 json.Key("data"); json.StartObject();
                 json.Key("servers"); json.StartArray();
                 for(const auto &server : servers)
@@ -321,12 +322,14 @@ namespace SudaGureum
                     json.StartObject();
                     json.Key("key"); json.String(server.name_);
                     json.Key("name"); json.String(server.displayName_);
-                    json.Key("channels"); json.StartArray();
-                    for(const auto &channel : server.catalog_.channels_)
+                    json.Key("conversations"); json.StartArray();
+                    for(const auto &record : catalog.catalog_)
                     {
+                        if(record.serverName_ != server.name_) continue;
                         json.StartObject();
-                        json.Key("id"); json.String(std::to_string(channel.id_));
-                        json.Key("name"); json.String(channel.channel_);
+                        json.Key("id"); json.String(std::to_string(record.id_));
+                        json.Key("kind"); json.String(record.kind_ == ConversationKind::Channel ? "channel" : "peer");
+                        json.Key("target"); json.String(record.target_);
                         json.EndObject();
                     }
                     json.EndArray(); json.EndObject();
@@ -754,25 +757,25 @@ namespace SudaGureum
         for(auto member = params.MemberBegin(); member != params.MemberEnd(); ++member)
             if(!fields.emplace(member->name.GetString(), member->name.GetStringLength()).second || !member->value.IsString())
             { error(request, "invalid_request"); return; }
-        auto expected = std::set<std::string>{"server", "channel", "id"};
+        auto expected = std::set<std::string>{"server", "conversation", "id"};
         if(sending) expected.insert("text");
         if(fields != expected) { error(request, "invalid_request"); return; }
         auto value = [&](const char *key) { return std::string(params[key].GetString(), params[key].GetStringLength()); };
         int64_t channelId = 0;
         const auto id = value("id"), serverName = value("server");
-        if(serverName.empty() || !counter(params["channel"], channelId) || channelId <= 0 || !Submission::validId(id))
+        if(serverName.empty() || !counter(params["conversation"], channelId) || channelId <= 0 || !Submission::validId(id))
         { error(request, "invalid_request"); return; }
         auto user = Users::instance().user(session_.userId_);
         const auto servers = user->servers();
         const auto server = servers.find(serverName);
         if(server == servers.end() || server->name_ != serverName) { error(request, "conversation_not_found"); return; }
-        const auto channel = std::ranges::find(server->catalog_.channels_, channelId, &ChannelRecord::id_);
-        if(channel == server->catalog_.channels_.end()) { error(request, "conversation_not_found"); return; }
+        const auto channel = user->conversation(serverName, channelId);
+        if(!channel) { error(request, "conversation_not_found"); return; }
         std::optional<Submission> submission;
         if(sending)
         {
             auto text = value("text");
-            if(!(action ? Submission::validAction(channel->channel_, text) : Submission::validText(channel->channel_, text)))
+            if(!(action ? Submission::validAction(channel->target_, text) : Submission::validText(channel->target_, text)))
             { error(request, "invalid_content"); return; }
             // The transport validates UTF-8. Resolve ownership and recheck revocation before reserving any send.
             if(!validSession()) return;
@@ -781,13 +784,13 @@ namespace SudaGureum
             if(reserved.conflict_) { error(request, "submission_conflict"); return; }
             submission = reserved.submission_;
         }
-        else submission = user->submission(serverName, channel->channel_, id);
+        else submission = user->submission(serverName, channelId, id);
         if(!submission) { error(request, "submission_not_found"); return; }
         rapidjson::StringBuffer buffer;
         rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
         json.StartObject();
         json.Key("server"); json.String(serverName);
-        json.Key("channel"); json.String(std::to_string(channelId));
+        json.Key("conversation"); json.String(std::to_string(channelId));
         submission->writeResult(json);
         json.EndObject(); result(request, {buffer.GetString(), buffer.GetSize()});
     }
@@ -803,25 +806,25 @@ namespace SudaGureum
             if(!fields.emplace(member->name.GetString(), member->name.GetStringLength()).second || !member->value.IsString())
             { error(request, "invalid_request"); return; }
         int64_t channelId = 0, displayed = 0;
-        if(fields != std::set<std::string>{"server", "channel", "displayed"} || !params["server"].GetStringLength() ||
-            !counter(params["channel"], channelId) || channelId <= 0 || !counter(params["displayed"], displayed) || displayed <= 0)
+        if(fields != std::set<std::string>{"server", "conversation", "displayed"} || !params["server"].GetStringLength() ||
+            !counter(params["conversation"], channelId) || channelId <= 0 || !counter(params["displayed"], displayed) || displayed <= 0)
         { error(request, "invalid_request"); return; }
         const std::string serverName(params["server"].GetString(), params["server"].GetStringLength());
         auto user = Users::instance().user(session_.userId_);
         const auto servers = user->servers();
         const auto server = servers.find(serverName);
         if(server == servers.end() || server->name_ != serverName ||
-            std::ranges::find(server->catalog_.channels_, channelId, &ChannelRecord::id_) == server->catalog_.channels_.end())
+            !user->conversation(serverName, channelId))
         { error(request, "conversation_not_found"); return; }
         if(!validSession()) return;
         const auto saved = user->archive().acknowledgeRead(serverName, channelId, displayed);
         if(!saved) { error(request, "invalid_read_position"); return; }
-        const auto &channel = saved->channels_.front();
+        const auto &channel = saved->conversations_.front();
         rapidjson::StringBuffer buffer;
         rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
         json.StartObject();
         json.Key("server"); json.String(serverName);
-        json.Key("channel"); json.String(std::to_string(channel.channelId_));
+        json.Key("conversation"); json.String(std::to_string(channel.conversationId_));
         json.Key("epoch"); json.String(processEpoch());
         json.Key("read_position"); json.String(std::to_string(channel.readPosition_));
         json.Key("unread"); json.String(std::to_string(channel.count_));
@@ -877,12 +880,12 @@ namespace SudaGureum
                 (!member.value.IsString() || !member.value.GetStringLength())))
             { error(request, "invalid_request"); return; }
         }
-        if(!keys.contains("server") || !keys.contains("channel") || !keys.contains("generation") ||
+        if(!keys.contains("server") || !keys.contains("conversation") || !keys.contains("generation") ||
             (keys.size() == 4 && !keys.contains("position")))
         { error(request, "invalid_request"); return; }
         if(params["generation"].GetStringLength() > 256) { error(request, "invalid_request"); return; }
         auto value = [&](const char *key) { return std::string(params[key].GetString(), params[key].GetStringLength()); };
-        const auto requestedServer = value("server"), requestedChannel = value("channel");
+        const auto requestedServer = value("server"), requestedChannel = value("conversation");
         int64_t id = 0;
         const auto parsed = std::from_chars(requestedChannel.data(), requestedChannel.data() + requestedChannel.size(), id);
         if(parsed.ec != std::errc{} || parsed.ptr != requestedChannel.data() + requestedChannel.size() || id <= 0)
@@ -892,8 +895,8 @@ namespace SudaGureum
         const auto server = servers.find(requestedServer);
         if(server == servers.end() || server->name_ != requestedServer)
         { error(request, "conversation_not_found"); return; }
-        const auto channel = std::ranges::find(server->catalog_.channels_, id, &ChannelRecord::id_);
-        if(channel == server->catalog_.channels_.end()) { error(request, "conversation_not_found"); return; }
+        const auto channel = user->conversation(requestedServer, id);
+        if(!channel) { error(request, "conversation_not_found"); return; }
         int64_t after = 0, submission = 0, gap = 0;
         uint64_t send = 0;
         bool continuing = false;
@@ -905,52 +908,54 @@ namespace SudaGureum
             for(auto member = position.MemberBegin(); member != position.MemberEnd(); ++member)
                 if(!fields.emplace(member->name.GetString(), member->name.GetStringLength()).second || !member->value.IsString())
                 { error(request, "invalid_request"); return; }
-            if(fields != std::set<std::string>{"server", "channel", "message", "submission", "gap", "send", "epoch"} ||
+            if(fields != std::set<std::string>{"server", "conversation", "message", "submission", "gap", "send", "epoch"} ||
                 !counter(position["message"], after) || !counter(position["submission"], submission) ||
                 !counter(position["gap"], gap) || !counter(position["send"], send))
             { error(request, "invalid_request"); return; }
             auto same = [&](const char *key, const std::string &expected)
             { return std::string_view(position[key].GetString(), position[key].GetStringLength()) == expected; };
-            if(!same("server", requestedServer) || !same("channel", std::to_string(id))) reset = "conversation_mismatch";
-            else if(after && !user->archive().readMessageContext(requestedServer, channel->channel_, after, 0, 0))
+            if(!same("server", requestedServer) || !same("conversation", std::to_string(id))) reset = "conversation_mismatch";
+            else if(after && !user->archive().readMessageContext(requestedServer, id, after, 0, 0))
                 reset = "message_boundary_unavailable";
             else
             {
                 continuing = true;
-                const auto high = user->archive().submissionChanges(requestedServer, channel->channel_, 0, 0).revision_;
-                const auto collection = user->collectionInfo(requestedServer, channel->channel_, gap);
+                const auto high = user->archive().submissionChanges(requestedServer, id, 0, 0).revision_;
+                const auto collection = channel->kind_ == ConversationKind::Channel ?
+                    user->collectionInfo(requestedServer, id, gap) : CollectionInfo{};
                 if(submission > high || (gap && (collection.gaps_.empty() || collection.gaps_.front().id_ != gap)))
                 { submission = high; gap = 0; reset = "durable_position_unavailable"; }
                 if(reset.empty() && !same("epoch", processEpoch())) reset = "process_restarted";
-                else if(send > user->conversationState(requestedServer, channel->channel_).sendRevision_)
+                else if(send > user->conversationState(requestedServer, id).sendRevision_)
                     if(reset.empty()) reset = "transient_position_unavailable";
             }
             mode = reset.empty() ? "resumed" : "fresh_state";
         }
         clearConversation();
-        user_ = std::move(user); server_ = requestedServer; channel_ = channel->channel_;
-        channelId_ = id; generation_ = value("generation"); messageId_ = 0;
-        submissionRevision_ = continuing ? submission : user_->archive().submissionChanges(server_, channel_, 0, 0).revision_;
+        user_ = std::move(user); server_ = requestedServer; channel_ = channel->target_;
+        conversationId_ = id; conversationKind_ = channel->kind_;
+        channelId_ = conversationKind_ == ConversationKind::Channel ? id : 0; generation_ = value("generation"); messageId_ = 0;
+        submissionRevision_ = continuing ? submission : user_->archive().submissionChanges(server_, conversationId_, 0, 0).revision_;
         gapId_ = continuing ? gap : 0; sendRevision_ = 0; lastState_.clear(); initialSubmissions_.clear();
         recentCollection_ = !continuing || reset == "durable_position_unavailable"; batchMore_ = false;
         mode_ = std::move(mode); history_ = continuing ? "continued" : "recent"; reset_ = std::move(reset);
         const auto subscription = subscription_;
         const std::weak_ptr<WebSocketConnection> weak = shared_from_this();
         const auto pending = std::make_shared<std::atomic<bool>>(false);
-        conversationObserver_ = user_->archive().observe(server_, channel_, [weak, subscription, pending]
+        conversationObserver_ = user_->archive().observe(server_, conversationId_, [weak, subscription, pending]
         {
             if(!pending->exchange(true))
                 if(auto self = weak.lock()) asio::post(self->strand_, [self, subscription, pending]
                 { *pending = false; self->changed(subscription); });
         });
         if(!continuing || reset_ == "process_restarted" || reset_ == "durable_position_unavailable")
-            for(auto &submission : user_->recentSubmissions(server_, channel_))
+            for(auto &submission : user_->recentSubmissions(server_, conversationId_))
             {
                 if(initialSubmissions_.size() == BatchSize) break;
                 initialSubmissions_.push_back(std::move(submission));
             }
-        auto entries = continuing ? user_->archive().readLaterMessages(server_, channel_, after, BatchSize + 1) :
-            user_->archive().readRecentMessages(server_, channel_, BatchSize);
+        auto entries = continuing ? user_->archive().readLaterMessages(server_, conversationId_, after, BatchSize + 1) :
+            user_->archive().readRecentMessages(server_, conversationId_, BatchSize);
         const bool more = entries.size() > BatchSize;
         if(more) entries.resize(BatchSize);
         messageId_ = entries.empty() ? (continuing ? after : 0) : entries.back().id_;
@@ -992,9 +997,9 @@ namespace SudaGureum
         for(const auto &mention : changes.mentions_)
         {
             json.StartObject(); json.Key("message"); json.String(std::to_string(mention.id_));
-            json.Key("server"); json.String(mention.serverName_); json.Key("channel"); json.String(std::to_string(mention.channelId_));
+            json.Key("server"); json.String(mention.serverName_); json.Key("conversation"); json.String(std::to_string(mention.conversationId_));
             json.Key("sender"); json.String(mention.nickname_); json.Key("text"); json.String(mention.message_);
-            json.Key("target"); json.String(std::format("/history?channel={}&message={}#message-{}", mention.channelId_, mention.id_, mention.id_));
+            json.Key("target"); json.String(std::format("/history?conversation={}&message={}#message-{}", mention.conversationId_, mention.id_, mention.id_));
             json.EndObject();
         }
         json.EndArray(); json.EndObject(); result(request, {buffer.GetString(), buffer.GetSize()});
@@ -1052,6 +1057,7 @@ namespace SudaGureum
     {
         rapidjson::StringBuffer buffer;
         rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+        const auto unread = user_->archive().unreadState(BatchSize, mentionsBefore_);
         json.StartObject(); json.Key("servers"); json.StartArray();
         for(const auto &server : user_->servers())
         {
@@ -1065,29 +1071,33 @@ namespace SudaGureum
             json.Key("diagnostic"); json.String(server.connectionInfo_.diagnostic_);
             json.Key("retry_eligible"); json.Bool(server.desiredConnection_ && !server.connectionInfo_.retryToken_.empty());
             json.Key("retry_token"); json.String(server.connectionInfo_.retryToken_); json.EndObject();
-            json.Key("channels"); json.StartArray();
-            for(const auto &channel : server.catalog_.channels_)
+            json.Key("conversations"); json.StartArray();
+            for(const auto &record : unread.catalog_)
             {
-                const auto membership = user_->membershipInfo(server.name_, channel.channel_);
-                json.StartObject(); json.Key("id"); json.String(std::to_string(channel.id_));
-                json.Key("name"); json.String(channel.channel_);
-                json.Key("desired_membership"); json.Bool(channel.desiredMembership_);
-                constexpr const char *memberships[] = {"joining", "joined", "refused", "leaving", "archived", "stopped"};
-                json.Key("membership"); json.StartObject(); json.Key("state"); json.String(stateName(membership.state_, memberships));
-                json.Key("reason"); json.String(membership.reason_); json.EndObject();
+                if(record.serverName_ != server.name_) continue;
+                json.StartObject(); json.Key("id"); json.String(std::to_string(record.id_));
+                json.Key("kind"); json.String(record.kind_ == ConversationKind::Channel ? "channel" : "peer");
+                json.Key("target"); json.String(record.target_);
+                if(record.kind_ == ConversationKind::Channel)
+                {
+                    const auto membership = user_->membershipInfo(server.name_, record.target_);
+                    json.Key("desired_membership"); json.Bool(*record.desiredMembership_);
+                    constexpr const char *memberships[] = {"joining", "joined", "refused", "leaving", "archived", "stopped"};
+                    json.Key("membership"); json.StartObject(); json.Key("state"); json.String(stateName(membership.state_, memberships));
+                    json.Key("reason"); json.String(membership.reason_); json.EndObject();
+                }
                 json.EndObject();
             }
             json.EndArray(); json.EndObject();
         }
         json.EndArray();
-        const auto unread = user_->archive().unreadState(BatchSize, mentionsBefore_);
         json.Key("mention_through"); json.String(std::to_string(unread.mentionThrough_));
         json.Key("unread"); json.StartObject();
         json.Key("revision"); json.String(std::to_string(unread.unread_.revision_));
-        json.Key("channels"); json.StartArray();
-        for(const auto &channel : unread.unread_.channels_)
+        json.Key("conversations"); json.StartArray();
+        for(const auto &channel : unread.unread_.conversations_)
         {
-            json.StartObject(); json.Key("channel"); json.String(std::to_string(channel.channelId_));
+            json.StartObject(); json.Key("conversation"); json.String(std::to_string(channel.conversationId_));
             json.Key("read_position"); json.String(std::to_string(channel.readPosition_));
             json.Key("count"); json.String(std::to_string(channel.count_)); json.EndObject();
         }
@@ -1099,9 +1109,9 @@ namespace SudaGureum
         for(const auto &mention : unread.mentions_.mentions_)
         {
             json.StartObject(); json.Key("message"); json.String(std::to_string(mention.id_));
-            json.Key("server"); json.String(mention.serverName_); json.Key("channel"); json.String(std::to_string(mention.channelId_));
+            json.Key("server"); json.String(mention.serverName_); json.Key("conversation"); json.String(std::to_string(mention.conversationId_));
             json.Key("sender"); json.String(mention.nickname_); json.Key("text"); json.String(mention.message_);
-            json.Key("target"); json.String(std::format("/history?channel={}&message={}#message-{}", mention.channelId_, mention.id_, mention.id_));
+            json.Key("target"); json.String(std::format("/history?conversation={}&message={}#message-{}", mention.conversationId_, mention.id_, mention.id_));
             json.EndObject();
         }
         json.EndArray(); json.EndObject(); json.EndObject();
@@ -1163,9 +1173,9 @@ namespace SudaGureum
 
     std::string WebSocketConnection::conversationState()
     {
-        const auto state = user_->conversationState(server_, channel_);
+        const auto state = user_->conversationState(server_, conversationId_);
         SubmissionChanges submissions;
-        if(initialSubmissions_.empty()) submissions = user_->submissionChanges(server_, channel_, submissionRevision_, BatchSize);
+        if(initialSubmissions_.empty()) submissions = user_->submissionChanges(server_, conversationId_, submissionRevision_, BatchSize);
         else
         {
             submissions.revision_ = submissionRevision_;
@@ -1176,7 +1186,8 @@ namespace SudaGureum
             }
             submissions.more_ = history_ == "continued" || !initialSubmissions_.empty();
         }
-        const auto collection = user_->collectionInfo(server_, channel_, recentCollection_ ? std::nullopt : std::optional(gapId_), recentCollection_);
+        const auto collection = conversationKind_ == ConversationKind::Channel ?
+            user_->collectionInfo(server_, conversationId_, recentCollection_ ? std::nullopt : std::optional(gapId_), recentCollection_) : CollectionInfo{};
         recentCollection_ = false;
         submissionRevision_ = submissions.revision_;
         sendRevision_ = state.sendRevision_;
@@ -1186,36 +1197,44 @@ namespace SudaGureum
         rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
         auto timestamp = [&](const auto &time)
         { json.String(std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch()).count())); };
-        json.StartObject(); json.Key("topic"); json.StartObject();
-        json.Key("text"); if(state.topic_.text_) json.String(*state.topic_.text_); else json.Null();
-        json.Key("state"); json.String(state.topic_.current_ ? "current" : state.topic_.text_ ? "last_known" : "waiting");
-        json.Key("revision"); json.String(std::to_string(state.topic_.revision_)); json.EndObject();
-        json.Key("controls"); json.StartObject(); json.Key("available"); json.Bool(!state.joinToken_.empty());
-        json.Key("join"); if(state.joinToken_.empty()) json.Null(); else json.String(state.joinToken_);
-        json.EndObject();
-        constexpr const char *membership[] = {"joining", "joined", "refused", "leaving", "archived", "stopped"};
-        json.Key("membership"); json.StartObject(); json.Key("state"); json.String(stateName(state.membership_.state_, membership));
-        json.Key("reason"); json.String(state.membership_.reason_); json.EndObject();
+        json.StartObject();
+        if(conversationKind_ == ConversationKind::Channel)
+        {
+            json.Key("topic"); json.StartObject();
+            json.Key("text"); if(state.topic_.text_) json.String(*state.topic_.text_); else json.Null();
+            json.Key("state"); json.String(state.topic_.current_ ? "current" : state.topic_.text_ ? "last_known" : "waiting");
+            json.Key("revision"); json.String(std::to_string(state.topic_.revision_)); json.EndObject();
+            json.Key("controls"); json.StartObject(); json.Key("available"); json.Bool(!state.joinToken_.empty());
+            json.Key("join"); if(state.joinToken_.empty()) json.Null(); else json.String(state.joinToken_);
+            json.EndObject();
+            constexpr const char *membership[] = {"joining", "joined", "refused", "leaving", "archived", "stopped"};
+            json.Key("membership"); json.StartObject(); json.Key("state"); json.String(stateName(state.membership_.state_, membership));
+            json.Key("reason"); json.String(state.membership_.reason_); json.EndObject();
+        }
         json.Key("send"); json.StartObject(); json.Key("available"); json.Bool(state.sendAvailable_);
         json.Key("feedback"); json.String(state.feedback_); json.EndObject();
-        constexpr const char *collectionStates[] = {"waiting", "collecting", "interrupted", "unknown", "absent"};
-        json.Key("collection"); json.StartObject(); json.Key("state"); json.String(stateName(collection.state_, collectionStates));
         stateFingerprint_.assign(buffer.GetString(), buffer.GetSize());
-        json.Key("more"); json.Bool(collection.more_); json.Key("gaps"); json.StartArray();
-        for(const auto &gap : collection.gaps_)
+        if(conversationKind_ == ConversationKind::Channel)
         {
-            json.StartObject();
-            const auto gapStart = buffer.GetSize() - 1;
-            json.Key("id"); json.String(std::to_string(gap.id_));
-            json.Key("after_message"); json.String(std::to_string(gap.afterMessageId_));
-            json.Key("stopped_at"); timestamp(gap.stoppedAt_);
-            json.Key("resumed_at"); if(gap.resumedAt_) timestamp(*gap.resumedAt_); else json.Null();
-            json.Key("uncertain_start"); json.Bool(gap.uncertainStart_);
-            json.Key("reason"); json.String(gap.reason_ == CollectionGap::Outage ? "outage" : "planned_absence");
-            json.Key("left_at"); if(gap.leftAt_) timestamp(*gap.leftAt_); else json.Null(); json.EndObject();
-            if(&gap == &collection.gaps_.back()) stateFingerprint_.append(buffer.GetString() + gapStart, buffer.GetSize() - gapStart);
+            constexpr const char *collectionStates[] = {"waiting", "collecting", "interrupted", "unknown", "absent"};
+            json.Key("collection"); json.StartObject(); json.Key("state"); json.String(stateName(collection.state_, collectionStates));
+            stateFingerprint_.assign(buffer.GetString(), buffer.GetSize());
+            json.Key("more"); json.Bool(collection.more_); json.Key("gaps"); json.StartArray();
+            for(const auto &gap : collection.gaps_)
+            {
+                json.StartObject();
+                const auto gapStart = buffer.GetSize() - 1;
+                json.Key("id"); json.String(std::to_string(gap.id_));
+                json.Key("after_message"); json.String(std::to_string(gap.afterMessageId_));
+                json.Key("stopped_at"); timestamp(gap.stoppedAt_);
+                json.Key("resumed_at"); if(gap.resumedAt_) timestamp(*gap.resumedAt_); else json.Null();
+                json.Key("uncertain_start"); json.Bool(gap.uncertainStart_);
+                json.Key("reason"); json.String(gap.reason_ == CollectionGap::Outage ? "outage" : "planned_absence");
+                json.Key("left_at"); if(gap.leftAt_) timestamp(*gap.leftAt_); else json.Null(); json.EndObject();
+                if(&gap == &collection.gaps_.back()) stateFingerprint_.append(buffer.GetString() + gapStart, buffer.GetSize() - gapStart);
+            }
+            json.EndArray(); json.EndObject();
         }
-        json.EndArray(); json.EndObject();
         json.Key("submissions"); json.StartObject(); json.Key("more"); json.Bool(submissions.more_);
         json.Key("changes"); json.StartArray();
         for(const auto &submission : submissions.submissions_)
@@ -1235,7 +1254,8 @@ namespace SudaGureum
         rapidjson::StringBuffer buffer;
         rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
         json.StartObject(); json.Key("server"); json.String(server_);
-        json.Key("channel"); json.String(std::to_string(channelId_)); json.Key("generation"); json.String(generation_);
+        json.Key("conversation"); json.String(std::to_string(conversationId_)); json.Key("kind"); json.String(conversationKind_ == ConversationKind::Channel ? "channel" : "peer");
+        json.Key("generation"); json.String(generation_);
         json.Key("mode"); json.String(mode_); json.Key("history"); json.String(history_);
         json.Key("reset"); if(reset_.empty()) json.Null(); else json.String(reset_);
         json.Key("more"); json.Bool(batchMore_);
@@ -1258,7 +1278,7 @@ namespace SudaGureum
         }
         json.EndArray(); json.Key("state"); json.RawValue(state.data(), state.size(), rapidjson::kObjectType);
         json.Key("position"); json.StartObject();
-        json.Key("server"); json.String(server_); json.Key("channel"); json.String(std::to_string(channelId_));
+        json.Key("server"); json.String(server_); json.Key("conversation"); json.String(std::to_string(conversationId_));
         json.Key("epoch"); json.String(processEpoch());
         json.Key("message"); json.String(std::to_string(messageId_));
         json.Key("submission"); json.String(std::to_string(submissionRevision_));
@@ -1274,7 +1294,7 @@ namespace SudaGureum
         dirty_ = false;
         try
         {
-            auto entries = user_->archive().readLaterMessages(server_, channel_, messageId_, BatchSize + 1);
+            auto entries = user_->archive().readLaterMessages(server_, conversationId_, messageId_, BatchSize + 1);
             const bool more = entries.size() > BatchSize;
             if(more) entries.resize(BatchSize);
             const auto state = conversationState();

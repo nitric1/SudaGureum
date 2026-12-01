@@ -10,6 +10,7 @@ import sqlite3
 import tempfile
 import time
 
+from fixture_sql import connect_archive, seed_config, seed_log
 from archive_schema import current_archive_schema
 from stage1_integration import check
 from stage2_integration import MappingIrc, eventually, ping, rows, sender
@@ -35,7 +36,7 @@ def invalid_boundaries(cookie):
                   "before=%201", "before=1%20", "before=1.0", "before=1e2", "before=0x10",
                   "before=1x", "before=%00", "before=%EF%BC%91", "before=9223372036854775808",
                   "before=" + "9" * 256, "before=1&before=2", "before=1;BEFORE=2",
-                  "before=1&user_id=other", "server=other", "channel=%23other", "unknown=1"):
+                  "before=1&user_id=other", "server=other", "conversation=%23other", "unknown=1"):
         status, headers, body = request(path="/history?" + query, cookie=cookie)
         check(status == 400 and headers.get("Cache-Control") == "no-store" and "<table>" not in body,
               (query, status, headers, body))
@@ -53,7 +54,7 @@ def pagination_case(executable, directory, certificates):
     try:
         with web_server(executable, directory, irc, values) as conn:
             ping(irc, conn, values["irc_nickname"], "before-anonymous-storage-lock")
-            with closing(sqlite3.connect(archive)) as db:
+            with closing(connect_archive(archive)) as db:
                 db.execute("BEGIN EXCLUSIVE")
                 denied("/history?before=1")
                 db.rollback()
@@ -116,21 +117,21 @@ def existing_archive_case(executable, directory, certificates, count):
     same_second = int(time.time()) - 60
     expected = [("Sender", f"message {index:03}") for index in range(count)]
     ids = []
-    with closing(sqlite3.connect(archive)) as db:
+    with closing(connect_archive(archive)) as db:
         db.executescript(current_archive_schema())
-        insert = "INSERT INTO Log(idx,userId,serverName,channel,logTime,nickname,logType,message) VALUES(?,?,?,?,?,?,?,?)"
+        seed_config(db, values)
+
         next_id = 2 ** 31
         for nickname, message in expected:
             next_id += 7
             ids.append(next_id)
-            db.execute(insert, (next_id, values["user_id"], values["irc_server_name"], values["irc_channel"],
-                                same_second, nickname, 5, message))
+            seed_log(db, next_id, values['user_id'], values['irc_server_name'], values['irc_channel'], same_second, nickname, 5, message, 1, 0)
             for user, server, channel, kind in ((values["user_id"], values["irc_server_name"], values["irc_channel"], 4),
                                                 ("other", values["irc_server_name"], values["irc_channel"], 5),
                                                 (values["user_id"], "other", values["irc_channel"], 5),
                                                 (values["user_id"], values["irc_server_name"], "#other", 5)):
                 next_id += 1
-                db.execute(insert, (next_id, user, server, channel, same_second, "Excluded", kind, "excluded history"))
+                seed_log(db, next_id, user, server, channel, same_second, 'Excluded', kind, 'excluded history', 1, 0)
         db.commit()
     try:
         with web_server(executable, directory, irc, values):

@@ -10,6 +10,7 @@ import tempfile
 import uuid
 import subprocess
 
+from fixture_sql import connect_archive
 from channel_join import JoinIrc, join, joined_id
 from channel_routing import submit_to
 
@@ -24,7 +25,7 @@ from wss_client import Client, Conversation
 
 
 def opened(client, ident, server, channel, generation, **extra):
-    client.send_request(ident, "conversation.open", params=dict(server=server, channel=channel, generation=generation, **extra))
+    client.send_request(ident, "conversation.open", params=dict(server=server, conversation=channel, generation=generation, **extra))
     result = client.result(ident)
     check(result["type"] == "result", result)
     return result["data"]
@@ -80,24 +81,24 @@ def live_case(executable, directory, certs):
                     ping(a, conn, "Collector", "burst-finished")
                 # Start the read and producer together; all following pages must extend the snapshot exactly.
                 with ThreadPoolExecutor(max_workers=1) as workers:
-                    client.send_request("open", "conversation.open", params=dict(server=server, channel=channel, generation="a"))
+                    client.send_request("open", "conversation.open", params=dict(server=server, conversation=channel, generation="a"))
                     sending = workers.submit(arrive)
                     snapshot = client.result("open")["data"]
                     sending.result()
                 entries = through(client, list(snapshot["entries"]), "burst-134", "a")
                 ids = [int(entry["id"]) for entry in entries]
                 check(ids == sorted(set(ids)), "History handoff repeated or reordered an entry")
-                with closing(sqlite3.connect(archive)) as db:
-                    expected = db.execute("SELECT idx,message FROM Log WHERE idx>=? AND channel='#dev' ORDER BY idx", (ids[0],)).fetchall()
+                with closing(connect_archive(archive)) as db:
+                    expected = db.execute("SELECT idx,message FROM Log WHERE idx>=? AND conversationId IN (SELECT idx FROM Conversation WHERE kind='channel' AND target='#dev') ORDER BY idx", (ids[0],)).fetchall()
                 check([(int(entry["id"]), entry["text"]) for entry in entries] == expected, "Snapshot handoff lost entries")
                 check(all(entry["kind"] == "message" and entry["direction"] == "incoming" and entry["sender"] == "Peer"
                           and isinstance(entry["timestamp"], str) for entry in entries), entries)
-                client.send_request("wrong", "conversation.open", params=dict(server=other, channel=channel, generation="wrong"))
+                client.send_request("wrong", "conversation.open", params=dict(server=other, conversation=channel, generation="wrong"))
                 check(client.result("wrong")["error"]["code"] == "conversation_not_found", "Mismatched ownership accepted")
                 a.send(conn, b":Peer!p@local PRIVMSG #dev :held-old\r\n")
                 ping(a, conn, "Collector", "held-before-switch")
                 second = opened(client, "switch", other, other_channel, "b")
-                check(second["server"] == other and second["channel"] == other_channel and not second["entries"], second)
+                check(second["server"] == other and second['conversation'] == other_channel and not second["entries"], second)
                 for event in client.events:
                     check(event["data"]["generation"] == "a" and event["data"]["server"] == server, event)
                 client.events.clear()
@@ -210,7 +211,7 @@ def resume_case(executable, directory, certs):
                 fresh = opened(client, "stale", server, channel, "fresh", position=bad)
                 check(fresh["mode"] == "fresh_state" and fresh["history"] == "recent" and
                       fresh["reset"] == "message_boundary_unavailable" and len(fresh["entries"]) == 50, fresh)
-                mismatched = opened(client, "mismatch", server, channel, "mismatch", position=dict(position, channel="99999"))
+                mismatched = opened(client, "mismatch", server, channel, "mismatch", position=dict(position, conversation="99999"))
                 check(mismatched["mode"] == "fresh_state" and mismatched["reset"] == "conversation_mismatch", mismatched)
                 future = opened(client, "future", server, channel, "future",
                                 position=dict(position, submission="9223372036854775807", epoch="previous-process"))
@@ -225,7 +226,7 @@ def resume_case(executable, directory, certs):
                 transient = opened(client, "transient", server, channel, "transient", position=dict(position, send="18446744073709551615"))
                 check(transient["mode"] == "fresh_state" and transient["history"] == "continued" and
                       transient["reset"] == "transient_position_unavailable", transient)
-                client.send_request("invalid", "conversation.open", params=dict(server=server, channel=channel, generation="bad",
+                client.send_request("invalid", "conversation.open", params=dict(server=server, conversation=channel, generation="bad",
                                                                                   position=dict(position, message="invalid")))
                 check(client.result("invalid")["error"]["code"] == "invalid_request", "Malformed position accepted")
                 position = resumed(client, "save", server, channel, "save", position)[-1]["position"]

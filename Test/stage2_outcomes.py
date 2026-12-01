@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from stage1_integration import check
-from stage1_send import Peer, SendingIrc, completed, csrf, result, submit
+from stage1_send import Peer, SendingIrc, completed, csrf, result, selected_conversation, submit
 from stage2_integration import eventually, ping, rows
 from stage3_auth import certificate, login, request, sign_out, web_server
 from stage3_history import prepare
@@ -89,7 +89,7 @@ def settled(cookie, identifier, state):
 
 
 def availability(cookie, revision='0'):
-    status, _, body = request(path='/send-availability?after=' + revision, cookie=cookie)
+    status, _, body = request(path='/send-availability?conversation=' + selected_conversation(cookie) + '&after=' + revision, cookie=cookie)
     check(status == 200, body)
     return json.loads(body)
 
@@ -177,7 +177,7 @@ def classic(executable, directory, certificates):
             check(not availability(cookie, changed['revision'])['changed_ids'], 'Idle availability repeated draft lookups')
             newest = availability(cookie, '18446744073709551615')
             check(newest['revision'] == changed['revision'] and newest['changed_ids'] == [], newest)
-            status, _, body = request(path='/send-availability?after=18446744073709551616', cookie=cookie)
+            status, _, body = request(path='/send-availability?conversation=' + selected_conversation(cookie) + '&after=18446744073709551616', cookie=cookie)
             check(status == 400 and json.loads(body) == {'error': 'Invalid send revision.'}, (status, body))
             _, _, third = submit(cookie, token, 'missing PONG')
             irc.barrier(2)
@@ -205,7 +205,7 @@ def classic(executable, directory, certificates):
             check(len(irc.wire_messages()) == 5, 'Archive failure replayed a write')
             with closing(sqlite3.connect(archive)) as db:
                 db.execute('DROP TRIGGER block_outgoing_log')
-                db.execute("CREATE TRIGGER block_all_results BEFORE UPDATE ON OutgoingSubmission "
+                db.execute("CREATE TRIGGER block_all_results BEFORE UPDATE OF state ON OutgoingSubmission "
                            "WHEN NEW.text='temporarily unwritable result' BEGIN SELECT RAISE(FAIL, 'temporary result outage'); END")
                 db.commit()
             _, _, temporary_loss = submit(cookie, token, 'temporarily unwritable result')

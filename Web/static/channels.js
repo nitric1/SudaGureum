@@ -2,9 +2,11 @@
 (() => {
   const unreadOnly = !!document.getElementById('unread-list');
   const list = document.getElementById(unreadOnly ? 'unread-list' : 'channel-list');
+  const peers = document.getElementById('peer-list');
+  const peerRows = new Map(Array.from(peers?.children || [], row => [row.dataset.conversationId, row]));
   const serverList = document.getElementById('server-list'), mentions = document.getElementById('mention-list');
-  if (!list && !serverList && !mentions) return;
-  const scope = (list || serverList || mentions).dataset.unreadScope;
+  if (!list && !peers && !serverList && !mentions) return;
+  const scope = (list || peers || serverList || mentions).dataset.unreadScope;
   const compare = (a, b) => a.length - b.length || a.localeCompare(b);
   const node = (tag, text) => { const value = document.createElement(tag); if (text !== undefined) value.textContent = text; return value; };
   const rows = new Map(Array.from(list?.children || [], row => [row.dataset.channelId, row]));
@@ -63,8 +65,8 @@
   const updateCatalog = () => {
     if (!state || stopped) return;
     const before = history?.getBoundingClientRect().top;
-    const counts = new Map(state.unread.channels.map(row => [row.channel, row.count]));
-    const order = [];
+    const counts = new Map(state.unread.conversations.map(row => [row.conversation, row.count]));
+    const order = [], peerOrder = [];
     let needSettings = false;
     for (const server of state.servers) {
       const row = serverRow(server.key);
@@ -83,13 +85,29 @@
         const item = node('div'); item.dataset.serverJoin = server.key; const title = node('h3', 'Join on ');
         title.append(label(server)); item.append(title, joinForm(server)); joins.append(item);
       }
-      if (!list) continue;
-      for (const channel of server.channels) {
+      for (const conversation of server.conversations) {
+        if (conversation.kind === 'peer') {
+          if (!peers) continue;
+          const count = counts.get(conversation.id) || '0';
+          let item = peerRows.get(conversation.id);
+          if (!item) {
+            item = node('li'); item.dataset.conversationId = conversation.id;
+            const link = node('a'); link.href = '/history?conversation=' + conversation.id;
+            link.append(label(server), document.createTextNode(' / '), node('span', conversation.target));
+            const unread = node('span'); unread.dataset.unreadConversation = conversation.id;
+            item.append(link, document.createTextNode(' '), unread); peerRows.set(conversation.id, item);
+          }
+          const unread = item.querySelector('[data-unread-conversation]');
+          unread.dataset.count = count; unread.textContent = 'Unread: ' + count; peerOrder.push(item);
+          continue;
+        }
+        if (conversation.kind !== 'channel' || !list) continue;
+        const channel = {...conversation, name: conversation.target};
         const count = counts.get(channel.id) || '0'; let item = rows.get(channel.id);
         if (unreadOnly && count === '0') { if (item) { item.remove(); rows.delete(channel.id); } continue; }
         if (!item) {
           item = node('li'); item.dataset.channelId = channel.id;
-          const link = node('a'); link.href = '/history?channel=' + channel.id; const channelName = node('span', channel.name); channelName.dataset.channelName = '';
+          const link = node('a'); link.href = '/history?conversation=' + channel.id; const channelName = node('span', channel.name); channelName.dataset.channelName = '';
           link.append(label(server), document.createTextNode(' / '), channelName);
           const unread = node('span'); unread.dataset.unreadChannel = channel.id;
           item.append(link, document.createTextNode(' '), unread);
@@ -119,6 +137,12 @@
       for (const [index, row] of order.entries()) if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
       list.dataset.unreadRevision = state.unread.revision;
       if (unreadOnly) document.getElementById('unread-empty').hidden = !!order.length;
+    }
+    if (peers) {
+      const present = new Set(peerOrder);
+      for (const [id, row] of peerRows) if (!present.has(row)) { row.remove(); peerRows.delete(id); }
+      for (const [index, row] of peerOrder.entries()) if (peers.children[index] !== row) peers.insertBefore(row, peers.children[index] || null);
+      document.getElementById('peers-empty').hidden = !!peerOrder.length;
     }
     const profiles = new Map(state.servers.map(server => [server.key, server]));
     for (const text of document.querySelectorAll('[data-server-label]')) {
@@ -184,12 +208,12 @@
     const present = new Set();
     for (const [index, entry] of state.mentions.entries.entries()) {
       present.add(entry.message); let row = existing.get(entry.message);
-      if (!row) { row = node('li'); row.dataset.messageId = entry.message; row.dataset.channelId = entry.channel; row.append(node('a')); }
-      const server = profiles.get(entry.server), channel = server?.channels.find(channel => channel.id === entry.channel);
+      if (!row) { row = node('li'); row.dataset.messageId = entry.message; row.dataset.channelId = entry.conversation; row.append(node('a')); }
+      const server = profiles.get(entry.server), channel = server?.conversations.find(channel => channel.kind === 'channel' && channel.id === entry.conversation);
       const link = row.firstElementChild; link.href = entry.target;
       let action = entry.text.startsWith('\x01') ? entry.text.slice(1).replace(/\x01$/, '') : null;
       const preview = action !== null && !action.includes('\x01') && /^ACTION(?: |$)/i.test(action) ? '* ' + entry.sender + action.slice(6) : entry.sender + ': ' + entry.text;
-      const text = (server?.label || entry.server) + ' / ' + (channel?.name || '') + ' — ' + preview;
+      const text = (server?.label || entry.server) + ' / ' + (channel?.target || '') + ' — ' + preview;
       if (link.textContent !== text) link.textContent = text;
       if (mentions.children[index] !== row) mentions.insertBefore(row, mentions.children[index] || null);
     }
@@ -202,11 +226,11 @@
   const applyRead = result => {
     if (stopped || !state || result.unread_scope !== scope || result.epoch !== accountEpoch ||
         !window.SudaLive.acceptUnread(result.unread_revision)) return;
-    const channel = state.unread.channels.find(row => row.channel === result.channel);
+    const channel = state.unread.conversations.find(row => row.conversation === result.conversation);
     if (channel && compare(result.read_position, channel.read_position) >= 0) {
       channel.read_position = result.read_position; channel.count = result.unread;
       state.unread.revision = result.unread_revision;
-      state.mentions.entries = state.mentions.entries.filter(entry => entry.channel !== result.channel || compare(entry.message, result.read_position) > 0);
+      state.mentions.entries = state.mentions.entries.filter(entry => entry.conversation !== result.conversation || compare(entry.message, result.read_position) > 0);
       updateCatalog(); updateMentions();
     }
   };
@@ -216,7 +240,7 @@
     }
     if (readChannel) readChannel.onmessage = event => {
       const result = event.data, decimal = value => typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value);
-      if (result && decimal(result.channel) && decimal(result.read_position) && decimal(result.unread) && decimal(result.unread_revision)) applyRead(result);
+      if (result && decimal(result.conversation) && decimal(result.read_position) && decimal(result.unread) && decimal(result.unread_revision)) applyRead(result);
     };
   };
   connectReadChannel();

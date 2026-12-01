@@ -16,7 +16,7 @@ from stage2_integration import ping
 from stage3_auth import certificate, login, request, web_server
 from stage3_history import prepare
 from stage5_collection import application
-from wss_client import Client
+from wss_client import channel_conversations, Client
 
 
 def crash_case(executable, directory, openssl, transport="https"):
@@ -35,7 +35,7 @@ def crash_case(executable, directory, openssl, transport="https"):
             client = Client('https://127.0.0.1:44444', cookie, ssl._create_unverified_context()) if transport == 'wss' else None
             if client:
                 client.send_request('catalog')
-                channel = client.result('catalog')['data']['servers'][0]['channels'][0]['id']
+                channel = channel_conversations(client.result('catalog')['data']['servers'][0])[0]['id']
             with closing(sqlite3.connect(archive)) as db:
                 # Briefly widen the final transaction so the peer can terminate the process
                 # before commit, independent of HTTP response timing. Only the test DB is affected.

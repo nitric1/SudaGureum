@@ -10,6 +10,7 @@ import ssl
 import subprocess
 import tempfile
 
+from fixture_sql import connect_archive, seed_log
 from account_wss import account_open
 from channel_part import state
 from channel_unread import acknowledge, row_id
@@ -41,9 +42,8 @@ def notification_case(executable, directory, browser_channel):
             state(cookie, channel, "Joined")
         peers = [stack.enter_context(closing(Peer(network, "#dev"))) for network in networks]
         # Every subsequent real IRC message has an ID above JavaScript's exact-number limit.
-        with closing(sqlite3.connect(archive)) as db, db:
-            db.execute("INSERT INTO Log(idx,userId,serverName,channel,logTime,nickname,logType,message)"
-                       " VALUES(?, 'foreign-account', 'private', '#private', 1, 'Peer', 5, 'foreign')", (2**53 + 31,))
+        with closing(connect_archive(archive)) as db, db:
+            seed_log(db, 2 ** 53 + 31, 'foreign-account', 'private', '#private', 1, 'Peer', 5, 'foreign', 1, 0)
 
         def send(index, prefix, count):
             nickname = ("Collector", "OtherNick")[index]
@@ -66,7 +66,7 @@ def notification_case(executable, directory, browser_channel):
                 client.send_request("page", "mentions.since", params=dict(after=after))
                 page = client.result("page")["data"]
                 check(len(page["entries"]) <= 50, page)
-                check(all(item["channel"] == channels[1] and item["server"] == other for item in page["entries"]), page)
+                check(all(item['conversation'] == channels[1] and item["server"] == other for item in page["entries"]), page)
                 collected.extend(item["message"] for item in page["entries"])
                 after = page["through"]
                 if not page["more"]:
@@ -96,7 +96,7 @@ def notification_case(executable, directory, browser_channel):
             finally:
                 if browser.poll() is None:
                     browser.kill()
-        with closing(sqlite3.connect(archive)) as db:
+        with closing(connect_archive(archive)) as db:
             check(db.execute("SELECT COUNT(*) FROM Log WHERE message LIKE '%all-closed%'").fetchone()[0] == 3,
                   "Closing every browser tab interrupted IRC collection")
     print("PASS: bounded authenticated mention recovery and native Chrome notification coordination")

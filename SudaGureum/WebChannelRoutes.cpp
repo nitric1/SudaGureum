@@ -120,12 +120,12 @@ namespace SudaGureum
                 feedbackResponse(response, templates, 403, "The rejoin form has expired. Refresh and try again."); return true;
             }
             auto user = Users::instance().user(context.userId());
-            const auto conversation = resolveJsonConversation(*user, request.form_, response);
+            const auto conversation = resolveJsonChannel(*user, request.form_, response);
             if(!conversation) return true;
             try
             {
                 const auto key = request.form_.find("key");
-                const auto channel = user->rejoinChannel(conversation->server_.name_, conversation->channel_.id_,
+                const auto channel = user->rejoinChannel(conversation->server_.name_, conversation->record_.id_,
                     key == request.form_.end() ? std::string{} : key->second);
                 redirect(response, templates, historyUrl(channel.id_).c_str());
             }
@@ -162,11 +162,11 @@ namespace SudaGureum
                 feedbackResponse(response, templates, 403, "The leave form has expired. Refresh and try again."); return true;
             }
             auto user = Users::instance().user(context.userId());
-            const auto conversation = resolveJsonConversation(*user, request.form_, response);
+            const auto conversation = resolveJsonChannel(*user, request.form_, response);
             if(!conversation) return true;
             try
             {
-                const auto channel = user->partChannel(conversation->server_.name_, conversation->channel_.id_);
+                const auto channel = user->partChannel(conversation->server_.name_, conversation->record_.id_);
                 redirect(response, templates, historyUrl(channel.id_).c_str());
             }
             catch(const std::domain_error &)
@@ -197,7 +197,7 @@ namespace SudaGureum
     {
         std::string target = "/history";
         if(before) target += "?before=" + std::to_string(*before);
-        if(channel) target += std::string(before ? "&" : "?") + "channel=" + std::to_string(*channel);
+        if(channel) target += std::string(before ? "&" : "?") + "conversation=" + std::to_string(*channel);
         return target;
     }
 
@@ -224,20 +224,33 @@ namespace SudaGureum
     {
         TemplateData view("user_id", context.userId());
         view.set("unread_scope", context.unreadScope());
-        TemplateData rows(TemplateData::type::list), joins(TemplateData::type::list);
-        const auto snapshot = user.archive().unreadCounts();
-        view.set("unread_revision", std::to_string(snapshot.revision_));
+        TemplateData rows(TemplateData::type::list), joins(TemplateData::type::list), peers(TemplateData::type::list);
+        const auto snapshot = user.archive().unreadState(0);
+        view.set("unread_revision", std::to_string(snapshot.unread_.revision_));
         for(const auto &server : user.servers())
         {
             for(const auto &channel : server.catalog_.channels_)
             {
-                const auto unread = std::ranges::find(snapshot.channels_, channel.id_, &ChannelUnread::channelId_);
-                rows.push_back(channelRowData(context, server, channel, unread == snapshot.channels_.end() ? 0 : unread->count_,
+                const auto unread = std::ranges::find(snapshot.unread_.conversations_, channel.id_, &ConversationUnread::conversationId_);
+                rows.push_back(channelRowData(context, server, channel, unread == snapshot.unread_.conversations_.end() ? 0 : unread->count_,
                     user.membershipInfo(server.name_, channel.channel_)));
             }
+            for(const auto &record : snapshot.catalog_)
+                if(record.serverName_ == server.name_ && record.kind_ == ConversationKind::Peer)
+                {
+                    auto peer = serverIdentityData(server, context);
+                    peer.set("conversation_id", std::to_string(record.id_));
+                    peer.set("conversation_target", record.target_);
+                    peer.set("history_url", historyUrl(record.id_));
+                    const auto unread = std::ranges::find(snapshot.unread_.conversations_, record.id_, &ConversationUnread::conversationId_);
+                    peer.set("unread", std::to_string(unread == snapshot.unread_.conversations_.end() ? 0 : unread->count_));
+                    peers.push_back(peer);
+                }
             joins.push_back(serverIdentityData(server, context));
         }
         view.set("channels", rows);
+        view.set("has_peers", !peers.is_empty_list());
+        view.set("peers", peers);
         view.set("server_joins", joins);
         return view;
     }

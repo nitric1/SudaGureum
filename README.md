@@ -25,7 +25,7 @@ Web sessions expire 24 hours after sign-in, without renewal from activity. Set `
 
 ## Data
 
-The configured `data_path` contains `User.db` for the web account and `Archive.db` for IRC server profiles, channels and their history. On first startup for the configured user, the IRC settings supply the first server and channel. Later starts use the saved connection settings and channel choices. Keep `user_id` stable to access the same conversations. IRC text uses UTF-8.
+The configured `data_path` contains `User.db` for the web account and `Archive.db` for IRC server profiles, saved conversations, history, reading progress and send outcomes. On first startup for the configured user, the IRC settings supply the first server and channel. Later starts use the saved connection settings and channel choices. Keep `user_id` stable to access the same conversations. IRC text uses UTF-8.
 
 Use the Servers page to add an IRC server, connect it and join channels. Each new server starts stopped. Changes to the host, port, TLS setting or nickname take effect on the next connection attempt. To apply them immediately, stop and reconnect the server. You can read saved history while its server is stopped.
 
@@ -37,11 +37,20 @@ Set a NickServ password to identify before joining saved channels. Leave the acc
 
 Enter startup commands on the Servers page, one native IRC command per line, such as `MODE MyNick +i`. After registration and any NickServ identification, each connection sends its saved list in order before joining channels. Edits take effect on the next connection. An empty list clears the setting. Command text is readable in the signed-in editor and in `Archive.db`.
 
-Startup checks existing account and archive schemas before opening IRC or HTTPS. A schema error identifies the incompatible file and leaves both databases untouched. If the archive is incompatible, move it and any SQLite sidecar files aside while the server is stopped and restart to create a fresh archive. A compatible `User.db` keeps the existing account.
+Startup and account setup check both existing databases before creating or modifying either file or opening IRC or HTTPS. The archive layout changes in 0.9; existing archives created with an earlier schema are incompatible. The service reports the offending file and performs no migration.
+
+Stop the service and back up the configured `data_path` as a set. Retain the incompatible `Archive.db` with any matching -wal, `-shm` or `-journal` files before choosing a fresh archive. Keep the compatible `User.db` and the same user_id. The configuration seeds the first server and channel. Earlier history, read positions, send outcomes, additional server profiles, credentials, startup commands and saved joins remain in the retained archive; re-enter settings needed by the new installation. Restrict access to retained archives and backups.
 
 ## Conversation API
 
-Authenticated WSS account and conversation subscriptions are available at `/ws`. See the [client reference](Docs/conversation-api.md) for the protocol and independent Python client.
+Authenticated WSS account and conversation subscriptions are available at `/ws`. See the [client reference](Docs/conversation-api.md) for the protocol and independent Python client. Discover a saved channel or peer ID with `catalog.list`, then select it with `--server <key> --conversation <id>`:
+
+```text
+python -B Test/wss_client.py https://localhost:44444 --user-id owner --server <key> --conversation <id> --position-file private-position.json
+python -B Test/api_worked_example.py https://localhost:44444 --user-id owner --server <key> --conversation <id> --state-directory private-client-state
+```
+
+The worked example sends once and retains its attempt for lookup on later runs. Keep each account and conversation in a separate private state directory.
 
 Signed-in live pages offer opt-in mention notifications while a tab is open. They require a secure browser context with Notifications, IndexedDB and Web Locks support. The preference is saved for this account in the browser profile; blocked permission or unavailable coordination leaves the Unread mentions page usable. No browser push service is required, and closed tabs do not receive notifications.
 
@@ -151,11 +160,13 @@ python -B Test/mentions.py <executable> --browser-channel chrome
 python -B Test/mention_notifications.py <executable> --browser-channel chrome
 ```
 
-To check compatibility with 0.4, supply the current executable and a 0.4 executable. The fixture uses the older program to create an account, two servers with identically named channels, history, a tracked send and a saved read position. It then opens those same databases with the current program.
+To check rejection of a populated pre-0.9 archive while preserving its files and the compatible account:
 
 ```text
-python -B Test/release_upgrade.py <executable> --previous-executable <0.4-executable> --browser-channel chrome
+python -B Test/release_upgrade.py <executable>
 ```
+
+On Windows, run service fixtures from the main checkout's x64/Release/SudaGureum.exe. Stop the service before replacing a build and leave the last tested executable in place. Fixture data and logs belong in separate directories.
 
 ## Plans
 

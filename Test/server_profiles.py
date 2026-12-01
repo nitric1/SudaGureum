@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import uuid
 
+from fixture_sql import connect_archive, seed_channel, seed_log
 from channel_join import available, joined_id
 from channel_list import channel_rows
 from channel_part import PartIrc, part, state
@@ -75,13 +76,12 @@ def configured_profile(executable, directory):
                 cookie = login(values)
                 check_server_list(cookie, name)
                 check(channel_rows(archive, values) == [(record[0], channel, 0, 0)], "Left channel was reseeded")
-        with closing(sqlite3.connect(archive)) as db:
-            profiles = db.execute("SELECT displayName, host, port, tls, caFile, registrationTimeoutSec, nickname,"
-                                  " desiredConnection, originalProfile FROM ChannelServer WHERE userId=?",
+        with closing(connect_archive(archive)) as db:
+            profiles = db.execute('SELECT displayName, host, port, tls, caFile, registrationTimeoutSec, nickname, desiredConnection, originalProfile FROM ServerProfile WHERE userId=?',
                                   (values["user_id"],)).fetchall()
             check(profiles == [(name, values["irc_host"], irc.port, 1, values["irc_ca_file"], 7, nickname, 1, 1)],
                   "Restart changed or duplicated the saved profile")
-            db.execute("UPDATE ChannelServer SET desiredConnection=0 WHERE userId=?", (values["user_id"],))
+            db.execute('UPDATE ServerProfile SET desiredConnection=0 WHERE userId=?', (values["user_id"],))
             db.commit()
         connections = len(irc.connections)
         with application(executable, directory, changed):
@@ -148,23 +148,19 @@ def rename_profile(executable, directory, certificates):
         with web_server(executable, directory, irc, values):
             first = channel_rows(archive, values)[0][0]
         # Put an offline profile first in sort order, with the same channel spelling on both profiles.
-        with closing(sqlite3.connect(archive)) as db, db:
-            db.execute("INSERT INTO ChannelServer(userId,serverName,displayName,initialChannel,host,port,"
-                       "encoding,nickname,tls,registrationTimeoutSec,desiredConnection,originalProfile)"
-                       " VALUES(?,'aaa','Offline','#send','localhost',6667,'UTF-8','Other',0,30,0,0)", (owner,))
-            other = db.execute("INSERT INTO Channel(userId,serverName,channel,desiredMembership,readPosition)"
-                               " VALUES(?,'aaa','#send',0,0)", (owner,)).lastrowid
+        with closing(connect_archive(archive)) as db, db:
+            db.execute("INSERT INTO ServerProfile(userId,serverName,displayName,initialChannel,host,port,encoding,nickname,tls,registrationTimeoutSec,desiredConnection,originalProfile) VALUES(?,'aaa','Offline','#send','localhost',6667,'UTF-8','Other',0,30,0,0)", (owner,))
+            other = seed_channel(db, owner, 'aaa', '#send', 0, None).lastrowid
             for network in (key, "aaa"):
-                db.execute("INSERT INTO Log(userId,serverName,channel,logTime,nickname,logType,message)"
-                           " VALUES(?,?,'#send',1,'Peer',5,?)", (owner, network, network + " history"))
+                seed_log(db, None, owner, network, '#send', 1, 'Peer', 5, network + ' history', 1, 0)
             read_id = db.execute("SELECT idx FROM Log WHERE message=?", (key + " history",)).fetchone()[0]
-        bookmark = f"/history?channel={first}"
+        bookmark = f"/history?conversation={first}"
         name = 'Project <IRC> & "friends" 구름'
         with web_server(executable, directory, irc, values) as conn:
             cookie = login(values)
             token = csrf(cookie)
             check_messages(cookie, "/history", [key + " history"])
-            check_messages(cookie, f"/history?channel={other}", ["aaa history"])
+            check_messages(cookie, f"/history?conversation={other}", ["aaa history"])
             check(acknowledge(cookie, token, first, read_id)[0] == 200, "Bookmark read acknowledgement failed")
             revoked = login(values)
             old_token = csrf(revoked)
@@ -173,17 +169,16 @@ def rename_profile(executable, directory, certificates):
             check(rename(cookie, "invalid", key, name)[0] == 403, "Rename accepted an invalid CSRF token")
             check(rename(cookie, token, "unknown", name)[0] == 404, "Unknown profile fell back to a saved one")
             check(rename(cookie, token, key, "   ")[0] == 400, "Blank name was accepted")
-            with closing(sqlite3.connect(archive)) as db:
-                db.execute("CREATE TRIGGER block_rename BEFORE UPDATE OF displayName ON ChannelServer"
-                           " BEGIN SELECT RAISE(ABORT,'temporary failure'); END")
+            with closing(connect_archive(archive)) as db:
+                db.execute("CREATE TRIGGER block_rename BEFORE UPDATE OF displayName ON ServerProfile BEGIN SELECT RAISE(ABORT,'temporary failure'); END")
             check(rename(cookie, token, key, name)[0] == 503, "Failed profile write was reported as saved")
             check(escape(name) not in request(path="/servers", cookie=cookie)[2], "Failed rename became visible")
-            with closing(sqlite3.connect(archive)) as db:
+            with closing(connect_archive(archive)) as db:
                 db.execute("DROP TRIGGER block_rename")
             identifier = uuid.uuid4().hex
             check(submit_to(cookie, token, first, identifier, "before rename") in (200, 202), "Send failed")
             barrier = irc.barrier(0)
-            outcome = f"/submission?channel={first}&id={identifier}"
+            outcome = f"/submission?conversation={first}&id={identifier}"
             check(response_json(cookie, outcome)["feedback_pending"], "Expected pending send feedback")
             connections = len(irc.connections)
             status, headers, _ = rename(cookie, token, key, name)
@@ -214,7 +209,7 @@ def rename_profile(executable, directory, certificates):
             for path in (bookmark, "/history"):
                 page = check_messages(cookie, path, [key + " history", "before rename"])
                 check(escape(name) in page, "Renamed server missing after restart")
-            check_messages(cookie, f"/history?channel={other}", ["aaa history"])
+            check_messages(cookie, f"/history?conversation={other}", ["aaa history"])
             check(channel_rows(archive, values) == [(first, "#send", 1, read_id)], "Rename reset read progress")
             form = dict(csrf=csrf(cookie), name="#new")
             check(request("POST", "/join", form, cookie)[0] == 400, "An offline second profile allowed an ambiguous JOIN")

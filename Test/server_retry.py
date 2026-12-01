@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import time
 
+from fixture_sql import connect_archive
 from channel_part import state
 from channel_routing import response_json
 from multiple_servers import Network, add_profile, join_dev, send_message
@@ -95,7 +96,7 @@ def retry_profile(executable, directory, certs, browser_channel):
 
             a.hold = True
             with closing(Peer(b, "#dev")) as peer:
-                gap_updates = "/updates?after=0&revision=0&channel="
+                gap_updates = "/updates?after=0&revision=0&conversation="
                 earlier_gaps = {gap["id"] for gap in response_json(cookie, gap_updates + private)["gaps"]}
                 a.connections[-1].shutdown(socket.SHUT_RDWR)
                 waiting = expect_status(cookie, key, "waiting_to_retry")["retry_token"]
@@ -106,7 +107,7 @@ def retry_profile(executable, directory, certs, browser_channel):
                 peer.send("incoming on healthy B")
                 eventually(lambda: any("outgoing on healthy B" in line for line in peer.transcript)
                            and response_json(cookie, outcome)["state"] == "sent"
-                           and "incoming on healthy B" in request(path=f"/history?channel={channel_b}", cookie=cookie)[2],
+                           and "incoming on healthy B" in request(path=f"/history?conversation={channel_b}", cookie=cookie)[2],
                            "B did not exchange messages during A's retry")
                 check(any(gap["id"] not in earlier_gaps for gap in response_json(cookie, gap_updates + private)["gaps"])
                       and not response_json(cookie, gap_updates + channel_b)["gaps"], "A's interruption was not isolated")
@@ -165,8 +166,8 @@ def corrected_trust(executable, directory, certs):
             expect_status(cookie, key, "connected")
             irc.wait("Collector", "JOIN :#send")
         archive = Path(values["data_path"]) / "Archive.db"
-        with closing(sqlite3.connect(archive)) as db, db:
-            db.execute("UPDATE ChannelServer SET nickname='' WHERE serverName=?", (key,))
+        with closing(connect_archive(archive)) as db, db:
+            db.execute("UPDATE ServerProfile SET nickname='' WHERE serverName=?", (key,))
         with application(executable, directory, values):
             wait_https()
             cookie = login(values)

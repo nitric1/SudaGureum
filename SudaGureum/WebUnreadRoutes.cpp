@@ -28,15 +28,15 @@ namespace SudaGureum
 
         struct UnreadListRow
         {
-            ChannelUnread unread_;
+            ConversationUnread unread_;
             TemplateData view_;
         };
 
         std::vector<UnreadListRow> unreadListRows(const User::ServerSet &servers, const UnreadSnapshot &snapshot)
         {
-            std::unordered_map<int64_t, const ChannelUnread *> counts;
-            for(const auto &unread : snapshot.channels_)
-                if(unread.count_ > 0) counts.emplace(unread.channelId_, &unread);
+            std::unordered_map<int64_t, const ConversationUnread *> counts;
+            for(const auto &unread : snapshot.conversations_)
+                if(unread.count_ > 0) counts.emplace(unread.conversationId_, &unread);
             std::vector<UnreadListRow> rows;
             rows.reserve(counts.size());
             for(const auto &server : servers)
@@ -75,7 +75,7 @@ namespace SudaGureum
             for(const auto &row : unreadListRows(servers, snapshot))
             {
                 json.StartObject();
-                json.Key("channel"); json.String(std::to_string(row.unread_.channelId_));
+                json.Key("channel"); json.String(std::to_string(row.unread_.conversationId_));
                 json.Key("read_position"); json.String(std::to_string(row.unread_.readPosition_));
                 json.Key("unread"); json.String(std::to_string(row.unread_.count_));
                 json.Key("row_html"); json.String(templates.render("unread_row", row.view_));
@@ -112,7 +112,7 @@ namespace SudaGureum
             try
             {
                 auto user = Users::instance().user(context.userId());
-                const auto snapshot = user->archive().unreadCounts();
+                const auto snapshot = user->archive().unreadState(0);
                 rapidjson::StringBuffer buffer;
                 rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
                 json.StartObject();
@@ -181,10 +181,10 @@ namespace SudaGureum
             {
                 jsonErrorResponse(response, 401, "Sign in to continue."); return true;
             }
-            if(!request.queries_.empty() || !onlyParameters(request.form_, {"channel", "displayed", "csrf"}) ||
-                request.form_.count("channel") != 1 || request.form_.count("displayed") != 1 || request.form_.count("csrf") != 1)
+            if(!request.queries_.empty() || !onlyParameters(request.form_, {"conversation", "displayed", "csrf"}) ||
+                request.form_.count("conversation") != 1 || request.form_.count("displayed") != 1 || request.form_.count("csrf") != 1)
             {
-                jsonErrorResponse(response, 400, "Provide one channel and displayed message boundary."); return true;
+                jsonErrorResponse(response, 400, "Provide one conversation and displayed message boundary."); return true;
             }
             if(request.form_.find("csrf")->second != context.csrfToken())
             {
@@ -200,17 +200,17 @@ namespace SudaGureum
                 auto user = Users::instance().user(context.userId());
                 const auto conversation = resolveJsonConversation(*user, request.form_, response);
                 if(!conversation) return true;
-                const auto saved = user->archive().acknowledgeRead(conversation->server_.name_, conversation->channel_.id_, displayed);
+                const auto saved = user->archive().acknowledgeRead(conversation->server_.name_, conversation->record_.id_, displayed);
                 if(!saved)
                 {
-                    jsonErrorResponse(response, 400, "The displayed message does not belong to this channel."); return true;
+                    jsonErrorResponse(response, 400, "The displayed message does not belong to this conversation."); return true;
                 }
                 rapidjson::StringBuffer buffer;
                 rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
                 json.StartObject();
-                const auto &channel = saved->channels_.front();
+                const auto &channel = saved->conversations_.front();
                 json.Key("unread_scope"); json.String(context.unreadScope());
-                json.Key("channel"); json.String(std::to_string(channel.channelId_));
+                json.Key("conversation"); json.String(std::to_string(channel.conversationId_));
                 json.Key("read_position"); json.String(std::to_string(channel.readPosition_));
                 json.Key("unread"); json.String(std::to_string(channel.count_));
                 json.Key("unread_revision"); json.String(std::to_string(saved->revision_));
@@ -232,32 +232,44 @@ namespace SudaGureum
     }
 
     void writeUnreadSnapshot(rapidjson::Writer<rapidjson::StringBuffer> &json, User &user,
-        const UserContext &context, const UnreadSnapshot &snapshot, int64_t knownThrough, const WebTemplates &templates)
+        const UserContext &context, const AccountUnreadSnapshot &snapshot, int64_t knownThrough, const WebTemplates &templates)
     {
         const auto servers = user.servers();
-        std::unordered_map<int64_t, std::pair<const User::Server *, const ChannelRecord *>> catalog;
-        for(const auto &server : servers)
-            for(const auto &channel : server.catalog_.channels_)
-                catalog.emplace(channel.id_, std::pair(&server, &channel));
         json.Key("unread_scope"); json.String(context.unreadScope());
-        json.Key("unread_revision"); json.String(std::to_string(snapshot.revision_));
-        json.Key("channels"); json.StartArray();
-        for(const auto &unread : snapshot.channels_)
+        json.Key("unread_revision"); json.String(std::to_string(snapshot.unread_.revision_));
+        json.Key("conversations"); json.StartArray();
+        for(const auto &record : snapshot.catalog_)
         {
+            const auto server = servers.find(record.serverName_);
+            if(server == servers.end() || server->name_ != record.serverName_) continue;
+            const auto unread = std::ranges::find(snapshot.unread_.conversations_, record.id_, &ConversationUnread::conversationId_);
+            if(unread == snapshot.unread_.conversations_.end()) continue;
             json.StartObject();
-            json.Key("channel"); json.String(std::to_string(unread.channelId_));
-            json.Key("read_position"); json.String(std::to_string(unread.readPosition_));
-            json.Key("unread"); json.String(std::to_string(unread.count_));
-            if(auto found = catalog.find(unread.channelId_); found != catalog.end())
+            json.Key("server"); json.String(record.serverName_);
+            json.Key("conversation"); json.String(std::to_string(record.id_));
+            json.Key("kind"); json.String(record.kind_ == ConversationKind::Channel ? "channel" : "peer");
+            json.Key("target"); json.String(record.target_);
+            json.Key("read_position"); json.String(std::to_string(unread->readPosition_));
+            json.Key("unread"); json.String(std::to_string(unread->count_));
+            if(record.kind_ == ConversationKind::Channel)
             {
-                const auto [server, channel] = found->second;
-                const auto membership = user.membershipInfo(server->name_, channel->channel_);
+                const auto membership = user.membershipInfo(record.serverName_, record.target_);
                 json.Key("membership_status"); json.String(membershipStatusText(membership));
                 json.Key("join_retry"); json.Bool(membership.state_ == User::MembershipInfo::Refused);
-                if(unread.channelId_ > knownThrough)
+                if(record.id_ > knownThrough)
                 {
-                    json.Key("row_html"); json.String(channelListRowHtml(context, *server, *channel, unread.count_, membership, templates));
+                    const ChannelRecord channel{record.id_, record.target_, *record.desiredMembership_, record.readPosition_};
+                    json.Key("row_html"); json.String(channelListRowHtml(context, *server, channel, unread->count_, membership, templates));
                 }
+            }
+            else if(record.id_ > knownThrough)
+            {
+                auto peer = serverIdentityData(*server, context);
+                peer.set("conversation_id", std::to_string(record.id_));
+                peer.set("conversation_target", record.target_);
+                peer.set("history_url", historyUrl(record.id_));
+                peer.set("unread", std::to_string(unread->count_));
+                json.Key("row_html"); json.String(templates.render("peer_row", peer));
             }
             json.EndObject();
         }

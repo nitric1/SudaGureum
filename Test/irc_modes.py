@@ -12,7 +12,7 @@ from stage1_integration import check
 from stage2_integration import eventually, ping, rows
 from stage2_outcomes import FeedbackIrc
 from stage3_auth import certificate, login, web_server
-from wss_client import Client
+from wss_client import channel_conversations, conversation_scope, Client
 from stage5_collection import RecoveryIrc, application, prepare, receive, wait_state
 
 
@@ -100,8 +100,8 @@ def role_case(executable, directory, certificates):
             ping(irc, conn, "Collector", "role-names-ready")
             with closing(Client("https://127.0.0.1:44444", login(values), ssl._create_unverified_context())) as client:
                 server = client.command("catalog.list")["data"]["servers"][0]
-                scope = dict(server=server["key"], channel=server["channels"][0]["id"], generation="roles")
-                opened = client.command("conversation.open", **scope)
+                scope = dict(server=server["key"], channel=channel_conversations(server)[0]["id"], generation="roles")
+                opened = client.command("conversation.open", **conversation_scope(scope))
                 check(opened["type"] == "result", opened)
                 data, members = roster(client, scope)
                 expected = dict(Collector="@", Founder="@", Plain="", Future="!", Later="!")
@@ -183,8 +183,8 @@ def capability_case(executable, directory, certificates, capabilities, requested
             ping(irc, conn, "Collector", "default-prefixes")
             with closing(Client("https://127.0.0.1:44444", login(values), ssl._create_unverified_context())) as client:
                 server = client.command("catalog.list")["data"]["servers"][0]
-                scope = dict(server=server["key"], channel=server["channels"][0]["id"], generation="defaults")
-                check(client.command("conversation.open", **scope)["type"] == "result", "Conversation open failed")
+                scope = dict(server=server["key"], channel=channel_conversations(server)[0]["id"], generation="defaults")
+                check(client.command("conversation.open", **conversation_scope(scope))["type"] == "result", "Conversation open failed")
                 data, members = roster(client, scope)
                 check(data["count"] == "4" and members == dict(Collector="@", Voice="+", Plain="", Alice=""), data)
                 irc.auto_pong = True
@@ -238,8 +238,8 @@ def prefix_resync_case(executable, directory, certificates):
 
             with closing(Client("https://127.0.0.1:44444", login(values), ssl._create_unverified_context())) as client:
                 server = client.command("catalog.list")["data"]["servers"][0]
-                scope = dict(server=server["key"], channel=server["channels"][0]["id"], generation="prefix-resync")
-                check(client.command("conversation.open", **scope)["type"] == "result", scope)
+                scope = dict(server=server["key"], channel=channel_conversations(server)[0]["id"], generation="prefix-resync")
+                check(client.command("conversation.open", **conversation_scope(scope))["type"] == "result", scope)
                 # Only the rank changes: existing parsed modes remain attributable.
                 wire(f":local 353 Collector = {channel} :@+Rank",
                      ":local 005 Collector PREFIX=(vohqa)+@%~& :supported",

@@ -117,7 +117,7 @@ def run(executable, directory, channel):
                   and saved(original)["startup_commands"] == "\n".join(changed), "An untouched stale editor overwrote the new list")
             verify(a, start, first, targets_a)
             check(len(b.connections) == 1, "Editing A interrupted B")
-            page = request(path="/history?channel=" + dev, cookie=cookie)[2]
+            page = request(path="/history?conversation=" + dev, cookie=cookie)[2]
             check(one not in page, "A startup echo or diagnostic reached channel history")
         check_logs(directory, [one, two, three, secret])
 

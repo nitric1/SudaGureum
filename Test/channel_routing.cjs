@@ -31,7 +31,7 @@ async function run() {
         await channel('#other').click();
         await expect(page.locator('#draft')).toHaveValue('');
         const otherPage = new URL(page.url());
-        const id = otherPage.searchParams.get('channel');
+        const id = otherPage.searchParams.get('conversation');
         await expect(id).toBe('9007199254740993');
 
         await page.getByRole('link', {name: 'Earlier messages', exact: true}).click();
@@ -41,7 +41,7 @@ async function run() {
         await page.getByRole('link', {name: 'Messages before this interruption'}).first().click();
         await expect(page.locator('tbody tr').last()).toContainText('history #other');
         await page.getByRole('link', {name: 'Refresh to latest'}).click();
-        await expect(new URL(page.url()).searchParams.get('channel')).toBe(id);
+        await expect(new URL(page.url()).searchParams.get('conversation')).toBe(id);
 
         await page.locator('#draft').fill('from selected channel');
         await page.locator('#send').click();

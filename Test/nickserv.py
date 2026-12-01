@@ -115,7 +115,7 @@ def run(executable, directory, browser):
             ping(a, conn, "Collector", "wrong-replies")
             check(not since(start, "JOIN "), "Unrelated replies released membership")
             b.send(b.connections[-1], b":Peer!x@local PRIVMSG #dev :during identification\r\n")
-            eventually(lambda: "during identification" in request(path="/history?channel=" + other_dev, cookie=cookie)[2],
+            eventually(lambda: "during identification" in request(path="/history?conversation=" + other_dev, cookie=cookie)[2],
                        "B stopped collecting while A waited")
             ok = ":NickServ!s@local NOTICE Collector :You are now identified for \x02myaccount\x02."
             reply(conn, ok, ok)
@@ -152,7 +152,7 @@ def run(executable, directory, browser):
             reply(conn, ":local 900 AssignedNick AssignedNick!x@local AssignedNick :Logged in")
             joined(start, conn, "AssignedNick")
             no_keys([request(path=path, cookie=cookie)[2] for path in
-                     ("/servers", "/unread?settings=1", "/history", "/history?channel=" + dev)], secrets)
+                     ("/servers", "/unread?settings=1", "/history", "/history?conversation=" + dev)], secrets)
             check(len(b.connections) == 1 and not any(line.startswith("PRIVMSG NickServ ") for _, line in b.frames),
                   "B used another profile's credentials or reconnected")
         check_logs(directory, secrets)

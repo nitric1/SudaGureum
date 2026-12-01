@@ -4,6 +4,19 @@
 
 namespace SudaGureum
 {
+    enum class ConversationKind { Channel, Peer };
+
+    struct ConversationRecord
+    {
+        int64_t id_ = 0;
+        std::string serverName_;
+        ConversationKind kind_ = ConversationKind::Channel;
+        std::string target_;
+        int64_t readPosition_ = 0;
+        std::optional<std::string> caseMapping_, foldedNickname_;
+        std::optional<bool> desiredMembership_; // Present only for channel conversations.
+    };
+
     struct ChannelRecord
     {
         int64_t id_;
@@ -18,9 +31,9 @@ namespace SudaGureum
         std::vector<ChannelRecord> channels_;
     };
 
-    struct ChannelUnread
+    struct ConversationUnread
     {
-        int64_t channelId_;
+        int64_t conversationId_;
         int64_t readPosition_;
         int64_t count_;
     };
@@ -28,13 +41,13 @@ namespace SudaGureum
     struct UnreadSnapshot
     {
         uint64_t revision_;
-        std::vector<ChannelUnread> channels_;
+        std::vector<ConversationUnread> conversations_;
     };
 
     struct Mention
     {
         int64_t id_;
-        int64_t channelId_;
+        int64_t conversationId_;
         std::string serverName_;
         std::string channel_;
         std::string nickname_;
@@ -53,6 +66,7 @@ namespace SudaGureum
         UnreadSnapshot unread_;
         MentionSnapshot mentions_;
         int64_t mentionThrough_ = 0;
+        std::vector<ConversationRecord> catalog_;
     };
 
     struct MentionChanges
@@ -95,6 +109,15 @@ namespace SudaGureum
     {
         bool matched_ = false;
         std::optional<int64_t> insertedId_;
+        std::string submissionId_;
+        bool replayed_ = false; // Exact already-consumed labelled echo; caller must not insert or republish.
+    };
+
+    struct SubmissionEchoLabel
+    {
+        bool present_ = false; // True even for an unrelated or malformed label.
+        std::string attempt_;
+        int64_t conversationId_ = 0;
         std::string submissionId_;
     };
 
@@ -158,9 +181,12 @@ namespace SudaGureum
 
     public:
         // Observers only schedule work; they must never read the archive or IRC state inline.
-        uint64_t observe(std::string server, std::string channel, std::function<void()> changed);
+        uint64_t observe(std::string server, int64_t conversationId, std::function<void()> changed);
         void detach(uint64_t observer);
-        void publish(const std::string &server, const std::string &channel);
+        void publish(const std::string &server, int64_t conversationId);
+        std::optional<ConversationRecord> conversation(const std::string &serverName, int64_t conversationId,
+            std::optional<ConversationKind> expectedKind = std::nullopt);
+        std::vector<ConversationRecord> conversations();
         ChannelCatalog loadChannels(const std::string &serverName);
         ChannelRecord selectChannel(const std::string &serverName, const std::string &channel, const std::string &key);
         ChannelRecord deselectChannel(const std::string &serverName, int64_t channelId,
@@ -171,39 +197,39 @@ namespace SudaGureum
         AccountUnreadSnapshot unreadState(size_t lines, std::optional<int64_t> beforeId = std::nullopt);
         MentionChanges mentionChanges(size_t lines, std::optional<int64_t> afterId);
         std::optional<UnreadSnapshot> acknowledgeRead(const std::string &serverName, int64_t channelId, int64_t displayedId);
-        std::vector<LogLine> read(const std::string &serverName, const std::string &channel,
+        std::vector<LogLine> read(const std::string &serverName, int64_t conversationId,
             std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end);
-        std::vector<LogLine> read(const std::string &serverName, const std::string &channel,
+        std::vector<LogLine> read(const std::string &serverName, int64_t conversationId,
             std::chrono::system_clock::time_point end, size_t lines, bool includeEnd);
-        std::vector<LogLine> readRecentMessages(const std::string &serverName, const std::string &channel, size_t lines);
-        std::vector<LogLine> readEarlierMessages(const std::string &serverName, const std::string &channel,
+        std::vector<LogLine> readRecentMessages(const std::string &serverName, int64_t conversationId, size_t lines);
+        std::vector<LogLine> readEarlierMessages(const std::string &serverName, int64_t conversationId,
             int64_t beforeId, size_t lines);
-        std::vector<LogLine> readLaterMessages(const std::string &serverName, const std::string &channel,
+        std::vector<LogLine> readLaterMessages(const std::string &serverName, int64_t conversationId,
             int64_t afterId, size_t lines);
-        std::optional<std::vector<LogLine>> readMessageContext(const std::string &serverName, const std::string &channel,
+        std::optional<std::vector<LogLine>> readMessageContext(const std::string &serverName, int64_t conversationId,
             int64_t messageId, size_t beforeLines, size_t afterLines);
-        SubmissionChanges submissionChanges(const std::string &serverName, const std::string &channel,
+        SubmissionChanges submissionChanges(const std::string &serverName, int64_t conversationId,
             int64_t after, size_t lines);
-        std::optional<int64_t> insert(const std::string &serverName, const std::string &channel, const LogLine &logLine);
-        void updateCollection(const std::string &serverName, const std::string &channel, const CollectionTransition &transition);
-        CollectionInfo collectionInfo(const std::string &serverName, const std::string &channel,
+        std::optional<int64_t> insert(const std::string &serverName, int64_t conversationId, const LogLine &logLine);
+        void updateCollection(const std::string &serverName, int64_t conversationId, const CollectionTransition &transition);
+        CollectionInfo collectionInfo(const std::string &serverName, int64_t conversationId,
             std::optional<int64_t> afterGapId = std::nullopt, bool recent = false);
-        SubmissionReservation reserveSubmission(const std::string &serverName, const std::string &channel,
+        SubmissionReservation reserveSubmission(const std::string &serverName, int64_t conversationId,
             const std::string &id, const std::string &text);
         void recoverSubmissions();
-        std::optional<Submission> submission(const std::string &serverName, const std::string &channel, const std::string &id);
-        std::vector<Submission> recentSubmissions(const std::string &serverName, const std::string &channel);
-        std::optional<int64_t> finishSubmission(const std::string &serverName, const std::string &channel, const std::string &id,
+        std::optional<Submission> submission(const std::string &serverName, int64_t conversationId, const std::string &id);
+        std::vector<Submission> recentSubmissions(const std::string &serverName, int64_t conversationId);
+        std::optional<int64_t> finishSubmission(const std::string &serverName, int64_t conversationId, const std::string &id,
             Submission::State state, const std::string &nickname, const std::string &error);
-        void prepareSubmissionEcho(const std::string &serverName, const std::string &channel, const std::string &id,
+        void prepareSubmissionEcho(const std::string &serverName, int64_t conversationId, const std::string &id,
             const std::string &attempt, int64_t order, const std::string &nickname);
-        EchoMatch reconcileEcho(const std::string &serverName, const std::string &channel,
-            const std::string &attempt, const std::string &text, const std::string &verifiedSubmission = {});
+        EchoMatch reconcileEcho(const std::string &serverName, int64_t conversationId,
+            const std::string &attempt, const std::string &text, const SubmissionEchoLabel &label = {});
         void discardSubmissionEchoes(const std::string &serverName);
 
     private:
         std::string userId_;
-        struct Observer { std::string server_, channel_; std::function<void()> changed_; };
+        struct Observer { std::string server_; int64_t conversationId_; std::function<void()> changed_; };
         std::mutex observersLock_;
         uint64_t nextObserver_ = 0;
         std::map<uint64_t, Observer> observers_;

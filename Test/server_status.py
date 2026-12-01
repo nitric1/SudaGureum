@@ -96,15 +96,15 @@ def diagnostics(executable, directory, certs, browser_channel):
                            "Healthy server stopped sending")
                 failure = expect_status(cookie, original, "needs_attention", "nick")
                 peer.send("B while A needs attention")
-                eventually(lambda: "B while A needs attention" in request(path=f"/history?channel={channel}", cookie=cookie)[2],
+                eventually(lambda: "B while A needs attention" in request(path=f"/history?conversation={channel}", cookie=cookie)[2],
                            "Healthy server stopped collecting")
                 attempts = len(a.connections)
                 time.sleep(3.4)
                 check(len(a.connections) == attempts, "Exhausted nicknames caused an automatic retry")
                 no_keys([str(failure), *(request(path=path, cookie=cookie)[2] for path in
-                        ("/servers", "/unread", f"/history?channel={private}", f"/updates?channel={private}&after=0&revision=0"))],
+                        ("/servers", "/unread", f"/history?conversation={private}", f"/updates?conversation={private}&after=0&revision=0"))],
                         [a.secret])
-                check(not response_json(cookie, f"/updates?channel={channel}&after=0&revision=0")["gaps"],
+                check(not response_json(cookie, f"/updates?conversation={channel}&after=0&revision=0")["gaps"],
                       "A failure opened a gap on B")
             if browser_channel:
                 env = dict(os.environ, SUDA_TEST_USER=values["user_id"], SUDA_TEST_PASSWORD=PASSWORD)

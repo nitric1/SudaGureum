@@ -45,7 +45,7 @@ async function liveChanges(list, row, first, second) {
     await watchSocket(reader);
     const oldSnapshot = await lastFrame(list, 'account.open');
     try {
-        await reader.goto(origin + '/history?channel=' + second);
+        await reader.goto(origin + '/history?conversation=' + second);
         await reader.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
         await expect(row(second)).toHaveCount(0);
         await watchRows(list, second);
@@ -70,7 +70,7 @@ async function liveChanges(list, row, first, second) {
         await nextRead.release();
     }
     await expect(row(second)).toHaveCount(0);
-    await reader.goto(origin + '/history?channel=' + first);
+    await reader.goto(origin + '/history?conversation=' + first);
     await reader.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await expect(list.locator('#unread-list li')).toHaveCount(0);
     await expect(list.locator('#unread-empty')).toBeVisible();

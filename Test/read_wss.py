@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 
+from fixture_sql import connect_archive
 from account_wss import account_open
 from multiple_servers import Network, add_profile, join_dev
 from server_connections import checked_control
@@ -44,9 +45,9 @@ def read_case(executable, directory, certs):
                 b.send(b.connections[0], f":Peer!p@local PRIVMSG #dev :OtherNick read B {index}\r\n".encode())
             ping(a, conn, "Collector", "read-a-ready")
             ping(b, b.connections[0], "OtherNick", "read-b-ready")
-            with closing(sqlite3.connect(archive)) as db:
-                ids_a = [row[0] for row in db.execute("SELECT idx FROM Log WHERE serverName=? AND channel='#dev' ORDER BY idx", (first_server,))]
-                ids_b = [row[0] for row in db.execute("SELECT idx FROM Log WHERE serverName=? AND channel='#dev' ORDER BY idx", (second_server,))]
+            with closing(connect_archive(archive)) as db:
+                ids_a = [row[0] for row in db.execute("SELECT idx FROM Log WHERE conversationId IN (SELECT idx FROM Conversation WHERE serverName=? AND kind='channel' AND target='#dev') ORDER BY idx", (first_server,))]
+                ids_b = [row[0] for row in db.execute("SELECT idx FROM Log WHERE conversationId IN (SELECT idx FROM Conversation WHERE serverName=? AND kind='channel' AND target='#dev') ORDER BY idx", (second_server,))]
             client = Client(BASE, cookie, CONTEXT)
             try:
                 before = account_open(client)
@@ -61,22 +62,22 @@ def read_case(executable, directory, certs):
                 check(delayed["read_position"] == later["read_position"] and delayed["unread"] == "0", delayed)
                 check(delayed["unread_revision"] == later["unread_revision"], "Repeated read mutated revision")
                 current = account_open(client, "current")
-                unread = {row["channel"]: row for row in current["state"]["unread"]["channels"]}
+                unread = {row['conversation']: row for row in current["state"]["unread"]['conversations']}
                 check(unread[first]["count"] == "0" and unread[second]["count"] == "3", unread)
                 check(len(current["state"]["mentions"]["entries"]) == 3 and
-                      all(row["channel"] == second for row in current["state"]["mentions"]["entries"]), current)
-                for params, code in ((dict(server=second_server, channel=first, displayed=str(ids_a[0])), "conversation_not_found"),
-                                     (dict(server=first_server, channel=first, displayed=str(ids_b[-1])), "invalid_read_position"),
-                                     (dict(server=first_server, channel=first, displayed="0"), "invalid_request"),
-                                     (dict(server=first_server, channel=first, displayed=str(ids_a[-1]), unread_scope="forged"), "invalid_request")):
+                      all(row['conversation'] == second for row in current["state"]["mentions"]["entries"]), current)
+                for params, code in ((dict(server=second_server, conversation=first, displayed=str(ids_a[0])), "conversation_not_found"),
+                                     (dict(server=first_server, conversation=first, displayed=str(ids_b[-1])), "invalid_read_position"),
+                                     (dict(server=first_server, conversation=first, displayed="0"), "invalid_request"),
+                                     (dict(server=first_server, conversation=first, displayed=str(ids_a[-1]), unread_scope="forged"), "invalid_request")):
                     result = client.command("conversation.read", **params)
                     check(result["error"]["code"] == code, result)
                 saved = ids_a[-1]
                 sign_out(cookie)
                 for operation in ("conversation.read", "submission.send"):
                     try:
-                        params = dict(server=second_server, channel=second, displayed=str(ids_b[-1])) if operation == "conversation.read" else \
-                            dict(server=first_server, channel=first, id="f" * 32, text="revoked send")
+                        params = dict(server=second_server, conversation=second, displayed=str(ids_b[-1])) if operation == "conversation.read" else \
+                            dict(server=first_server, conversation=first, id="f" * 32, text="revoked send")
                         client.command(operation, **params)
                         raise AssertionError("Revoked mutation returned private data")
                     except (OSError, EOFError, ValueError):
@@ -86,10 +87,10 @@ def read_case(executable, directory, certs):
                     raise AssertionError("Revoked cookie reopened WSS")
                 except UpgradeRejected as rejected:
                     check(rejected.status == 401, rejected.status)
-                with closing(sqlite3.connect(archive)) as db:
-                    check(db.execute("SELECT readPosition FROM Channel WHERE idx=?", (first,)).fetchone()[0] == saved,
+                with closing(connect_archive(archive)) as db:
+                    check(db.execute('SELECT readPosition FROM Conversation WHERE idx=?', (first,)).fetchone()[0] == saved,
                           "Revocation moved saved read position")
-                    check(db.execute("SELECT readPosition FROM Channel WHERE idx=?", (second,)).fetchone()[0] == 0,
+                    check(db.execute('SELECT readPosition FROM Conversation WHERE idx=?', (second,)).fetchone()[0] == 0,
                           "Revocation cleared another channel")
                 check(not a.wire_messages() and not b.wire_messages(), "Revoked send reached IRC")
             finally:
@@ -132,9 +133,9 @@ def worked_example(executable, directory, certs):
                               ["offline API " + str(index) for index in range(53)], "Worked example lost paged resume")
             writes = [line for nick, line in irc.wire_messages() if nick == "Collector"]
             check(writes == ["PRIVMSG #send :Hello from the API example"], "Repeated worked example retransmitted saved attempt")
-            with closing(sqlite3.connect(archive)) as db:
+            with closing(connect_archive(archive)) as db:
                 latest = db.execute("SELECT max(idx) FROM Log").fetchone()[0]
-                read = db.execute("SELECT readPosition FROM Channel WHERE channel='#send'").fetchone()[0]
+                read = db.execute("SELECT readPosition FROM Conversation WHERE kind='channel' AND target='#send'").fetchone()[0]
                 check(latest == read, "Worked example did not acknowledge its displayed live end")
     print("PASS: published example over verified TLS, discovery/history/live reply/send lookup/read, 53-entry resume and saved-attempt rerun")
 

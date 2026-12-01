@@ -148,39 +148,39 @@ namespace SudaGureum
                 return;
             }
             const auto &server = conversation->server_;
-            const auto &record = conversation->channel_;
-            const auto &channel = record.channel_;
-            const auto selector = request.queries_.contains("channel") ? std::optional(record.id_) : std::nullopt;
+            const auto &record = conversation->record_;
+            const auto &channel = record.target_;
+            const auto selector = request.queries_.contains("conversation") ? std::optional(record.id_) : std::nullopt;
             const auto latestUrl = historyUrl(selector);
             int64_t beforeId = 0, messageId = 0;
-            if(!onlyParameters(request.queries_, {"channel", "before", "message"}) ||
+            if(!onlyParameters(request.queries_, {"conversation", "before", "message"}) ||
                 !positiveBoundary(request.queries_, "before", beforeId) || !positiveBoundary(request.queries_, "message", messageId) ||
                 (messageId && (!selector || beforeId)))
             {
                 feedbackResponse(response, templates, 400, "This history link is invalid.", latestUrl, "Refresh to latest"); return;
             }
             // Capture durable progress before rendering so WSS can continue from the HTTPS message boundary.
-            const auto initialRevision = user->archive().submissionChanges(server.name_, channel, 0, 0).revision_;
+            const auto initialRevision = user->archive().submissionChanges(server.name_, record.id_, 0, 0).revision_;
             const bool earlier = beforeId || messageId;
-            const auto latest = earlier ? user->archive().readRecentMessages(server.name_, channel, 1) : std::vector<LogLine>{};
+            const auto latest = earlier ? user->archive().readRecentMessages(server.name_, record.id_, 1) : std::vector<LogLine>{};
             // One extra matching row determines whether an earlier page exists.
             constexpr size_t pageSize = 100;
             std::vector<LogLine> messages;
             bool hasEarlier;
             if(messageId)
             {
-                auto passage = user->archive().readMessageContext(server.name_, channel, messageId, pageSize / 2, pageSize / 2);
+                auto passage = user->archive().readMessageContext(server.name_, record.id_, messageId, pageSize / 2, pageSize / 2);
                 if(!passage)
                 {
-                    feedbackResponse(response, templates, 404, "Message not found in this channel.", latestUrl, "Refresh to latest"); return;
+                    feedbackResponse(response, templates, 404, "Message not found in this conversation.", latestUrl, "Refresh to latest"); return;
                 }
                 messages = std::move(*passage);
                 hasEarlier = messages.size() > pageSize / 2 && messages[pageSize / 2].id_ == messageId;
             }
             else
             {
-                messages = beforeId ? user->archive().readEarlierMessages(server.name_, channel, beforeId, pageSize + 1) :
-                    user->archive().readRecentMessages(server.name_, channel, pageSize + 1);
+                messages = beforeId ? user->archive().readEarlierMessages(server.name_, record.id_, beforeId, pageSize + 1) :
+                    user->archive().readRecentMessages(server.name_, record.id_, pageSize + 1);
                 hasEarlier = messages.size() > pageSize;
             }
             if(hasEarlier) messages.erase(messages.begin());
@@ -189,30 +189,36 @@ namespace SudaGureum
             // Keep selected-channel fields out of the navigation partial's parent scope.
             auto selected = serverIdentityData(server, context);
             selected.set("user_id", context.userId());
-            selected.set("channel_id", std::to_string(record.id_));
-            selected.set("channel_name", channel);
+            selected.set("conversation_id", std::to_string(record.id_));
+            selected.set("conversation_target", channel);
+            selected.set("conversation_kind", record.kind_ == ConversationKind::Channel ? "channel" : "peer");
+            selected.set("is_channel", record.kind_ == ConversationKind::Channel);
+            selected.set("is_peer", record.kind_ == ConversationKind::Peer);
             selected.set("latest_url", latestUrl);
-            selected.set("composer_scope", context.userId() + ":" + server.name_ + ":" + channel);
-            const auto membership = membershipView(user->membershipInfo(server.name_, channel));
-            selected.set("membership_status", membership.status_);
-            selected.set("can_leave", membership.canLeave_);
-            selected.set("leave_label", membership.leaveLabel_);
-            selected.set("can_rejoin", membership.canRejoin_);
-            const auto topic = user->topicInfo(server.name_, channel);
-            selected.set("topic_state", topicState(topic));
-            selected.set("topic_revision", std::to_string(topic.revision_));
-            selected.set("topic_status", topicStatusText(topic));
-            selected.set("has_topic", topic.text_.has_value());
-            if(topic.text_) selected.set("topic_text", topic.text_->empty() ? "No topic is set." : *topic.text_);
-            const auto collection = user->collectionInfo(server.name_, channel);
-            selected.set("collection_cursor", std::to_string(collection.gaps_.empty() ? 0 : collection.gaps_.back().id_));
-            selected.set("collection_status", collectionStatusText(collection.state_));
-            selected.set("has_gaps", !collection.gaps_.empty());
-            TemplateData gaps(TemplateData::type::list);
-            for(const auto &gap : collection.gaps_) gaps.push_back(collectionGapData(gap, selector));
-            selected.set("gaps", gaps);
+            selected.set("collection_cursor", "0");
+            if(record.kind_ == ConversationKind::Channel)
+            {
+                const auto membership = membershipView(user->membershipInfo(server.name_, channel));
+                selected.set("membership_status", membership.status_);
+                selected.set("can_leave", membership.canLeave_);
+                selected.set("leave_label", membership.leaveLabel_);
+                selected.set("can_rejoin", membership.canRejoin_);
+                const auto topic = user->topicInfo(server.name_, channel);
+                selected.set("topic_state", topicState(topic));
+                selected.set("topic_revision", std::to_string(topic.revision_));
+                selected.set("topic_status", topicStatusText(topic));
+                selected.set("has_topic", topic.text_.has_value());
+                if(topic.text_) selected.set("topic_text", topic.text_->empty() ? "No topic is set." : *topic.text_);
+                const auto collection = user->collectionInfo(server.name_, record.id_);
+                selected.set("collection_cursor", std::to_string(collection.gaps_.empty() ? 0 : collection.gaps_.back().id_));
+                selected.set("collection_status", collectionStatusText(collection.state_));
+                selected.set("has_gaps", !collection.gaps_.empty());
+                TemplateData gaps(TemplateData::type::list);
+                for(const auto &gap : collection.gaps_) gaps.push_back(collectionGapData(gap, selector));
+                selected.set("gaps", gaps);
+            }
             selected.set("empty", messages.empty());
-            selected.set("empty_text", beforeId ? "No earlier messages." : "No messages have been received in this channel yet.");
+            selected.set("empty_text", beforeId ? "No earlier messages." : "No messages have been received in this conversation yet.");
             selected.set("cursor", std::to_string(cursor));
             selected.set("revision", std::to_string(initialRevision));
             selected.set("earlier", earlier ? "true" : "false");
@@ -220,7 +226,7 @@ namespace SudaGureum
             TemplateData rows(TemplateData::type::list);
             for(const auto &message : messages) rows.push_back(historyRowData(message));
             selected.set("messages", rows);
-            const auto attempts = user->recentSubmissions(server.name_, channel);
+            const auto attempts = user->recentSubmissions(server.name_, record.id_);
             selected.set("has_attempts", !attempts.empty());
             TemplateData recoveries(TemplateData::type::list);
             for(const auto &attempt : attempts)
@@ -252,12 +258,12 @@ namespace SudaGureum
             int64_t after = 0, revision = 0, collectionAfter = 0, knownThrough = 0, knownServers = 0;
             std::string pending;
             bool valid = request.queries_.contains("after") && request.queries_.contains("revision") &&
-                onlyParameters(request.queries_, {"channel", "after", "revision", "collection_after", "pending", "known_through", "known_servers"}) &&
+                onlyParameters(request.queries_, {"conversation", "after", "revision", "collection_after", "pending", "known_through", "known_servers"}) &&
                 knownBoundary(request.queries_, "known_through", knownThrough) &&
                 knownBoundary(request.queries_, "known_servers", knownServers);
             for(const auto &[key, value] : request.queries_)
             {
-                if(key == "channel" || key == "known_through" || key == "known_servers") continue;
+                if(key == "conversation" || key == "known_through" || key == "known_servers") continue;
                 if(key == "pending") { pending = value; valid = valid && Submission::validId(value); }
                 else if(key == "after" || key == "revision" || key == "collection_after")
                 {
@@ -276,13 +282,14 @@ namespace SudaGureum
                 const auto conversation = resolveJsonConversation(*user, request.queries_, response);
                 if(!conversation) return true;
                 const auto &server = conversation->server_;
-                const auto &channel = conversation->channel_.channel_;
+                const auto &record = conversation->record_;
+                const auto &channel = record.target_;
                 constexpr size_t pageSize = 100;
-                auto messages = user->archive().readLaterMessages(server.name_, channel, after, pageSize + 1);
+                auto messages = user->archive().readLaterMessages(server.name_, record.id_, after, pageSize + 1);
                 const auto more = messages.size() > pageSize;
                 if(more) messages.pop_back();
-                auto changes = user->submissionChanges(server.name_, channel, revision, pageSize);
-                const auto pendingResult = pending.empty() ? std::optional<Submission>{} : user->submission(server.name_, channel, pending);
+                auto changes = user->submissionChanges(server.name_, record.id_, revision, pageSize);
+                const auto pendingResult = pending.empty() ? std::optional<Submission>{} : user->submission(server.name_, record.id_, pending);
                 if(pendingResult)
                 {
                     auto found = std::ranges::find(changes.submissions_, pending, &Submission::id_);
@@ -292,10 +299,10 @@ namespace SudaGureum
                 rapidjson::StringBuffer buffer;
                 rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
                 json.StartObject();
-                json.Key("channel"); json.String(std::to_string(conversation->channel_.id_));
-                writeUnreadSnapshot(json, *user, context, user->archive().unreadCounts(), knownThrough, templates);
+                json.Key("conversation"); json.String(std::to_string(conversation->record_.id_));
+                writeUnreadSnapshot(json, *user, context, user->archive().unreadState(0), knownThrough, templates);
                 writeServerNames(json, *user, context, templates, knownServers);
-                json.Key("topic"); writeTopic(json, user->topicInfo(server.name_, channel));
+                if(record.kind_ == ConversationKind::Channel) { json.Key("topic"); writeTopic(json, user->topicInfo(server.name_, channel)); }
                 json.Key("messages"); json.StartArray();
                 for(const auto &message : messages)
                 {
@@ -312,27 +319,30 @@ namespace SudaGureum
                 { json.StartObject(); attempt.writeResult(json); json.EndObject(); }
                 json.EndArray();
                 json.Key("pending_missing"); json.Bool(!pending.empty() && !pendingResult);
-                json.Key("available"); json.Bool(user->sendAvailable(server.name_, channel));
-                json.Key("feedback"); json.String(user->sendFeedback(server.name_, channel));
-                const auto membership = membershipView(user->membershipInfo(server.name_, channel));
-                json.Key("membership_status"); json.String(membership.status_);
-                json.Key("join_retry"); json.Bool(membership.joinRetry_);
-                json.Key("can_leave"); json.Bool(membership.canLeave_);
-                json.Key("leave_label"); json.String(membership.leaveLabel_);
-                json.Key("can_rejoin"); json.Bool(membership.canRejoin_);
-                const auto collection = user->collectionInfo(server.name_, channel, collectionAfter);
-                json.Key("collection_status"); json.String(collectionStatusText(collection.state_));
-                json.Key("gaps"); json.StartArray();
-                for(const auto &gap : collection.gaps_)
+                json.Key("available"); json.Bool(user->sendAvailable(server.name_, record.id_));
+                json.Key("feedback"); json.String(user->sendFeedback(server.name_, record.id_));
+                if(record.kind_ == ConversationKind::Channel)
                 {
-                    json.StartObject(); json.Key("id"); json.String(std::to_string(gap.id_));
-                    json.Key("html"); json.String(templates.render("collection_gap", collectionGapData(gap,
-                        request.queries_.contains("channel") ? std::optional(conversation->channel_.id_) : std::nullopt)));
-                    json.EndObject();
+                    const auto membership = membershipView(user->membershipInfo(server.name_, channel));
+                    json.Key("membership_status"); json.String(membership.status_);
+                    json.Key("join_retry"); json.Bool(membership.joinRetry_);
+                    json.Key("can_leave"); json.Bool(membership.canLeave_);
+                    json.Key("leave_label"); json.String(membership.leaveLabel_);
+                    json.Key("can_rejoin"); json.Bool(membership.canRejoin_);
+                    const auto collection = user->collectionInfo(server.name_, record.id_, collectionAfter);
+                    json.Key("collection_status"); json.String(collectionStatusText(collection.state_));
+                    json.Key("gaps"); json.StartArray();
+                    for(const auto &gap : collection.gaps_)
+                    {
+                        json.StartObject(); json.Key("id"); json.String(std::to_string(gap.id_));
+                        json.Key("html"); json.String(templates.render("collection_gap", collectionGapData(gap,
+                            request.queries_.contains("conversation") ? std::optional(conversation->record_.id_) : std::nullopt)));
+                        json.EndObject();
+                    }
+                    json.EndArray();
+                    json.Key("collection_cursor"); json.String(std::to_string(collection.gaps_.empty() ? collectionAfter : collection.gaps_.back().id_));
+                    json.Key("collection_more"); json.Bool(collection.more_);
                 }
-                json.EndArray();
-                json.Key("collection_cursor"); json.String(std::to_string(collection.gaps_.empty() ? collectionAfter : collection.gaps_.back().id_));
-                json.Key("collection_more"); json.Bool(collection.more_);
                 json.Key("error"); json.String(""); json.EndObject();
                 jsonResponse(response, 200, {buffer.GetString(), buffer.GetSize()});
             }

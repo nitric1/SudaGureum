@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import tempfile
 
+from fixture_sql import connect_archive, seed_log
 from channel_part import state
 from channel_routing import response_json
 from channel_unread import acknowledge, row_id
@@ -73,10 +74,9 @@ def mention_case(executable, directory, browser_channel):
             a.echo = True
             own = send_message(cookie, token, first, "Collector: from the browser")
             eventually(lambda: response_json(cookie, own)["state"] == "sent", "Own send did not settle")
-            with closing(sqlite3.connect(archive)) as db, db:
+            with closing(connect_archive(archive)) as db, db:
                 foreign = 2**53 + 5
-                db.execute("INSERT INTO Log(idx,userId,serverName,channel,logTime,nickname,logType,message,mention)"
-                           " VALUES(?,'someone else',?,'#dev',1,'Peer',5,'foreign mention',1)", (foreign, original))
+                seed_log(db, foreign, 'someone else', original, '#dev', 1, 'Peer', 5, 'foreign mention', 1, 1)
             a.send(conn, b":local 005 Collector CASEMAPPING=rfc1459 :supported\r\n")
             b.send(b.connections[0], b":local 005 OtherNick CASEMAPPING=unknown :supported\r\n")
             a.send(conn, b":Collector!test@localhost PRIVMSG #dev :Collector: own echo\r\n"
@@ -84,7 +84,7 @@ def mention_case(executable, directory, browser_channel):
                          b":Peer!test@localhost NOTICE #dev :Collector: notice\r\n")
             sign_out(cookie)
             for path, denied in (("/mentions", 303), ("/mentions/updates", 401),
-                                 (f"/history?channel={first}&message={foreign}", 303)):
+                                 (f"/history?conversation={first}&message={foreign}", 303)):
                 status, _, body = request(path=path, cookie=cookie)
                 check(status == denied and "#dev" not in body, ("Revoked session", path, status))
             partial = '\x01ACTION waves <& "구름"> at Collector\x01'
@@ -94,7 +94,7 @@ def mention_case(executable, directory, browser_channel):
             peer_a.send(target_text)
             peer_a.send("context after")
             # Ensure this nickname was current when the first messages arrived.
-            with closing(sqlite3.connect(archive)) as db:
+            with closing(connect_archive(archive)) as db:
                 eventually(lambda: db.execute("SELECT 1 FROM Log WHERE message='context after'").fetchone(),
                            "Missing A messages")
             a.rename(conn, "New[Nick]")
@@ -110,7 +110,7 @@ def mention_case(executable, directory, browser_channel):
             for index in range(105):
                 peer_a.send(f"context line {index}")
             # Establish the older-page boundary after A's full stream, across independent IRC workers.
-            with closing(sqlite3.connect(archive)) as db:
+            with closing(connect_archive(archive)) as db:
                 eventually(lambda: db.execute("SELECT 1 FROM Log WHERE message='context line 104'").fetchone(),
                            "A's mention context did not commit before B's page boundary")
             peer_b.send("OtherNick: keep on B")
@@ -128,7 +128,7 @@ def mention_case(executable, directory, browser_channel):
                     check(label in listing, ("Missing disambiguated label", path, label))
             for cid, key in ((first, original), (second, other)):
                 label = f'<span data-server-label="{key}">{labels[cid]}</span>'
-                history = re.sub(r"\s+", " ", page(cookie, "/history?channel=" + cid))
+                history = re.sub(r"\s+", " ", page(cookie, "/history?conversation=" + cid))
                 check(f"<h2>{label} / #dev" in history and f"Send to #dev on {label}" in history,
                       "History or composer lost the profile identity")
             same_endpoint = dict(csrf=token, server=other, host=values["irc_host"], port=str(a.port), nickname="OtherNick")
@@ -162,15 +162,15 @@ def mention_case(executable, directory, browser_channel):
             b_mention = row_id(archive, "OtherNick: keep on B")
             for channel, mid, link, _ in saved:
                 owner = second if mid == b_mention else first
-                check(channel == owner and link == f"/history?channel={owner}&message={mid}#message-{mid}",
+                check(channel == owner and link == f"/history?conversation={owner}&message={mid}#message-{mid}",
                       "Mention link did not identify its original conversation and message")
             context = page(cookie, target_row[2].split("#")[0])
             check(f'id="message-{target}"' in context and "context before" in context and "context after" in context
                   and "context line 104" not in context and target_text not in context, "Anchor lost its context or escaping")
-            for path, status in ((f"/history?channel={second}&message={target}", 404),
-                                 (f"/history?channel={first}&message={foreign}", 404),
+            for path, status in ((f"/history?conversation={second}&message={target}", 404),
+                                 (f"/history?conversation={first}&message={foreign}", 404),
                                  (f"/history?message={target}", 400),
-                                 (f"/history?channel={first}&before=2&message={target}", 400),
+                                 (f"/history?conversation={first}&before=2&message={target}", 400),
                                  ("/mentions?before=0", 400), ("/mentions/updates?before=1&before=2", 400)):
                 check(request(path=path, cookie=cookie)[0] == status, ("Invalid reference accepted", path))
             check(unread(cookie)[first]["read_position"] == "0", "Opening a mention advanced the channel")

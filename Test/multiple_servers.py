@@ -11,6 +11,7 @@ import tempfile
 import threading
 import uuid
 
+from fixture_sql import connect_archive
 from channel_join import available, joined_id
 from channel_part import part, state
 from channel_routing import response_json, submit_to
@@ -61,9 +62,9 @@ def add_profile(cookie, token, port, archive):
     check(request("POST", "/server/add", fields)[0] == 401, "Signed-out add was accepted")
     status, headers, body = request("POST", "/server/add", fields, cookie)
     check(status == 303 and headers.get("Location") == "/servers", (status, body))
-    with closing(sqlite3.connect(archive)) as db:
-        key, desired = db.execute("SELECT serverName,desiredConnection FROM ChannelServer WHERE originalProfile=0").fetchone()
-        check(desired == 0 and not db.execute("SELECT 1 FROM Channel WHERE serverName=?", (key,)).fetchone(),
+    with closing(connect_archive(archive)) as db:
+        key, desired = db.execute('SELECT serverName,desiredConnection FROM ServerProfile WHERE originalProfile=0').fetchone()
+        check(desired == 0 and not db.execute("SELECT 1 FROM Conversation WHERE serverName=? AND kind='channel'", (key,)).fetchone(),
               "New profile was enabled or inherited channels")
     return key
 
@@ -75,11 +76,11 @@ def join_dev(cookie, token, server, key):
 def send_message(cookie, token, channel, text):
     ident = uuid.uuid4().hex
     check(submit_to(cookie, token, channel, ident, text) in (200, 202), "Message rejected")
-    return f"/submission?channel={channel}&id={ident}"
+    return f"/submission?conversation={channel}&id={ident}"
 
 
 def unread(cookie):
-    return {row["channel"]: row for row in response_json(cookie, "/unread")["channels"]}
+    return {row["conversation"]: row for row in response_json(cookie, "/unread")["conversations"]}
 
 
 def two_servers(executable, directory, certs, browser_channel):
@@ -122,13 +123,13 @@ def two_servers(executable, directory, certs, browser_channel):
             for peer, channel, text in ((peer_a, first, "only on A"), (peer_b, second, "only on B")):
                 set_topic(peer, "#dev", text)
                 peer.send(text)
-                eventually(lambda: text in request(path="/history?channel=" + channel, cookie=cookie)[2],
+                eventually(lambda: text in request(path="/history?conversation=" + channel, cookie=cookie)[2],
                            "Missing message in its channel")
                 check(response_json(cookie, updates(channel))["topic"]["text"] == text, "Topic routed incorrectly")
             entries = unread(cookie)
             check(entries[first]["unread"] == entries[second]["unread"] == "1", "Polling missed a server")
             snapshot = response_json(cookie, "/unread?known_through=" + first)
-            added_row = next(entry for entry in snapshot["channels"] if entry["channel"] == second)
+            added_row = next(entry for entry in snapshot["conversations"] if entry["conversation"] == second)
             check("Network B" in added_row["row_html"] and "#dev" in added_row["row_html"], "Missing navigation to B")
             known = response_json(cookie, "/unread?known_servers=2")["server_names"]
             check(len(known) == 2 and all("row_html" not in item and "join_html" not in item for item in known),
@@ -157,13 +158,13 @@ def two_servers(executable, directory, certs, browser_channel):
                 token = csrf(cookie)
                 for channel, own, other_text in ((first, "signed out on A", "signed out on B"),
                                                  (second, "signed out on B", "signed out on A")):
-                    history = request(path="/history?channel=" + channel, cookie=cookie)[2]
+                    history = request(path="/history?conversation=" + channel, cookie=cookie)[2]
                     check(own in history and other_text not in history, "Signed-out collection crossed networks")
 
             b.hold_feedback = True
             pending = send_message(cookie, token, second, "from B during stop")
             held = b.feedback.get(timeout=5)
-            check(request(path=pending.replace("channel=" + second, "channel=" + first), cookie=cookie)[0] == 404,
+            check(request(path=pending.replace("conversation=" + second, "conversation=" + first), cookie=cookie)[0] == 404,
                   "A could read B's submission")
             b_gaps = response_json(cookie, updates(second))["gaps"]
             checked_control(cookie, token, original, "stop")
@@ -175,7 +176,7 @@ def two_servers(executable, directory, certs, browser_channel):
             check(not any("from B during stop" in line for line in peer_a.transcript)
                   and not any("before adding B" in line for line in peer_b.transcript), "Send crossed networks")
             for channel, missing in ((first, "only on B"), (second, "only on A")):
-                page = request(path="/history?channel=" + channel, cookie=cookie)[2]
+                page = request(path="/history?conversation=" + channel, cookie=cookie)[2]
                 check(missing not in page and key_a not in page and key_b not in page, "Misrouted history or key")
             check(response_json(cookie, updates(first))["gaps"] and response_json(cookie, updates(second))["gaps"] == b_gaps,
                   "Stopping A misplaced a gap")
@@ -190,7 +191,7 @@ def two_servers(executable, directory, certs, browser_channel):
             sign_out(cookie)
             peer_b.send("B after sign-out")
             cookie = login(values)
-            eventually(lambda: "B after sign-out" in request(path="/history?channel=" + second, cookie=cookie)[2],
+            eventually(lambda: "B after sign-out" in request(path="/history?conversation=" + second, cookie=cookie)[2],
                        "Signed-out collection failed")
             check(len(a.connections) == a_connections, "Stopped A connected on restart")
             token = csrf(cookie)
@@ -198,8 +199,8 @@ def two_servers(executable, directory, certs, browser_channel):
             check(stopped["can_leave"] and stopped["leave_label"] == "Leave channel", "Stopped channel had no Leave control")
             check(part(cookie, token, first)[0] == 303, "Could not leave a channel on stopped A")
             state(cookie, first, "Archived")
-            with closing(sqlite3.connect(archive)) as db:
-                check(not db.execute("SELECT 1 FROM ChannelKey WHERE channelId=?", (first,)).fetchone(),
+            with closing(connect_archive(archive)) as db:
+                check(not db.execute('SELECT 1 FROM ChannelKey WHERE conversationId=?', (first,)).fetchone(),
                       "Leaving a stopped profile retained the channel key")
             check(len(a.connections) == a_connections and available(cookie, second), "Offline Leave disturbed a connection")
     print("PASS: independent server creation, keyed memberships, peers, history, topics, sends, unread and restart")

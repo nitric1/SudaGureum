@@ -9,6 +9,7 @@ import sqlite3
 import tempfile
 import time
 
+from fixture_sql import connect_archive, seed_gap, seed_log
 from stage1_integration import check
 from stage2_integration import eventually, ping, rows
 from stage3_auth import certificate, login, request, sign_out, web_server
@@ -166,14 +167,12 @@ def boundary_case(executable, directory, certificates):
         with web_server(executable, directory, irc, values) as conn:
             ping(irc, conn, "Collector", "before-boundary-fixture")
             now = int(time.time())
-            with closing(sqlite3.connect(archive)) as db:
-                db.execute("INSERT INTO Log(idx,userId,serverName,channel,logTime,nickname,logType,message) VALUES(?,?,?,?,?,?,?,?)", (2 ** 63 - 1, *key, now, "Sender", 5, "maximum ID message"))
+            with closing(connect_archive(archive)) as db:
+                seed_log(db, 2 ** 63 - 1, key[0], key[1], key[2], now, 'Sender', 5, 'maximum ID message', 1, 0)
                 for anchor in (0, 2 ** 63 - 1):
-                    db.execute("INSERT INTO CollectionGap (userId,serverName,channel,afterMessageId,stoppedAt,resumedAt,uncertainStart)"
-                               " VALUES(?,?,?,?,?,?,0)", (*key, anchor, now - 1, now))
+                    seed_gap(db, key[0], key[1], key[2], anchor, now - 1, now, 0, 0, None)
                 for changed in (("other", key[1], key[2]), (key[0], "other", key[2]), (key[0], key[1], "#other")):
-                    db.execute("INSERT INTO CollectionGap (userId,serverName,channel,afterMessageId,stoppedAt,resumedAt,uncertainStart)"
-                               " VALUES(?,?,?,?,?,?,0)", (*changed, 0, 946684800, 946684801))
+                    seed_gap(db, changed[0], changed[1], changed[2], 0, 946684800, 946684801, 0, 0, None)
                 db.commit()
             cookie = login(values)
             body = history(cookie, "Collecting messages.")
@@ -195,7 +194,7 @@ def unavailable_status_case(executable, directory, certificates):
     archive = Path(values["data_path"]) / "Archive.db"
     try:
         with web_server(executable, directory, irc, values) as conn:
-            with closing(sqlite3.connect(archive)) as db:
+            with closing(connect_archive(archive)) as db:
                 db.execute("CREATE TRIGGER block_state BEFORE UPDATE ON CollectionState"
                            " BEGIN SELECT RAISE(FAIL, 'injected collection-state failure'); END")
                 db.commit()
@@ -203,7 +202,7 @@ def unavailable_status_case(executable, directory, certificates):
             ping(irc, conn, "Collector", "after-unavailable-state")
             cookie = login(values)
             history(cookie, "Collection status is unavailable. Check the server logs.")
-            with closing(sqlite3.connect(archive)) as db:
+            with closing(connect_archive(archive)) as db:
                 db.execute("DROP TRIGGER block_state")
                 db.commit()
             receive(irc, conn, values, "after-state-recovery")
@@ -225,7 +224,7 @@ def delayed_gap_case(executable, directory, certificates):
             cookie = login(values)
             receive(irc, conn, values, "before")
             preceding = rows(archive)[-1][0]
-            with closing(sqlite3.connect(archive)) as db:
+            with closing(connect_archive(archive)) as db:
                 db.execute("CREATE TRIGGER block_gap BEFORE INSERT ON CollectionGap"
                            " BEGIN SELECT RAISE(FAIL, 'temporarily unavailable'); END")
                 db.commit()

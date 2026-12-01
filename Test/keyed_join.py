@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import uuid
 
+from fixture_sql import connect_archive
 from channel_join import JoinIrc, available, joined_id, membership
 from channel_routing import check_messages, response_json
 from stage1_integration import certificate, check
@@ -76,8 +77,8 @@ def entry_case(executable, directory, certs, browser_channel):
             eventually(lambda: "key" in membership(cookie, channel).lower(), "No channel key refusal")
             check(not available(cookie, channel), "An incorrect key enabled the composer")
             no_keys([membership(cookie, channel), request(path="/channels", cookie=cookie)[2],
-                     request(path="/history?channel=" + channel, cookie=cookie)[2],
-                     str(response_json(cookie, "/send-availability?channel=" + channel))], [wrong, correct])
+                     request(path="/history?conversation=" + channel, cookie=cookie)[2],
+                     str(response_json(cookie, "/send-availability?conversation=" + channel))], [wrong, correct])
             check(joined_id(post_key(cookie, token, "#private", correct)) == channel, "Correcting the key changed the ID")
             joined_id(post_key(cookie, token, "#private", correct))
             ping(irc, conn, "Collector", "waiting")
@@ -88,13 +89,13 @@ def entry_case(executable, directory, certs, browser_channel):
             irc.send(conn, f":Oper!p@localhost MODE #private +k {correct}\r\n".encode())
             ping(irc, conn, "Collector", "confirmed")
             check(available(cookie, channel), "Confirmed keyed membership unavailable")
-            no_keys([request(path="/history?channel=" + channel, cookie=cookie)[2],
-                     str(response_json(cookie, f"/updates?channel={channel}&after=0&revision=0"))], [wrong, correct])
+            no_keys([request(path="/history?conversation=" + channel, cookie=cookie)[2],
+                     str(response_json(cookie, f"/updates?conversation={channel}&after=0&revision=0"))], [wrong, correct])
             short_key = joined_id(post_key(cookie, token, "#short", "a"))
             eventually(lambda: available(cookie, short_key), "Short channel key failed")
             irc.send(conn, b":Pat!p@localhost PRIVMSG #private :an ordinary chat message\r\n")
             ping(irc, conn, "Collector", "unrelated-chat")
-            check_messages(cookie, "/history?channel=" + channel, ["an ordinary chat message"])
+            check_messages(cookie, "/history?conversation=" + channel, ["an ordinary chat message"])
             if browser_channel:
                 env = dict(os.environ, SUDA_TEST_USER=values["user_id"], SUDA_TEST_PASSWORD=PASSWORD,
                            SUDA_WRONG_KEY=wrong, SUDA_CORRECT_KEY=correct)
@@ -120,7 +121,7 @@ def restore_case(executable, directory, certs):
             rejected = joined_id(post_key(cookie, token, "#dev", old))
             eventually(lambda: "key" in membership(cookie, rejected).lower(), "Missing initial key refusal")
             archive = Path(values["data_path"]) / "Archive.db"
-            with closing(sqlite3.connect(archive)) as db, db:
+            with closing(connect_archive(archive)) as db, db:
                 for operation in ("INSERT", "UPDATE"):
                     db.execute(f"CREATE TRIGGER blocked_{operation} BEFORE {operation} ON ChannelKey"
                                " BEGIN SELECT RAISE(FAIL,'private storage unavailable'); END")
@@ -130,10 +131,10 @@ def restore_case(executable, directory, certs):
             ping(irc, conn, "Collector", "unsaved-key")
             check(len(irc.attempts) == previous and not any(line.startswith("#new") for line in irc.joins()),
                   "Storage failure sent a JOIN")
-            with closing(sqlite3.connect(archive)) as db, db:
-                check(db.execute("SELECT key FROM ChannelKey WHERE channelId=?", (rejected,)).fetchone() == (old,),
+            with closing(connect_archive(archive)) as db, db:
+                check(db.execute('SELECT key FROM ChannelKey WHERE conversationId=?', (rejected,)).fetchone() == (old,),
                       "Failed correction replaced the durable key")
-                check(db.execute("SELECT count(*) FROM Channel WHERE channel='#new'").fetchone() == (0,),
+                check(db.execute("SELECT count(*) FROM Conversation WHERE kind='channel' AND target='#new'").fetchone() == (0,),
                       "Failed key storage left an orphan membership")
                 for operation in ("INSERT", "UPDATE"):
                     db.execute(f"DROP TRIGGER blocked_{operation}")
@@ -161,7 +162,7 @@ def restore_case(executable, directory, certs):
             ping(irc, conn, "Collector", "read-after-restart")
             cookie = login(values)
             for name, _ in expected:
-                check_messages(cookie, "/history?channel=" + identities[name], [f"collected in {name}"])
+                check_messages(cookie, "/history?conversation=" + identities[name], [f"collected in {name}"])
         check_logs(directory, [old, dev, ops])
         archive.rename(directory / "previous-archive.db")
         previous = len(irc.attempts)

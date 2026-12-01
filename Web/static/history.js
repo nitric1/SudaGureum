@@ -2,7 +2,8 @@
 (() => {
   const form = document.getElementById('composer');
   if (!form) return;
-  const channel = form.elements.channel.value;
+  const conversation = form.elements.conversation.value, kind = form.dataset.kind;
+  const channel = kind === 'channel' ? conversation : null;
   const latestUrl = form.dataset.latest;
   const draft = document.getElementById('draft');
   const send = document.getElementById('send');
@@ -43,7 +44,8 @@
     queueRead();
   });
   if (following) window.scrollTo(0, document.documentElement.scrollHeight);
-  const storageKey = 'SudaGureumDraft:' + form.dataset.scope;
+  const draftKey = (server, kind, id) => 'SudaGureumDraft:0.9:' + JSON.stringify([form.dataset.account, server, kind, id]);
+  const storageKey = draftKey(form.dataset.server, kind, conversation);
   let pending = null, lastAttempt = null, revision = 0, stopped = false, available = false, posting = false;
   let selection = null, serverReady = false, controlPosting = false;
   let channelControlJoin = null, knownTopic = null;
@@ -85,12 +87,12 @@
     if (nicknames.length !== 1 || !validNick(nicknames[0])) throw new Error('Enter one valid nickname within the IRC byte limit.');
     return {operation: 'irc.nick', nickname: nicknames[0]};
   };
-  const validSend = (text, action) => text && !/[\0\r\n\x01]/.test(text) &&
-    new TextEncoder().encode('PRIVMSG ' + form.dataset.target + ' :' + text + '\r\n').length + (action ? 9 : 0) <= 512;
+  const validSend = (text, action, target = form.dataset.target) => text && !/[\0\r\n\x01]/.test(text) && !/[\uD800-\uDFFF]/u.test(text) &&
+    new TextEncoder().encode('PRIVMSG ' + target + ' :' + text + '\r\n').length + (action ? 9 : 0) <= 512;
   const recoverText = text => text.startsWith('\x01ACTION ') && text.endsWith('\x01') ? '/me ' + text.slice(8, -1) :
     text.startsWith('/') ? '/' + text : text;
   const validNick = text => {
-    if (!text || new TextEncoder().encode(text).length > 504 || /[\u0000-\u0020\u007f-\u009f]/u.test(text)) return false;
+    if (!text || /[\uD800-\uDFFF]/u.test(text) || new TextEncoder().encode(text).length > 504 || /[\u0000-\u0020\u007f-\u009f]/u.test(text)) return false;
     return Array.from(text).every((c, i) => c.codePointAt(0) >= 128 || /[A-Za-z\[\]\\`_^{|}]/.test(c) || i > 0 && /[0-9-]/.test(c));
   };
   const memberForCommand = nickname => {
@@ -107,10 +109,10 @@
     if (!member) throw new Error('Select a current channel member.');
     return {membership: snapshot.membership, member: member.member, nickname: member.nickname};
   };
-  let cursor = table.dataset.cursor, sendRevision = table.dataset.revision, collectionCursor = collection.dataset.cursor;
-  let topicRevision = topic.dataset.revision;
+  let cursor = table.dataset.cursor, sendRevision = table.dataset.revision, collectionCursor = collection?.dataset.cursor || '0';
+  let topicRevision = topic?.dataset.revision || '0';
   const gapList = document.getElementById('collection-gaps');
-  const gaps = new Map(Array.from(gapList.children, node => [node.dataset.gapId, node]));
+  const gaps = new Map(Array.from(gapList?.children || [], node => [node.dataset.gapId, node]));
   const compareIds = (a, b) => a.length - b.length || a.localeCompare(b);
   let lookingUp = false, lookupTimer = null, lookupFailures = 0;
   const checkSubmission = document.getElementById('check-submission');
@@ -143,7 +145,7 @@
   const updateSend = () => {
     const control = /^\/(?:nick|away)(?: |$)/i.test(draft.value);
     const localTopic = /^\/topic *$/i.test(draft.value), channelControl = /^\/(?:topic|mode|invite|kick)(?: |$)/i.test(draft.value);
-    send.disabled = stopped || controlPosting || !!pending || (localTopic ? false : channelControl ? !channelControlJoin || !selection :
+    send.disabled = stopped || controlPosting || !!pending || (localTopic ? kind !== 'channel' : channelControl ? !channelControlJoin || !selection :
       control ? !serverReady || !selection : !available);
     document.dispatchEvent(new CustomEvent('sudagureum:channel-controls'));
 
@@ -190,9 +192,9 @@
     let retryDelay = 0;
     const readEpoch = window.SudaLive.epoch;
     try {
-      const result = await window.SudaLive.request('conversation.read', {server: form.dataset.server, channel, displayed});
+      const result = await window.SudaLive.request('conversation.read', {server: form.dataset.server, conversation, displayed});
       if (stopped || readEpoch !== window.SudaLive.epoch || result.epoch !== readEpoch) return;
-      if (result.channel !== channel || compareIds(result.read_position, displayed) < 0)
+      if (result.server !== form.dataset.server || result.conversation !== conversation || compareIds(result.read_position, displayed) < 0)
         throw new Error('Reading progress was not confirmed.');
       if (compareIds(result.read_position, confirmedRead) > 0) confirmedRead = result.read_position;
       document.dispatchEvent(new CustomEvent('sudagureum:unread', {detail: {...result, unread_scope: document.getElementById('channel-list').dataset.unreadScope}}));
@@ -244,6 +246,7 @@
     recover.onclick = () => { draft.value = attempt.operation ? attempt.text : recoverText(attempt.text); ++revision; save(); draft.focus(); };
   };
   const settle = result => {
+    if (result.server !== form.dataset.server || result.conversation !== conversation) return;
     showAttempt(result);
     if (!pending || pending.id !== result.id || posting) return;
     const attempt = pending;
@@ -265,8 +268,8 @@
     button.addEventListener('click', async () => {
       const restoringRevision = revision, restoringSelection = selection;
       try {
-        const result = await window.SudaLive.request('submission.get', {server: form.dataset.server, channel, id: button.dataset.recoverId});
-        if (stopped || revision !== restoringRevision || selection !== restoringSelection) return;
+        const result = await window.SudaLive.request('submission.get', {server: form.dataset.server, conversation, id: button.dataset.recoverId});
+        if (stopped || revision !== restoringRevision || selection !== restoringSelection || result.server !== form.dataset.server || result.conversation !== conversation) return;
         draft.value = recoverText(result.text); ++revision; save(); draft.focus();
       } catch (error) { show(error.message); }
     });
@@ -274,12 +277,12 @@
   const lookupPending = async () => {
     clearTimeout(lookupTimer);
     if (stopped || posting || lookingUp || !pending) return;
-    const id = pending.id; lookingUp = true; checkSubmission.hidden = true;
+    const id = pending.id, generation = selection; lookingUp = true; checkSubmission.hidden = true;
     try {
-      const result = await window.SudaLive.request('submission.get', {server: form.dataset.server, channel, id});
-      if (!stopped) { lookupFailures = 0; settle(result); }
+      const result = await window.SudaLive.request('submission.get', {server: form.dataset.server, conversation, id});
+      if (!stopped && selection === generation) { lookupFailures = 0; settle(result); }
     } catch (error) {
-      if (!stopped && pending?.id === id) {
+      if (!stopped && selection === generation && pending?.id === id) {
         show(unknown + '. The submitted text is retained.');
         if (error.code === 'submission_not_found') { retainAttempt(pending); pending = null; save(); updateSend(); }
         else if (++lookupFailures < 3) lookupTimer = setTimeout(lookupPending, 1500 * 2 ** (lookupFailures - 1));
@@ -291,7 +294,7 @@
   };
   checkSubmission.onclick = () => { lookupFailures = 0; lookupPending(); };
   const requestChannelControl = async (operation, arguments_) => {
-    if (stopped || controlPosting || pending || !selection || !channelControlJoin)
+    if (kind !== 'channel' || stopped || controlPosting || pending || !selection || !channelControlJoin)
       throw new Error('This live channel is unavailable. Keep your text.');
     const generation = selection, join = channelControlJoin;
     controlPosting = true; updateSend();
@@ -304,7 +307,7 @@
     } finally { controlPosting = false; updateSend(); }
   };
   window.SudaChannelControls = Object.freeze({
-    get binding() { return !stopped && selection && channelControlJoin ? {server: form.dataset.server, channel, generation: selection, join: channelControlJoin} : null; },
+    get binding() { return kind === 'channel' && !stopped && selection && channelControlJoin ? {server: form.dataset.server, channel, generation: selection, join: channelControlJoin} : null; },
     get busy() { return controlPosting || !!pending; },
     get topic() { return knownTopic; },
     request: requestChannelControl
@@ -315,6 +318,9 @@
     let parsed;
     try { parsed = parseComposer(draft.value); }
     catch (error) { show(error.message); return; }
+    if (kind !== 'channel' && (parsed.operation === 'topic.local' || parsed.operation.startsWith('channel.'))) {
+      show('This command requires a channel conversation.'); return;
+    }
     if (parsed.operation === 'topic.local') {
       show(knownTopic === null ? 'No topic has been received from IRC.' : knownTopic || 'No topic is set.');
       return;
@@ -369,11 +375,11 @@
       show('Enter one nonempty line within the IRC byte limit, without protocol or CTCP delimiters.'); return;
     }
     const bytes = crypto.getRandomValues(new Uint8Array(16));
-    pending = {id: Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''), text: draft.value, payload: parsed.payload, operation: parsed.operation, revision};
+    pending = {server: form.dataset.server, conversation, kind, target: form.dataset.target, id: Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''), text: draft.value, payload: parsed.payload, operation: parsed.operation, revision};
     if (!save()) { pending = null; show('The attempt could not be saved in this tab. Keep your draft and retry.'); return; }
     posting = true; lookupFailures = 0; checkSubmission.hidden = true; save(); updateSend(); show('Sending…');
     try {
-      const result = await window.SudaLive.request(pending.operation || 'submission.send', {server: form.dataset.server, channel, id: pending.id, text: pending.payload ?? pending.text});
+      const result = await window.SudaLive.request(pending.operation || 'submission.send', {server: form.dataset.server, conversation, id: pending.id, text: pending.payload ?? pending.text});
       posting = false;
       if (!stopped) settle(result);
     } catch (error) {
@@ -413,7 +419,7 @@
       if (gap.after_message === '0') item.firstChild.textContent += 'Before the first archived message.';
       else {
         const link = node('a', 'Messages before this ' + (gap.reason === 'planned_absence' ? 'absence' : 'interruption'));
-        const query = {channel};
+        const query = {conversation};
         if (gap.after_message !== '9223372036854775807') query.before = String(BigInt(gap.after_message) + 1n);
         link.href = '/history?' + new URLSearchParams(query); item.append(link);
       }
@@ -423,23 +429,25 @@
   };
   let received = cursor;
   const applyConversation = result => {
-    if (stopped || result.channel !== channel || result.server !== form.dataset.server) return;
+    if (stopped || result.conversation !== conversation || result.kind !== kind || result.server !== form.dataset.server) return;
     selection = result.generation;
     const followAtApply = following && atLiveEnd(), position = followAtApply ? null : capturePosition();
     const state = result.state;
     channelControlJoin = state.controls?.available && typeof state.controls.join === 'string' ? state.controls.join : null;
-    knownTopic = state.topic.text;
+    knownTopic = kind === 'channel' ? state.topic.text : null;
     if (result.history === 'recent') {
       // A vanished boundary explicitly replaces recent history; an older HTTPS passage stays readable.
       if (!earlier) { table.tBodies[0].replaceChildren(); rows.clear(); }
       received = '0';
       recovering = false; recoveredIncoming = 0;
     }
-    topic.dataset.state = state.topic.state; topic.dataset.revision = state.topic.revision;
-    document.getElementById('topic-status').textContent = state.topic.state === 'current' ? 'Current topic.' :
-      state.topic.state === 'last_known' ? 'Last known topic.' : 'Waiting for topic from IRC.';
-    const topicText = document.getElementById('topic-text'); topicText.hidden = state.topic.text === null;
-    topicText.textContent = state.topic.text === null ? '' : state.topic.text || 'No topic is set.';
+    if (kind === 'channel' && topic) {
+      topic.dataset.state = state.topic.state; topic.dataset.revision = state.topic.revision;
+      document.getElementById('topic-status').textContent = state.topic.state === 'current' ? 'Current topic.' :
+        state.topic.state === 'last_known' ? 'Last known topic.' : 'Waiting for topic from IRC.';
+      const topicText = document.getElementById('topic-text'); topicText.hidden = state.topic.text === null;
+      topicText.textContent = state.topic.text === null ? '' : state.topic.text || 'No topic is set.';
+    }
     let arrived = 0;
     for (const message of result.entries) {
       const isNew = compareIds(message.id, received) > 0;
@@ -449,27 +457,31 @@
       }
       if (isNew) received = message.id;
     }
-    const collectionText = {waiting: 'Waiting to join the channel for the first time.', collecting: 'Collecting messages.',
-      interrupted: 'Collection stopped. Waiting to rejoin the channel.', absent: 'Collection is paused by choice.',
-      unknown: 'Collection status is unavailable. Check the server logs.'};
-    document.getElementById('collection-status').textContent = collectionText[state.collection.state];
-    const membership = state.membership;
-    const labels = {joined: 'Joined', refused: 'Join refused: ' + membership.reason, leaving: 'Leaving', archived: 'Archived', stopped: 'Server stopped'};
-    document.getElementById('membership-status').textContent = labels[membership.state] ||
-      (membership.reason ? 'Joining: ' + membership.reason + ' Retrying automatically.' : 'Joining');
-    const leave = document.getElementById('leave-channel');
-    if (leave) {
-      leave.hidden = !['joined', 'joining', 'refused', 'stopped'].includes(membership.state);
-      leave.querySelector('button').textContent = ['joined', 'stopped'].includes(membership.state) ? 'Leave channel' : 'Cancel join';
+    if (kind === 'channel' && collection) {
+      const collectionText = {waiting: 'Waiting to join the channel for the first time.', collecting: 'Collecting messages.',
+        interrupted: 'Collection stopped. Waiting to rejoin the channel.', absent: 'Collection is paused by choice.',
+        unknown: 'Collection status is unavailable. Check the server logs.'};
+      document.getElementById('collection-status').textContent = collectionText[state.collection.state];
+      const membership = state.membership;
+      const labels = {joined: 'Joined', refused: 'Join refused: ' + membership.reason, leaving: 'Leaving', archived: 'Archived', stopped: 'Server stopped'};
+      document.getElementById('membership-status').textContent = labels[membership.state] ||
+        (membership.reason ? 'Joining: ' + membership.reason + ' Retrying automatically.' : 'Joining');
+      const leave = document.getElementById('leave-channel');
+      if (leave) {
+        leave.hidden = !['joined', 'joining', 'refused', 'stopped'].includes(membership.state);
+        leave.querySelector('button').textContent = ['joined', 'stopped'].includes(membership.state) ? 'Leave channel' : 'Cancel join';
     }
     const rejoin = document.getElementById('rejoin-channel'); if (rejoin) rejoin.hidden = membership.state !== 'archived';
     if (result.reset === 'durable_position_unavailable') { gapList.replaceChildren(); gaps.clear(); }
     for (const gap of state.collection.gaps) renderGap(gap);
-    available = state.send.available;
+    }
+    available = kind === 'channel' && state.send.available;
     channelFeedback.textContent = state.send.feedback;
-    availability.textContent = available ? 'Ready to send.' : 'Waiting for confirmed channel entry. Your draft remains editable.';
+    availability.textContent = available ? 'Ready to send.' : kind === 'channel' ?
+      'Waiting for confirmed channel entry. Your draft remains editable.' :
+      'Private history is read-only in this stage. Your draft remains editable.';
     for (const attempt of state.submissions.changes)
-      settle({...attempt, state: attempt.state === 'awaiting_feedback' ? 'sent' : attempt.state,
+      settle({...attempt, server: form.dataset.server, conversation, state: attempt.state === 'awaiting_feedback' ? 'sent' : attempt.state,
         feedback_pending: attempt.state === 'awaiting_feedback', detail: attempt.error});
     cursor = result.position.message; table.dataset.cursor = cursor; liveCaughtUp = !result.more;
     if (followAtApply) { following = true; unread = 0; window.scrollTo(0, document.documentElement.scrollHeight); }
@@ -494,8 +506,8 @@
     if (pending) show(unknown + '. The submitted text is retained.');
   });
   document.addEventListener('sudagureum:connected', () => lookupPending());
-  window.SudaLive.subscribe('conversation', {server: form.dataset.server, channel}, applyConversation,
-    {server: form.dataset.server, channel, epoch: 'https', message: cursor, submission: sendRevision, gap: collectionCursor, send: '0'});
+  window.SudaLive.subscribe('conversation', {server: form.dataset.server, conversation}, applyConversation,
+    {server: form.dataset.server, conversation, epoch: 'https', message: cursor, submission: sendRevision, gap: collectionCursor, send: '0'});
   window.addEventListener('online', () => queueRead());
   window.addEventListener('resize', () => queueRead());
   document.addEventListener('visibilitychange', () => queueRead());
@@ -608,7 +620,8 @@
   };
   document.addEventListener('sudagureum:conversation-scope', reset);
   document.addEventListener('sudagureum:conversation', event => {
-    const data = event.detail;
+    if (event.detail.kind !== 'channel') return;
+    const data = {...event.detail, channel: event.detail.conversation};
     if (!scope || !matches(data)) {
       ++version; scope = {server: data.server, channel: data.channel, generation: data.generation};
       clear('loading'); refresh();
@@ -640,7 +653,7 @@
 (() => {
   const form = document.getElementById('composer'), draft = document.getElementById('draft');
   const chooser = document.getElementById('nickname-completion');
-  if (!form || !draft || !chooser) return;
+  if (!form || !draft || !chooser || form.dataset.kind !== 'channel') return;
   const list = document.getElementById('nickname-options');
   const status = document.getElementById('nickname-completion-status');
   let choice = null, confirmation = null, enterHeld = false, composing = false;
@@ -651,7 +664,7 @@
   const roster = () => {
     const source = window.SudaRoster, snapshot = source?.snapshot;
     return source?.current && snapshot?.state === 'ready' && snapshot.server === form.dataset.server &&
-      snapshot.channel === form.elements.channel.value ? snapshot : null;
+      snapshot.channel === form.elements.conversation.value ? snapshot : null;
   };
   const fold = (text, mapping) => {
     if (!['ascii', 'rfc1459', 'rfc1459-strict', 'strict-rfc1459'].includes(mapping)) return text;

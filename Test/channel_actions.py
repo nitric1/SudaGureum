@@ -7,7 +7,7 @@ from channel_controls_peer import ControlledChannelIrc
 from stage1_integration import check
 from stage3_auth import login, web_server
 from stage3_history import prepare
-from wss_client import Client
+from wss_client import channel_conversations, conversation_scope, Client
 
 
 def run(executable, directory, certificates, kind="role", labels=False):
@@ -18,8 +18,8 @@ def run(executable, directory, certificates, kind="role", labels=False):
             with closing(Client("https://localhost:44444", cookie, ssl._create_unverified_context())) as client:
                 client.socket.settimeout(12)
                 selected = client.command("catalog.list")["data"]["servers"][0]
-                scope = dict(server=selected["key"], channel=selected["channels"][0]["id"], generation="actions")
-                opened = client.command("conversation.open", **scope)
+                scope = dict(server=selected["key"], channel=channel_conversations(selected)[0]["id"], generation="actions")
+                opened = client.command("conversation.open", **conversation_scope(scope))
                 controls = opened["data"]["state"]["controls"]
                 check(controls["available"] and controls["join"], controls)
                 binding = Binding(scope, controls["join"])

@@ -19,7 +19,7 @@ from server_connections import checked_control
 from stage3_history import prepare
 from stage3_setup import PASSWORD
 from submission_wss import BASE, CONTEXT, catalog, settled
-from wss_client import Client
+from wss_client import channel_conversations, Client
 
 
 class CommandIrc(SendingIrc):
@@ -138,9 +138,9 @@ class CommandIrc(SendingIrc):
 
 def open_view(client, generation="commands"):
     servers = client.command("catalog.list")["data"]["servers"]
-    selected = next(server for server in servers if server["channels"])
-    server, channel = selected["key"], selected["channels"][0]["id"]
-    result = client.command("conversation.open", server=server, channel=channel, generation=generation)
+    selected = next(server for server in servers if channel_conversations(server))
+    server, channel = selected["key"], channel_conversations(selected)[0]["id"]
+    result = client.command("conversation.open", server=server, conversation=channel, generation=generation)
     check(result["type"] == "result", result)
     return server, channel
 

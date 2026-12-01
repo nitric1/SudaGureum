@@ -36,10 +36,10 @@ async function run() {
         await reader.locator('#send').click();
         await expect.poll(() => reader.evaluate(() => window.socketProbe.requests.some(r => r.op === 'submission.send'))).toBe(true);
         const id = await reader.evaluate(() => window.socketProbe.requests.find(r => r.op === 'submission.send').params.id);
-        const outcome = async () => (await context.request.get(origin + '/submission?channel=' + channel + '&id=' + id)).json();
+        const outcome = async () => (await context.request.get(origin + '/submission?conversation=' + channel + '&id=' + id)).json();
         const position = async () => {
             const snapshot = await (await context.request.get(origin + '/unread')).json();
-            return snapshot.channels.find(row => row.channel === channel).read_position;
+            return snapshot.conversations.find(row => row.conversation === channel).read_position;
         };
         await expect.poll(async () => (await outcome()).feedback_pending).toBe(true);
         await reader.locator('#draft').fill('next reply');

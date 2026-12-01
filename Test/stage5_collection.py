@@ -12,9 +12,10 @@ import tempfile
 import threading
 import time
 
+from fixture_sql import connect_archive, seed_config, seed_log
 from archive_schema import current_archive_schema
 from stage1_integration import check, launch, signal_child, write_config
-from stage2_integration import MappingIrc, eventually, ping, rows, settings
+from stage2_integration import MappingIrc, eventually, ping, rows, saved_channel_id, settings
 from stage3_auth import certificate, web_server
 from stage3_setup import PASSWORD, setup
 
@@ -100,11 +101,10 @@ def prepare(executable, directory, irc, certificates, channel="#collection"):
 
 
 def snapshot(values):
-    with closing(sqlite3.connect(Path(values["data_path"]) / "Archive.db")) as db:
+    with closing(connect_archive(Path(values["data_path"]) / "Archive.db")) as db:
         key = (values["user_id"], values["irc_server_name"], values["irc_channel"])
-        state = db.execute("SELECT state FROM CollectionState WHERE userId=? AND serverName=? AND channel=?", key).fetchone()
-        gaps = db.execute("SELECT idx,afterMessageId,stoppedAt,resumedAt,uncertainStart FROM CollectionGap"
-                          " WHERE userId=? AND serverName=? AND channel=? ORDER BY idx", key).fetchall()
+        state = db.execute("SELECT state FROM CollectionState WHERE conversationId=(SELECT idx FROM Conversation WHERE userId=? AND serverName=? AND kind='channel' AND target=?)", key).fetchone()
+        gaps = db.execute("SELECT idx,afterMessageId,stoppedAt,resumedAt,uncertainStart FROM CollectionGap WHERE conversationId=(SELECT idx FROM Conversation WHERE userId=? AND serverName=? AND kind='channel' AND target=?) ORDER BY idx", key).fetchall()
     return (state[0] if state else 0), gaps
 
 
@@ -152,10 +152,10 @@ def lifecycle_case(executable, reader, directory, certificates):
     values = prepare(executable, directory, irc, certificates)
     archive = Path(values["data_path"]) / "Archive.db"
     # Keep a preexisting 64-bit message ID as the collection boundary.
-    with closing(sqlite3.connect(archive)) as db:
+    with closing(connect_archive(archive)) as db:
         db.executescript(current_archive_schema())
-        db.execute("INSERT INTO Log(idx,userId,serverName,channel,logTime,nickname,logType,message) VALUES(?,?,?,?,?,?,?,?)", (2 ** 31 + 7, values["user_id"],
-                   values["irc_server_name"], values["irc_channel"], int(time.time()) - 60, "Earlier", 5, "legacy message"))
+        seed_config(db, values)
+        seed_log(db, 2 ** 31 + 7, values['user_id'], values['irc_server_name'], values['irc_channel'], int(time.time()) - 60, 'Earlier', 5, 'legacy message', 1, 0)
         db.commit()
     legacy = rows(archive)
     try:
@@ -195,7 +195,7 @@ def lifecycle_case(executable, reader, directory, certificates):
         state, gaps = snapshot(values)
         check(state == 2 and len(gaps) == 2 and gaps[1][1] == after[-1][0] and gaps[1][3] is None,
               "Clean shutdown did not retain the off-time boundary")
-        result = subprocess.run([str(reader), values["user_id"], values["irc_server_name"], values["irc_channel"]],
+        result = subprocess.run([str(reader), values["user_id"], values["irc_server_name"], saved_channel_id(values)],
                                 cwd=archive.parent.parent, capture_output=True, timeout=8)
         check(result.returncode == 0, result.stderr.decode(errors="replace"))
         parsed = json.loads(result.stdout.decode())

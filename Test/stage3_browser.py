@@ -13,6 +13,7 @@ import tempfile
 import time
 import uuid
 
+from fixture_sql import connect_archive, seed_config, seed_gap, seed_logs
 from archive_schema import current_archive_schema
 from stage1_integration import check
 from stage1_send import Peer, SendingIrc
@@ -40,12 +41,11 @@ def seeded_archive(archive, values):
     stamp = int(time.time()) - 3600
     first = 2**53 + 1
     archive.parent.mkdir(exist_ok=True)
-    with closing(sqlite3.connect(archive)) as db:
+    with closing(connect_archive(archive)) as db:
         db.executescript(current_archive_schema())
-        db.executemany('INSERT INTO Log(idx,userId,serverName,channel,logTime,nickname,logType,message) VALUES(?,?,?,?,?,?,5,?)',
-                       ((first + 3*i, *key, stamp, 'Reader', f'prior {i:03}') for i in range(225)))
-        db.execute('INSERT INTO CollectionGap(userId,serverName,channel,afterMessageId,stoppedAt,'
-                   'resumedAt,uncertainStart) VALUES(?,?,?,?,?,?,0)', (*key, first + 42, stamp, stamp + 20))
+        seed_config(db, values)
+        seed_logs(db, ((first + 3 * i, key[0], key[1], key[2], stamp, 'Reader', 5, f'prior {i:03}', 1, 0) for i in range(225)))
+        seed_gap(db, key[0], key[1], key[2], first + 42, stamp, stamp + 20, 0, 0, None)
         db.commit()
 
 
@@ -62,7 +62,7 @@ def browser(mode, irc, peer, values, archive, channel, heading_color):
                 if command == 'messages':
                     for message in args:
                         peer.send(message)
-                    with closing(sqlite3.connect(archive)) as db:
+                    with closing(connect_archive(archive)) as db:
                         eventually(lambda: db.execute('SELECT 1 FROM Log WHERE message=?', (args[-1],)).fetchone(),
                                    'Peer message missing from archive')
                 elif command == 'receipt':

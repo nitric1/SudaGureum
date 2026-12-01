@@ -13,7 +13,7 @@ const origin = 'https://localhost:44444';
 const channel = process.env.SUDA_CHANNEL;
 const baseline = process.env.SUDA_BASELINE;
 const unread = page => page.locator('[data-unread-channel="' + channel + '"]');
-const history = origin + '/history?channel=' + channel;
+const history = origin + '/history?conversation=' + channel;
 
 async function fixture(command, ...args) {
     console.log(JSON.stringify([command, ...args]));

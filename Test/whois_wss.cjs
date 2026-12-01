@@ -17,7 +17,7 @@ async function fixture(command, ...args) {
     const first = await context.newPage(), second = await context.newPage();
     for (const page of [first, second]) {
       await watchSocket(page);
-      await page.goto('https://localhost:44444/history?channel=' + process.env.SUDA_TEST_CHANNEL);
+      await page.goto('https://localhost:44444/history?conversation=' + process.env.SUDA_TEST_CHANNEL);
       await page.waitForFunction(() => window.SudaRoster?.current);
       await expect(page.locator('.member-whois')).toHaveCount(3);
     }

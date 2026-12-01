@@ -42,11 +42,11 @@ namespace SudaGureum
         json.Key("archive_id"); if(archiveId_) json.String(std::to_string(*archiveId_)); else json.Null();
     }
 
-    uint64_t Archive::observe(std::string server, std::string channel, std::function<void()> changed)
+    uint64_t Archive::observe(std::string server, int64_t conversationId, std::function<void()> changed)
     {
         std::lock_guard<std::mutex> lock(observersLock_);
         const auto id = ++nextObserver_;
-        observers_.emplace(id, Observer{std::move(server), std::move(channel), std::move(changed)});
+        observers_.emplace(id, Observer{std::move(server), conversationId, std::move(changed)});
         return id;
     }
 
@@ -56,13 +56,13 @@ namespace SudaGureum
         observers_.erase(observer);
     }
 
-    void Archive::publish(const std::string &server, const std::string &channel)
+    void Archive::publish(const std::string &server, int64_t conversationId)
     {
         std::vector<std::function<void()>> callbacks;
         {
             std::lock_guard<std::mutex> lock(observersLock_);
             for(const auto &[id, observer] : observers_)
-                if(observer.server_.empty() || (observer.server_ == server && (channel.empty() || observer.channel_ == channel)))
+                if(observer.server_.empty() || (observer.server_ == server && (!conversationId || observer.conversationId_ == conversationId)))
                     callbacks.push_back(observer.changed_);
         }
         for(const auto &callback : callbacks) callback();
@@ -71,6 +71,18 @@ namespace SudaGureum
     Archive::Archive(std::string userId)
         : userId_(std::move(userId))
     {
+    }
+
+
+    std::optional<ConversationRecord> Archive::conversation(const std::string &serverName, int64_t conversationId,
+        std::optional<ConversationKind> expectedKind)
+    {
+        return ArchiveDB::instance().conversation(userId_, serverName, conversationId, expectedKind);
+    }
+
+    std::vector<ConversationRecord> Archive::conversations()
+    {
+        return ArchiveDB::instance().conversations(userId_);
     }
 
     ChannelCatalog Archive::loadChannels(const std::string &serverName)
@@ -123,73 +135,73 @@ namespace SudaGureum
     }
 
     // [begin, end)
-    std::vector<LogLine> Archive::read(const std::string &serverName, const std::string &channel,
+    std::vector<LogLine> Archive::read(const std::string &serverName, int64_t conversationId,
         std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end)
     {
-        return ArchiveDB::instance().fetchLogs(userId_, serverName, channel, begin, end);
+        return ArchiveDB::instance().fetchLogs(userId_, serverName, conversationId, begin, end);
     }
 
     // [end - lines, end] if includeEnd, [end - lines, end) otherwise
-    std::vector<LogLine> Archive::read(const std::string &serverName, const std::string &channel,
+    std::vector<LogLine> Archive::read(const std::string &serverName, int64_t conversationId,
         std::chrono::system_clock::time_point end, size_t lines, bool includeEnd)
     {
-        return ArchiveDB::instance().fetchLogs(userId_, serverName, channel, end, lines, includeEnd);
+        return ArchiveDB::instance().fetchLogs(userId_, serverName, conversationId, end, lines, includeEnd);
     }
 
-    std::optional<int64_t> Archive::insert(const std::string &serverName, const std::string &channel,
+    std::optional<int64_t> Archive::insert(const std::string &serverName, int64_t conversationId,
         const LogLine &logLine)
     {
-        auto id = ArchiveDB::instance().insertLog(userId_, serverName, channel, logLine);
-        if(id) publish(serverName, channel);
+        auto id = ArchiveDB::instance().insertLog(userId_, serverName, conversationId, logLine);
+        if(id) publish(serverName, conversationId);
         return id;
     }
 
-    std::vector<LogLine> Archive::readRecentMessages(const std::string &serverName, const std::string &channel, size_t lines)
+    std::vector<LogLine> Archive::readRecentMessages(const std::string &serverName, int64_t conversationId, size_t lines)
     {
-        return ArchiveDB::instance().fetchMessages(userId_, serverName, channel, lines);
+        return ArchiveDB::instance().fetchMessages(userId_, serverName, conversationId, lines);
     }
 
-    std::vector<LogLine> Archive::readEarlierMessages(const std::string &serverName, const std::string &channel,
+    std::vector<LogLine> Archive::readEarlierMessages(const std::string &serverName, int64_t conversationId,
         int64_t beforeId, size_t lines)
     {
-        return ArchiveDB::instance().fetchMessages(userId_, serverName, channel, lines, beforeId);
+        return ArchiveDB::instance().fetchMessages(userId_, serverName, conversationId, lines, beforeId);
     }
 
-    void Archive::updateCollection(const std::string &serverName, const std::string &channel,
+    void Archive::updateCollection(const std::string &serverName, int64_t conversationId,
         const CollectionTransition &transition)
     {
-        ArchiveDB::instance().updateCollection(userId_, serverName, channel, transition);
-        publish(serverName, channel);
+        ArchiveDB::instance().updateCollection(userId_, serverName, conversationId, transition);
+        publish(serverName, conversationId);
     }
 
-    std::vector<LogLine> Archive::readLaterMessages(const std::string &serverName, const std::string &channel,
+    std::vector<LogLine> Archive::readLaterMessages(const std::string &serverName, int64_t conversationId,
         int64_t afterId, size_t lines)
     {
-        return ArchiveDB::instance().fetchMessages(userId_, serverName, channel, lines, std::nullopt, afterId);
+        return ArchiveDB::instance().fetchMessages(userId_, serverName, conversationId, lines, std::nullopt, afterId);
     }
 
-    std::optional<std::vector<LogLine>> Archive::readMessageContext(const std::string &serverName, const std::string &channel,
+    std::optional<std::vector<LogLine>> Archive::readMessageContext(const std::string &serverName, int64_t conversationId,
         int64_t messageId, size_t beforeLines, size_t afterLines)
     {
-        return ArchiveDB::instance().fetchMessageContext(userId_, serverName, channel, messageId, beforeLines, afterLines);
+        return ArchiveDB::instance().fetchMessageContext(userId_, serverName, conversationId, messageId, beforeLines, afterLines);
     }
 
-    SubmissionChanges Archive::submissionChanges(const std::string &serverName, const std::string &channel,
+    SubmissionChanges Archive::submissionChanges(const std::string &serverName, int64_t conversationId,
         int64_t after, size_t lines)
     {
-        return ArchiveDB::instance().submissionChanges(userId_, serverName, channel, after, lines);
+        return ArchiveDB::instance().submissionChanges(userId_, serverName, conversationId, after, lines);
     }
 
-    CollectionInfo Archive::collectionInfo(const std::string &serverName, const std::string &channel, std::optional<int64_t> afterGapId, bool recent)
+    CollectionInfo Archive::collectionInfo(const std::string &serverName, int64_t conversationId, std::optional<int64_t> afterGapId, bool recent)
     {
-        return ArchiveDB::instance().collectionInfo(userId_, serverName, channel, afterGapId, recent);
+        return ArchiveDB::instance().collectionInfo(userId_, serverName, conversationId, afterGapId, recent);
     }
 
-    SubmissionReservation Archive::reserveSubmission(const std::string &serverName, const std::string &channel,
+    SubmissionReservation Archive::reserveSubmission(const std::string &serverName, int64_t conversationId,
         const std::string &id, const std::string &text)
     {
-        auto result = ArchiveDB::instance().reserveSubmission(userId_, serverName, channel, id, text);
-        if(result.created_) publish(serverName, channel);
+        auto result = ArchiveDB::instance().reserveSubmission(userId_, serverName, conversationId, id, text);
+        if(result.created_) publish(serverName, conversationId);
         return result;
     }
 
@@ -198,39 +210,37 @@ namespace SudaGureum
         ArchiveDB::instance().recoverSubmissions(userId_);
     }
 
-    std::optional<Submission> Archive::submission(const std::string &serverName, const std::string &channel, const std::string &id)
+    std::optional<Submission> Archive::submission(const std::string &serverName, int64_t conversationId, const std::string &id)
     {
-        return ArchiveDB::instance().submission(userId_, serverName, channel, id);
+        return ArchiveDB::instance().submission(userId_, serverName, conversationId, id);
     }
 
-    std::vector<Submission> Archive::recentSubmissions(const std::string &serverName, const std::string &channel)
+    std::vector<Submission> Archive::recentSubmissions(const std::string &serverName, int64_t conversationId)
     {
-        return ArchiveDB::instance().recentSubmissions(userId_, serverName, channel);
+        return ArchiveDB::instance().recentSubmissions(userId_, serverName, conversationId);
     }
 
-    std::optional<int64_t> Archive::finishSubmission(const std::string &serverName, const std::string &channel, const std::string &id,
+    std::optional<int64_t> Archive::finishSubmission(const std::string &serverName, int64_t conversationId, const std::string &id,
         Submission::State state, const std::string &nickname, const std::string &error)
     {
-        auto result = ArchiveDB::instance().finishSubmission(userId_, serverName, channel, id, state, nickname, error);
-        publish(serverName, channel);
+        auto result = ArchiveDB::instance().finishSubmission(userId_, serverName, conversationId, id, state, nickname, error);
+        publish(serverName, conversationId);
         return result;
     }
 
-    void Archive::prepareSubmissionEcho(const std::string &serverName, const std::string &channel, const std::string &id,
+    void Archive::prepareSubmissionEcho(const std::string &serverName, int64_t conversationId, const std::string &id,
         const std::string &attempt, int64_t order, const std::string &nickname)
     {
-        ArchiveDB::instance().prepareSubmissionEcho(userId_, serverName, channel, id, attempt, order, nickname);
+        ArchiveDB::instance().prepareSubmissionEcho(userId_, serverName, conversationId, id, attempt, order, nickname);
     }
 
-    EchoMatch Archive::reconcileEcho(const std::string &serverName, const std::string &channel,
-        const std::string &attempt, const std::string &text, const std::string &verifiedSubmission)
+    EchoMatch Archive::reconcileEcho(const std::string &serverName, int64_t conversationId,
+        const std::string &attempt, const std::string &text, const SubmissionEchoLabel &label)
     {
-        // Treat only the already-supported ACTION spelling/framing variants as
-        // equivalent. The body, destination, attempt and reservation remain exact.
         const auto action = ircActionText(text);
         const auto canonical = action ? "\x01" "ACTION" + std::string(*action) + "\x01" : text;
-        auto result = ArchiveDB::instance().reconcileEcho(userId_, serverName, channel, attempt, canonical, verifiedSubmission);
-        if(result.insertedId_) publish(serverName, channel);
+        auto result = ArchiveDB::instance().reconcileEcho(userId_, serverName, conversationId, attempt, canonical, label);
+        if(result.insertedId_) publish(serverName, conversationId);
         return result;
     }
 

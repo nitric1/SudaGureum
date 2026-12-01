@@ -6,14 +6,14 @@ from pathlib import Path
 import tempfile
 
 from stage1_integration import check
-from stage1_send import SendingIrc, completed, csrf, submit
+from stage1_send import SendingIrc, completed, csrf, selected_conversation, submit
 from stage2_integration import eventually, ping
 from stage3_auth import certificate, login, request, sign_out, web_server
 from stage3_history import prepare
 
 
 def availability(cookie):
-    status, headers, body = request(path='/send-availability', cookie=cookie)
+    status, headers, body = request(path='/send-availability?conversation=' + selected_conversation(cookie), cookie=cookie)
     check(status == 200 and headers.get('Cache-Control') == 'no-store', (status, body))
     return json.loads(body)['available']
 

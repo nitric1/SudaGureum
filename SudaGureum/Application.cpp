@@ -72,6 +72,7 @@ namespace SudaGureum
         int setupAccount(const std::string &userId)
         {
             UserDB::checkExistingSchema();
+            ArchiveDB::checkExistingSchema();
             auto &db = UserDB::instance();
             if(db.hasAccount())
             {
@@ -262,6 +263,7 @@ namespace SudaGureum
         try // after logger setup
         {
             UserDB::checkExistingSchema();
+            ArchiveDB::checkExistingSchema();
             ArchiveDB::instance();
             IrcClientPool pool;
             UserSessions::instance().setLifetime(std::chrono::seconds(

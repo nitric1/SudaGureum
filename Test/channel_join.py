@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import uuid
 
+from fixture_sql import connect_archive
 from channel_routing import check_messages, response_json, submit_to
 from stage1_integration import certificate, check
 from stage1_send import Peer, SendingIrc, csrf
@@ -41,16 +42,16 @@ def join(cookie, token, name):
 def joined_id(response):
     status, headers, _ = response
     location = headers.get("Location", "")
-    check(status == 303 and re.fullmatch(r"/history\?channel=[1-9][0-9]*", location), (status, location))
+    check(status == 303 and re.fullmatch(r"/history\?conversation=[1-9][0-9]*", location), (status, location))
     return location.partition("=")[2]
 
 
 def membership(cookie, channel):
-    return response_json(cookie, f"/updates?channel={channel}&after=0&revision=0")["membership_status"]
+    return response_json(cookie, f"/updates?conversation={channel}&after=0&revision=0")["membership_status"]
 
 
 def available(cookie, channel):
-    return response_json(cookie, f"/send-availability?channel={channel}")["available"]
+    return response_json(cookie, f"/send-availability?conversation={channel}")["available"]
 
 
 def ordinary_case(executable, directory, certs):
@@ -68,11 +69,10 @@ def ordinary_case(executable, directory, certs):
                   "Join did not require the session and its CSRF token")
             for invalid in ("", "0", "nickname", "#a,#b", "#a #b", "#a\r\n", "#" + "구" * 171):
                 check(join(cookie, token, invalid)[0] == 400, "Accepted an invalid channel target")
-            with closing(sqlite3.connect(archive)) as db, db:
-                db.execute("CREATE TRIGGER refuse_join BEFORE INSERT ON Channel WHEN NEW.channel='#blocked'"
-                           " BEGIN SELECT RAISE(FAIL,'fixture storage failure'); END")
+            with closing(connect_archive(archive)) as db, db:
+                db.execute("CREATE TRIGGER refuse_join BEFORE INSERT ON Conversation WHEN NEW.kind='channel' AND NEW.target='#blocked' BEGIN SELECT RAISE(FAIL,'fixture storage failure'); END")
             check(join(cookie, token, "#blocked")[0] == 503, "Failed storage was accepted")
-            with closing(sqlite3.connect(archive)) as db, db:
+            with closing(connect_archive(archive)) as db, db:
                 db.execute("DROP TRIGGER refuse_join")
             ping(irc, conn, "Collector", "rejected-joins")
             check(irc.joins() == baseline, "An invalid or unsaved join reached IRC")
@@ -123,8 +123,8 @@ def ordinary_case(executable, directory, certs):
             irc.send(conn, b":Peer!p@localhost PRIVMSG #help :after restart\r\n")
             ping(irc, conn, "Collector", "restarted")
             cookie = login(values)
-            check_messages(cookie, f"/history?channel={first}", ["same text", "first channel while signed out"])
-            check_messages(cookie, f"/history?channel={other}",
+            check_messages(cookie, f"/history?conversation={first}", ["same text", "first channel while signed out"])
+            check_messages(cookie, f"/history?conversation={other}",
                            ["same text", "second channel while signed out", "after restart"])
             irc.send(conn, b":local 005 Collector CASEMAPPING=unknown :options\r\n")
             ping(irc, conn, "Collector", "unknown-mapping")

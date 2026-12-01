@@ -41,11 +41,11 @@ namespace SudaGureum
                 const auto server = servers.find(mention.serverName_);
                 if(server == servers.end()) continue;
                 const auto id = std::to_string(mention.id_);
-                const auto channel = std::to_string(mention.channelId_);
+                const auto channel = std::to_string(mention.conversationId_);
                 const auto action = ircActionText(mention.message_);
                 TemplateData row("message_id", id);
-                row.set("channel_id", channel);
-                row.set("history_url", historyUrl(mention.channelId_) + "&message=" + id + "#message-" + id);
+                row.set("conversation_id", channel);
+                row.set("history_url", historyUrl(mention.conversationId_) + "&message=" + id + "#message-" + id);
                 row.set("server_label", server->label_);
                 row.set("channel_name", mention.channel_);
                 row.set("nickname", mention.nickname_);

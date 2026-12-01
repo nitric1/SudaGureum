@@ -93,8 +93,8 @@ async function run() {
         await control('controls inject');
         const chat = await other.evaluate(async () => {
             const form = document.getElementById('composer');
-            const saved = JSON.parse(sessionStorage.getItem('SudaGureumDraft:' + form.dataset.scope));
-            return window.SudaLive.request('submission.get', {server: form.dataset.server, channel: form.elements.channel.value, id: saved.pending.id});
+            const saved = JSON.parse(sessionStorage.getItem('SudaGureumDraft:0.9:' + JSON.stringify([form.dataset.account, form.dataset.server, form.dataset.kind, form.elements.conversation.value])));
+            return window.SudaLive.request('submission.get', {server: form.dataset.server, conversation: form.elements.conversation.value, id: saved.pending.id});
         });
         require('node:assert/strict').ok(!['failed', 'unknown'].includes(chat.state), JSON.stringify(chat));
         await control('controls release');

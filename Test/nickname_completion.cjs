@@ -36,7 +36,7 @@ async function completionCases(page, fixture) {
     await check('hello Beta tail', 10);
     await expect(chooser).toBeHidden();
     const savedDraft = () => page.evaluate(() => JSON.parse(sessionStorage.getItem(
-        'SudaGureumDraft:' + document.getElementById('composer').dataset.scope)));
+        (() => { const form = document.getElementById('composer'); return 'SudaGureumDraft:0.9:' + JSON.stringify([form.dataset.account, form.dataset.server, form.dataset.kind, form.elements.conversation.value]); })())));
     const completedRevision = (await savedDraft()).revision;
     await draft.press('Tab'); await expect(send).toBeFocused(); await check('hello Beta tail', 10, false);
     assert.equal((await savedDraft()).revision, completedRevision, 'Second Tab emitted a no-op input');

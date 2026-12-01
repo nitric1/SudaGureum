@@ -16,7 +16,7 @@ def archive_0_3_schema():
     """ + channel_schema()
 
 
-def current_archive_schema():
+def pre_0_9_archive_schema():
     return archive_before_startup_commands() + """
         ALTER TABLE ChannelServer ADD COLUMN startupCommands TEXT NOT NULL DEFAULT '';
     """
@@ -72,3 +72,8 @@ def channel_schema():
         ALTER TABLE CollectionGap ADD COLUMN leftAt INTEGER;
         ALTER TABLE Log ADD COLUMN incoming INTEGER NOT NULL DEFAULT 1;
     """
+
+
+def current_archive_schema():
+    """Definitive 0.9 schema; historical builders above are rejection fixtures only."""
+    return Path(__file__).with_name("archive_current.sql").read_text(encoding="utf-8-sig")

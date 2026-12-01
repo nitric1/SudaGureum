@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import tempfile
 
+from fixture_sql import connect_archive
 from channel_part import state
 from channel_routing import response_json
 from channel_topic import set_topic
@@ -45,7 +46,7 @@ def live_browser(browser_channel, values, first, second, before, cookie, token, 
                     check(rename(cookie, token, other, "B & <friends>")[0] == 303, "Profile rename failed")
                 else:
                     peer.send(command)
-                    with closing(sqlite3.connect(archive)) as db:
+                    with closing(connect_archive(archive)) as db:
                         eventually(lambda: db.execute("SELECT 1 FROM Log WHERE message=?", (command,)).fetchone(),
                                    "New peer message was not archived")
                 print("ok", file=browser.stdin, flush=True)
@@ -70,8 +71,8 @@ def unread_case(executable, directory, browser_channel):
             checked_control(cookie, token, other, "connect")
             b.wait_registered("OtherNick")
             # Exercise ID handling beyond JavaScript's precise Number range.
-            with closing(sqlite3.connect(archive)) as db, db:
-                db.execute("UPDATE sqlite_sequence SET seq=? WHERE name='Channel'", (2**53,))
+            with closing(connect_archive(archive)) as db, db:
+                db.execute("UPDATE sqlite_sequence SET seq=? WHERE name='Conversation'", (2**53,))
             first = join_dev(cookie, token, original, "key-a")
             second = join_dev(cookie, token, other, "key-b")
             for channel in (first, second):
@@ -113,7 +114,7 @@ def unread_case(executable, directory, browser_channel):
             before = row_id(archive, "third on B")
             status, headers, page = request(path=LIST, cookie=cookie)
             check(status == 200 and headers.get("Cache-Control") == "no-store" and "Network B" in page
-                  and original in page and all(f'href="/history?channel={channel}"' in page for channel in expected),
+                  and original in page and all(f'href="/history?conversation={channel}"' in page for channel in expected),
                   "Unread page lacked labeled conversation links or allowed caching")
             check("key-a" not in page and "key-b" not in page, "Unread page exposed a channel key")
             compact = lambda text: re.sub(r">\s+<", "><", text).strip()
@@ -122,7 +123,7 @@ def unread_case(executable, directory, browser_channel):
             check('<p id="unread-empty" hidden>' in page and
                   all(token not in row["row_html"] for row in snapshot["channels"]),
                   "Unread row exposed a form token or showed the empty state")
-            older = f"/history?channel={second}&before={before}"
+            older = f"/history?conversation={second}&before={before}"
             check("first on B" in request(path=older, cookie=cookie)[2], "Earlier history unavailable on stopped server")
             saved = unread(cookie)
             check(saved[first]["read_position"] == saved[second]["read_position"] == "0", "Listing advanced a read position")

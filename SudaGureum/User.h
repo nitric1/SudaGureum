@@ -145,7 +145,7 @@ namespace SudaGureum
             uint64_t sendRevision_;
             std::string joinToken_;
         };
-        ConversationState conversationState(const std::string &serverName, const std::string &channel);
+        ConversationState conversationState(const std::string &serverName, int64_t conversationId);
 
     public:
         void connectToServers();
@@ -154,16 +154,21 @@ namespace SudaGureum
     public:
         const std::string &userId() const;
         Archive &archive();
-        CollectionInfo collectionInfo(const std::string &serverName, const std::string &channel,
+        std::optional<ConversationRecord> conversation(const std::string &serverName, int64_t conversationId,
+            std::optional<ConversationKind> expectedKind = std::nullopt) const;
+        std::optional<ConversationRecord> conversation(int64_t conversationId,
+            std::optional<ConversationKind> expectedKind = std::nullopt) const;
+        void publishChannelConversation(const std::string &serverName, const std::string &channel = {});
+        CollectionInfo collectionInfo(const std::string &serverName, int64_t conversationId,
             std::optional<int64_t> afterGapId = std::nullopt, bool recent = false);
-        SubmissionReservation submit(const Server &server, const ChannelRecord &channel,
+        SubmissionReservation submit(const Server &server, const ConversationRecord &channel,
             const std::string &id, const std::string &text);
-        std::optional<Submission> submission(const std::string &serverName, const std::string &channel, const std::string &id);
-        std::vector<Submission> recentSubmissions(const std::string &serverName, const std::string &channel);
-        SubmissionChanges submissionChanges(const std::string &serverName, const std::string &channel, int64_t after, size_t count);
-        bool sendAvailable(const std::string &serverName, const std::string &channel);
-        std::string sendFeedback(const std::string &serverName, const std::string &channel);
-        std::pair<uint64_t, std::vector<std::string>> sendChanges(const std::string &serverName, const std::string &channel, uint64_t after);
+        std::optional<Submission> submission(const std::string &serverName, int64_t conversationId, const std::string &id);
+        std::vector<Submission> recentSubmissions(const std::string &serverName, int64_t conversationId);
+        SubmissionChanges submissionChanges(const std::string &serverName, int64_t conversationId, int64_t after, size_t count);
+        bool sendAvailable(const std::string &serverName, int64_t conversationId);
+        std::string sendFeedback(const std::string &serverName, int64_t conversationId);
+        std::pair<uint64_t, std::vector<std::string>> sendChanges(const std::string &serverName, int64_t conversationId, uint64_t after);
 
     private:
         ChannelRecord requestChannelJoin(const std::string &serverName, std::optional<int64_t> channelId,
@@ -172,7 +177,7 @@ namespace SudaGureum
         void onIrcClientCreate(IrcClient &ircClient);
         void recoverSubmissions();
         void flushUnknownSubmissions(); // Caller holds collectionStateLock_.
-        void recordSendChange(const std::string &serverName, const std::string &channel, const std::string &id); // Caller holds collectionStateLock_.
+        void recordSendChange(const std::string &serverName, int64_t conversationId, const std::string &id); // Caller holds collectionStateLock_.
         void onIrcClientConnect(std::weak_ptr<IrcClient> ircClient);
         void onIrcClientDisconnect(std::weak_ptr<IrcClient> ircClient);
         void updateCollection(const Server &server, const std::string &channel, std::optional<bool> active);
@@ -222,8 +227,10 @@ namespace SudaGureum
             uint64_t revision_ = 0;
             std::deque<std::pair<uint64_t, std::string>> changes_;
         };
-        std::map<std::pair<std::string, std::string>, SendState> sendStates_;
-        std::map<std::tuple<std::string, std::string, std::string>, std::string> unpersistedUnknownSubmissions_;
+        SendState &channelSendState(const std::string &serverName, const std::string &channel); // Caller holds collectionStateLock_.
+        std::map<std::pair<std::string, int64_t>, SendState> sendStates_;
+        std::map<std::pair<std::string, std::string>, int64_t> channelConversationIds_;
+        std::map<std::tuple<std::string, int64_t, std::string>, std::string> unpersistedUnknownSubmissions_;
         std::map<std::pair<std::string, std::string>, std::deque<CollectionTransition>> pendingCollection_;
         friend struct WebSocketConnectionTestAccess;
     };

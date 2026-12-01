@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 
+from fixture_sql import connect_archive, seed_submission
 from stage1_integration import LocalIrc, check
 from stage2_integration import eventually, ping, rows
 from stage3_auth import certificate, login, request, sign_out, web_server
@@ -129,15 +130,26 @@ def csrf(cookie):
     return token.group(1)
 
 
+def selected_conversation(cookie):
+    status, _, body = request(path='/history', cookie=cookie)
+    if status in (303, 401):
+        # Authentication-negative fixtures still carry a well-formed arbitrary selector.
+        return '1'
+    check(status == 200, (status, body))
+    selected = re.search(r'name="conversation" value="([1-9][0-9]*)"', body)
+    check(selected is not None, 'Missing selected conversation ID')
+    return selected.group(1)
+
+
 def submit(cookie, token, text, submission_id=None):
     submission_id = submission_id or uuid.uuid4().hex
-    status, headers, body = request('POST', '/send', {'id': submission_id, 'text': text, 'csrf': token}, cookie)
+    status, headers, body = request('POST', '/send', {'conversation': selected_conversation(cookie), 'id': submission_id, 'text': text, 'csrf': token}, cookie)
     check(headers.get('Cache-Control') == 'no-store', headers)
     return status, json.loads(body), submission_id
 
 
 def result(cookie, submission_id):
-    status, headers, body = request(path='/submission?id=' + submission_id, cookie=cookie)
+    status, headers, body = request(path='/submission?id=' + submission_id + '&conversation=' + selected_conversation(cookie), cookie=cookie)
     check(status == 200 and headers.get('Cache-Control') == 'no-store', (status, body))
     return json.loads(body)
 
@@ -196,7 +208,7 @@ def send_case(executable, directory, certificates):
             for text in ('', 'a\rb', 'a\nb', 'a\0b', '\x01ACTION hi\x01', boundary + 'x', '\ud800'):
                 if text == '\ud800':
                     # Invalid UTF-8 arrives as form bytes, without Python encoding it first.
-                    status = request('POST', '/send', f'id={uuid.uuid4().hex}&csrf={token}&text=%FF', cookie,
+                    status = request('POST', '/send', f'id={uuid.uuid4().hex}&csrf={token}&conversation={selected_conversation(cookie)}&text=%FF', cookie,
                                      'application/x-www-form-urlencoded')[0]
                 else:
                     status = submit(cookie, token, text)[0]
@@ -211,7 +223,7 @@ def send_case(executable, directory, certificates):
             check(submit(other_cookie, token, 'expired session')[0] == 401, 'Expired send accepted')
             check(request(path='/submission?id=' + unique, cookie=other_cookie)[0] == 401, 'Signed-out status leaked')
             # Client-supplied scope is rejected instead of selecting a different account/channel.
-            status = request('POST', '/send?channel=%23elsewhere', {'id': uuid.uuid4().hex, 'csrf': token, 'text': 'wrong'}, cookie)[0]
+            status = request('POST', '/send?conversation=%23elsewhere', {'id': uuid.uuid4().hex, 'csrf': token, 'text': 'wrong'}, cookie)[0]
             check(status == 400, 'Send scope was accepted from a query')
             ping(irc, conn, 'Renamed', 'validation-finished')
             check(irc.wire_messages() == baseline, 'Rejected request reached the wire')
@@ -219,9 +231,8 @@ def send_case(executable, directory, certificates):
             check(len(rows(archive)) == len(expected), 'Refresh or status duplicated history')
             # Simulate an unfinished durable reservation left by a previous process.
             interrupted = uuid.uuid4().hex
-            with closing(sqlite3.connect(archive)) as db:
-                db.execute('INSERT INTO OutgoingSubmission(userId,serverName,channel,submissionId,text,state) VALUES(?,?,?,?,?,0)',
-                           (values['user_id'], values['irc_server_name'], '#send', interrupted, 'never replay'))
+            with closing(connect_archive(archive)) as db:
+                seed_submission(db, values['user_id'], values['irc_server_name'], '#send', interrupted, 'never replay', 0, '')
                 db.commit()
         with web_server(executable, directory, irc, values):
             new_cookie = login(values)

@@ -54,12 +54,12 @@ async function run() {
             await page.getByRole('button', {name: 'Sign in', exact: true}).click();
         };
         const a = await open('/mentions'); await login(a);
-        await a.goto(origin + '/history?channel=' + first); await ready(a);
+        await a.goto(origin + '/history?conversation=' + first); await ready(a);
         const b = await open('/mentions?before=' + older); await ready(b);
         assert.equal(notifications.length, 0, 'Opening historic mentions requested a notification');
         assert.equal(requests.length, 0, 'Loading a page requested permission');
         const beforeFocus = (await send(0, 'older-focus-baseline', 2)).at(-1);
-        await a.goto(origin + '/history?channel=' + first + '&before=' + beforeFocus); await ready(a);
+        await a.goto(origin + '/history?conversation=' + first + '&before=' + beforeFocus); await ready(a);
         const baseline = await holdSocketFrame(b, 'mentions.since');
         await b.evaluate(() => { window.notificationProbe.forcePrompt = true; });
         await b.locator('#notification-toggle').click();
@@ -100,7 +100,7 @@ async function run() {
         await target.page.evaluate(tag => {
             window.notificationProbe.objects.find(notification => notification.tag === tag).dispatchEvent(new Event('click'));
         }, target.tag);
-        await expect(target.page).toHaveURL(origin + '/history?channel=' + second + '&message=' + targetMessage + '#message-' + targetMessage);
+        await expect(target.page).toHaveURL(origin + '/history?conversation=' + second + '&message=' + targetMessage + '#message-' + targetMessage);
         await expect(target.page.locator('tr:target')).toContainText('same-name-other-network');
 
         const left = target.page === a ? b : a;

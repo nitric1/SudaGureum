@@ -12,7 +12,7 @@ int main(int argc, char **argv)
             if(!result) throw std::runtime_error(message);
         };
         TemplateData view("message", "구름 <em>& \"quoted\" 'single'</em>");
-        TemplateData link("target", "/history?channel=1&before=2\" data-probe=\"unsafe");
+        TemplateData link("target", "/history?conversation=1&before=2\" data-probe=\"unsafe");
         link.set("label", "Go <&> \"구름\"");
         TemplateData links(TemplateData::type::list);
         links.push_back(link);
@@ -21,7 +21,7 @@ int main(int argc, char **argv)
         const auto page = templates.render("feedback", view);
         check(page.find("<p>구름 &lt;em&gt;&amp; &quot;quoted&quot; &apos;single&apos;&lt;/em&gt;</p>") != page.npos,
             "Raw display text was not escaped once");
-        check(page.find("href=\"/history?channel=1&amp;before=2&quot; data-probe=&quot;unsafe\"") != page.npos,
+        check(page.find("href=\"/history?conversation=1&amp;before=2&quot; data-probe=&quot;unsafe\"") != page.npos,
             "Quoted attribute text was not escaped");
         check(page.find("Go &lt;&amp;&gt; &quot;구름&quot;") != page.npos, "Link label was not escaped");
         check(page.find("<h1>SudaGureum</h1>") != page.npos && page.find("untrusted view field") == page.npos,
@@ -63,18 +63,36 @@ int main(int argc, char **argv)
         gap.set("uncertain", true);
         gap.set("left_at", "2026-12-01 00:01:00 UTC");
         gap.set("resumed_at", "2026-12-01 00:02:00 UTC");
-        TemplateData boundary("target", "/history?before=9007199254741001&channel=2\" data-probe=\"unsafe");
+        TemplateData boundary("target", "/history?before=9007199254741001&conversation=2\" data-probe=\"unsafe");
         boundary.set("kind", "interruption");
         gap.set("earlier_messages", boundary);
         interval = templates.render("collection_gap", gap);
         check(interval.find("The interruption time is unknown. Deliberate absence requested:") != interval.npos &&
             interval.find("Resumed: 2026-12-01 00:02:00 UTC.") != interval.npos &&
-            interval.find("href=\"/history?before=9007199254741001&amp;channel=2&quot; data-probe=&quot;unsafe\"") != interval.npos,
+            interval.find("href=\"/history?before=9007199254741001&amp;conversation=2&quot; data-probe=&quot;unsafe\"") != interval.npos,
             "Uncertain gap, later absence, resumed time or scoped boundary changed");
         gap.set("planned", true);
         interval = templates.render("collection_gap", gap);
         check(interval.find("Planned absence began:") != interval.npos && interval.find("Last confirmed activity:") == interval.npos,
             "Planned absence was described as an uncertain outage");
+
+        TemplateData selected("conversation_id", "99");
+        selected.set("conversation_kind", "peer"); selected.set("conversation_target", "Peer<&>");
+        selected.set("is_peer", true); selected.set("is_channel", false); selected.set("user_id", "fixture");
+        selected.set("server_key", "fixture-server"); selected.set("latest_url", "/history?conversation=99");
+        TemplateData privateView("conversation", selected);
+        const auto privatePage = templates.render("history", privateView);
+        check(privatePage.find("id=\"composer\"") != privatePage.npos &&
+            privatePage.find("name=\"conversation\" value=\"99\"") != privatePage.npos &&
+            privatePage.find("id=\"channel-members\"") == privatePage.npos &&
+            privatePage.find("id=\"channel-topic\"") == privatePage.npos &&
+            privatePage.find("id=\"collection\"") == privatePage.npos, "Peer history required channel markup");
+        TemplateData peer("conversation_id", "99"); peer.set("conversation_target", "Peer<&>");
+        peer.set("history_url", "/history?conversation=99");
+        const auto peerRow = templates.render("peer_row", peer);
+        check(peerRow.find("Peer&lt;&amp;&gt;") != peerRow.npos &&
+            peerRow.find("data-unread-conversation=\"99\"") != peerRow.npos,
+            "Registered peer partial or escaping failed");
 
         std::vector<std::future<void>> requests;
         for(int index = 0; index < 32; ++index)
