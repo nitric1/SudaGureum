@@ -14,6 +14,7 @@
 #include "User.h"
 #include "Utility.h"
 #include "HttpServer.h"
+#include "WebTemplates.h"
 
 namespace SudaGureum
 {
@@ -35,13 +36,21 @@ namespace SudaGureum
                 {"X-Content-Type-Options", "nosniff"}};
         }
 
-        void webResponse(HttpResponse &response, uint16_t status, const std::string &body)
+        void htmlResponse(HttpResponse &response, uint16_t status, const std::string &page)
         {
             responseHeaders(response, status, "text/html; charset=UTF-8");
-            const auto page = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">"
-                "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-                "<title>SudaGureum</title><body><h1>SudaGureum</h1>" + body + "</body></html>";
             response.body_.assign(page.begin(), page.end());
+        }
+
+        void webResponse(HttpResponse &response, const WebTemplates &templates, uint16_t status, const std::string &body)
+        {
+            htmlResponse(response, status, templates.render("page_open") + body + templates.render("page_close"));
+        }
+
+        void templateResponse(HttpResponse &response, const WebTemplates &templates, uint16_t status,
+            const std::string &name, const TemplateData &view = {})
+        {
+            htmlResponse(response, status, templates.render(name, view));
         }
 
         using WebAssets = std::map<std::string, std::vector<uint8_t>>;
@@ -61,7 +70,7 @@ namespace SudaGureum
             {"/history.css", "history.css", "text/css; charset=UTF-8", true}
         };
 
-        WebAssets loadWebAssets()
+        std::filesystem::path webDirectory()
         {
             const auto setting = Configure::instance().get("web_path");
             if(!setting || setting->empty())
@@ -70,6 +79,11 @@ namespace SudaGureum
             std::error_code error;
             if(!std::filesystem::is_directory(directory, error))
                 throw std::runtime_error("Invalid web_path directory: " + *setting);
+            return directory;
+        }
+
+        WebAssets loadWebAssets(const std::filesystem::path &directory)
+        {
             WebAssets assets;
             for(const auto &asset : WebAssetRoutes)
             {
@@ -96,25 +110,21 @@ namespace SudaGureum
             return assets;
         }
 
-        void redirect(HttpResponse &response, const char *target)
+        void redirect(HttpResponse &response, const WebTemplates &templates, const char *target)
         {
-            webResponse(response, 303, "<p>Continue using the page link.</p>");
+            templateResponse(response, templates, 303, "redirect");
             response.headers_.emplace("Location", target);
         }
 
-        void signInPage(HttpResponse &response, uint16_t status = 200, bool failed = false)
+        void signInPage(HttpResponse &response, const WebTemplates &templates, uint16_t status = 200, bool failed = false)
         {
-            webResponse(response, status, std::string(failed ? "<p>Incorrect user ID or password.</p>" : "") +
-                "<h2>Sign in</h2><form method=\"post\" action=\"/login\">"
-                "<p><label>User ID <input name=\"user_id\" autocomplete=\"username\" required></label></p>"
-                "<p><label>Password <input type=\"password\" name=\"password\" autocomplete=\"current-password\" required></label></p>"
-                "<button type=\"submit\">Sign in</button></form>");
+            templateResponse(response, templates, status, "login", {"failed", failed});
         }
 
-        bool allowMethod(const HttpRequest &request, HttpResponse &response, HttpRequest::Method method)
+        bool allowMethod(const HttpRequest &request, HttpResponse &response, const WebTemplates &templates, HttpRequest::Method method)
         {
             if(request.method_ == method) return true;
-            webResponse(response, 405, "<p>Method not allowed.</p>");
+            templateResponse(response, templates, 405, "method_error");
             response.headers_.emplace("Allow", method == HttpRequest::Method::GET ? "GET" : "POST");
             return false;
         }
@@ -476,21 +486,21 @@ namespace SudaGureum
             json.EndArray();
         }
 
-        bool mentionList(const HttpRequest &request, HttpResponse &response, bool updates)
+        bool mentionList(const HttpRequest &request, HttpResponse &response, const WebTemplates &templates, bool updates)
         {
-            if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+            if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
             UserContext context;
             if(!context.authorize(sessionKeyFromRequest(request)))
             {
                 if(updates) submissionResponse(response, 401, std::nullopt, "Sign in to continue.");
-                else redirect(response, "/login");
+                else redirect(response, templates, "/login");
                 return true;
             }
             int64_t before = 0;
             if(!onlyParameters(request.queries_, {"before"}) || !positiveBoundary(request.queries_, "before", before))
             {
                 if(updates) submissionResponse(response, 400, std::nullopt, "Invalid mention cursor.");
-                else webResponse(response, 400, "<p>Invalid mention cursor.</p><p><a href=\"/mentions\">Unread mentions</a></p>");
+                else webResponse(response, templates, 400, "<p>Invalid mention cursor.</p><p><a href=\"/mentions\">Unread mentions</a></p>");
                 return true;
             }
             const auto user = Users::instance().user(context.userId());
@@ -527,7 +537,7 @@ namespace SudaGureum
             }
             else
             {
-                webResponse(response, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>"
+                webResponse(response, templates, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>"
                     "<p><a href=\"/servers\">Servers</a> / <a href=\"/channels\">Channels</a> / "
                     "<a href=\"/unread-channels\">Unread channels</a></p><h2>Unread mentions</h2>" +
                     (before ? std::string("<p><a href=\"/mentions\">Latest mentions</a></p>") : "") +
@@ -755,19 +765,19 @@ namespace SudaGureum
                 "<script src=\"/live.js\" defer></script><script src=\"/channels.js\" defer></script>";
         }
 
-        void channelHistory(const UserContext &context, const HttpRequest &request, HttpResponse &response)
+        void channelHistory(const UserContext &context, const HttpRequest &request, HttpResponse &response, const WebTemplates &templates)
         {
             // History keys come only from the signed-in account's saved server and channel catalogs.
             auto user = Users::instance().user(context.userId());
             if(!user)
             {
-                redirect(response, "/login");
+                redirect(response, templates, "/login");
                 return;
             }
             const auto conversation = resolveConversation(*user, request.queries_, response);
             if(!conversation)
             {
-                webResponse(response, response.status_, "<p>This history link is invalid.</p>"
+                webResponse(response, templates, response.status_, "<p>This history link is invalid.</p>"
                     "<p><a href=\"/history\">Refresh to latest</a></p><p><a href=\"/channels\">Channels</a></p>");
                 return;
             }
@@ -781,7 +791,7 @@ namespace SudaGureum
                 !positiveBoundary(request.queries_, "before", beforeId) || !positiveBoundary(request.queries_, "message", messageId) ||
                 (messageId && (!selector || beforeId)))
             {
-                webResponse(response, 400, "<p>This history link is invalid.</p><p><a href=\"" +
+                webResponse(response, templates, 400, "<p>This history link is invalid.</p><p><a href=\"" +
                     htmlText(latestUrl) + "\">Refresh to latest</a></p>"); return;
             }
             // Capture durable progress before rendering so WSS can continue from the HTTPS message boundary.
@@ -797,7 +807,7 @@ namespace SudaGureum
                 auto passage = user->archive().readMessageContext(server.name_, channel, messageId, pageSize / 2, pageSize / 2);
                 if(!passage)
                 {
-                    webResponse(response, 404, "<p>Message not found in this channel.</p><p><a href=\"" +
+                    webResponse(response, templates, 404, "<p>Message not found in this channel.</p><p><a href=\"" +
                         htmlText(latestUrl) + "\">Refresh to latest</a></p>"); return;
                 }
                 messages = std::move(*passage);
@@ -865,7 +875,7 @@ namespace SudaGureum
             if(hasEarlier)
                 body += "<p><a href=\"" + htmlText(historyUrl(selector, messages.front().id_)) + "\">Earlier messages</a></p>";
             body += historyTable;
-            webResponse(response, 200, body);
+            webResponse(response, templates, 200, body);
             response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self';"
                 " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
         }
@@ -1034,6 +1044,7 @@ namespace SudaGureum
     {
         UserEntry userEntry;
         WebAssets webAssets;
+        std::unique_ptr<WebTemplates> templates;
         try // before logger setup
         {
             namespace boostpo = boost::program_options;
@@ -1091,7 +1102,9 @@ namespace SudaGureum
             if(vm.find("setup-account") != vm.end())
                 return setupAccount(userEntry.userId_);
 
-            webAssets = loadWebAssets();
+            const auto directory = webDirectory();
+            webAssets = loadWebAssets(directory);
+            templates = std::make_unique<WebTemplates>(directory);
             daemonized_ = (vm.find("daemon") != vm.end());
 
             setupLogger();
@@ -1110,7 +1123,7 @@ namespace SudaGureum
             UserSessions::instance().setLifetime(std::chrono::seconds(
                 Configure::instance().getAs<int64_t>("web_session_lifetime_sec", 86400)));
             HttpServer server(44444, true);
-            registerHttpResourceProcessors(server, webAssets);
+            registerHttpResourceProcessors(server, webAssets, *templates);
 
             Users::instance().load(pool, userEntry);
 
@@ -1136,14 +1149,14 @@ namespace SudaGureum
         return EXIT_SUCCESS;
     }
 
-    void Application::registerHttpResourceProcessors(HttpServer &server, const WebAssets &webAssets)
+    void Application::registerHttpResourceProcessors(HttpServer &server, const WebAssets &webAssets, const WebTemplates &templates)
     {
         for(const auto &asset : WebAssetRoutes)
             server.registerResourceProcessor(asset.url_,
-                [&bytes = webAssets.at(asset.file_), contentType = asset.contentType_, requiresSession = asset.requiresSession_]
+                [&templates, &bytes = webAssets.at(asset.file_), contentType = asset.contentType_, requiresSession = asset.requiresSession_]
                 (HttpConnection &, const HttpRequest &request, HttpResponse &response)
                 {
-                    if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                    if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
                     if(requiresSession)
                     {
                         UserContext context;
@@ -1157,76 +1170,76 @@ namespace SudaGureum
                     return true;
                 });
         server.registerResourceProcessor("/servers",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    redirect(response, "/login"); return true;
+                    redirect(response, templates, "/login"); return true;
                 }
                 if(!request.queries_.empty())
                 {
-                    webResponse(response, 400, "<p>This server list link is invalid.</p>"); return true;
+                    webResponse(response, templates, 400, "<p>This server list link is invalid.</p>"); return true;
                 }
                 const auto user = Users::instance().user(context.userId());
-                webResponse(response, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>" +
+                webResponse(response, templates, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>" +
                     serverListHtml(*user, context) + "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>");
                 response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self';"
                     " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
                 return true;
             });
         server.registerResourceProcessor("/server/rename",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    webResponse(response, 401, "<p>Sign in to rename a server.</p>"); return true;
+                    webResponse(response, templates, 401, "<p>Sign in to rename a server.</p>"); return true;
                 }
                 if(!request.queries_.empty() || !onlyParameters(request.form_, {"server", "display_name", "csrf"}) ||
                     request.form_.count("server") != 1 || request.form_.count("display_name") != 1 || request.form_.count("csrf") != 1)
                 {
-                    webResponse(response, 400, "<p>Provide one server and display name.</p><p><a href=\"/servers\">Servers</a></p>"); return true;
+                    webResponse(response, templates, 400, "<p>Provide one server and display name.</p><p><a href=\"/servers\">Servers</a></p>"); return true;
                 }
                 if(request.form_.find("csrf")->second != context.csrfToken())
                 {
-                    webResponse(response, 403, "<p>The server form has expired. Refresh and try again.</p>"); return true;
+                    webResponse(response, templates, 403, "<p>The server form has expired. Refresh and try again.</p>"); return true;
                 }
                 try
                 {
                     const auto user = Users::instance().user(context.userId());
                     user->renameServer(request.form_.find("server")->second, request.form_.find("display_name")->second);
-                    redirect(response, "/servers");
+                    redirect(response, templates, "/servers");
                 }
                 catch(const std::out_of_range &)
-                { webResponse(response, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { webResponse(response, templates, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 catch(const std::invalid_argument &)
-                { webResponse(response, 400, "<p>Enter a nonempty UTF-8 display name without control characters.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { webResponse(response, templates, 400, "<p>Enter a nonempty UTF-8 display name without control characters.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 catch(const std::exception &)
-                { webResponse(response, 503, "<p>The server name could not be saved. Try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { webResponse(response, templates, 503, "<p>The server name could not be saved. Try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 return true;
             });
         server.registerResourceProcessor("/server/add",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    webResponse(response, 401, "<p>Sign in to add a server.</p>"); return true;
+                    webResponse(response, templates, 401, "<p>Sign in to add a server.</p>"); return true;
                 }
                 if(!request.queries_.empty() || !onlyParameters(request.form_, {"display_name", "host", "port", "tls", "nickname", "server_password", "nickserv_account", "nickserv_password", "startup_commands", "csrf"}) ||
                     request.form_.count("display_name") != 1 || request.form_.count("host") != 1 ||
                     request.form_.count("port") != 1 || request.form_.count("nickname") != 1 || request.form_.count("csrf") != 1 ||
                     (request.form_.contains("tls") && request.form_.find("tls")->second != "1"))
                 {
-                    webResponse(response, 400, "<p>Provide one name, host, port, TLS choice and nickname.</p><p><a href=\"/servers\">Servers</a></p>"); return true;
+                    webResponse(response, templates, 400, "<p>Provide one name, host, port, TLS choice and nickname.</p><p><a href=\"/servers\">Servers</a></p>"); return true;
                 }
                 if(request.form_.find("csrf")->second != context.csrfToken())
                 {
-                    webResponse(response, 403, "<p>The server form has expired. Refresh and try again.</p>"); return true;
+                    webResponse(response, templates, 403, "<p>The server form has expired. Refresh and try again.</p>"); return true;
                 }
                 try
                 {
@@ -1237,24 +1250,24 @@ namespace SudaGureum
                         {request.form_.contains("nickserv_account") ? request.form_.find("nickserv_account")->second : "",
                          request.form_.contains("nickserv_password") ? request.form_.find("nickserv_password")->second : ""},
                         StartupCommands(request.form_.contains("startup_commands") ? request.form_.find("startup_commands")->second : ""));
-                    redirect(response, "/servers");
+                    redirect(response, templates, "/servers");
                 }
                 catch(const StartupCommandError &error)
-                { webResponse(response, 400, "<p>" + htmlText(error.what()) + "</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { webResponse(response, templates, 400, "<p>" + htmlText(error.what()) + "</p><p><a href=\"/servers\">Servers</a></p>"); }
                 catch(const std::invalid_argument &)
-                { webResponse(response, 400, "<p>Check the display name, host, port and nickname. A server password must be valid UTF-8, at most 504 bytes, without control characters. NickServ fields must be UTF-8 tokens without spaces or controls and fit one IRC line.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { webResponse(response, templates, 400, "<p>Check the display name, host, port and nickname. A server password must be valid UTF-8, at most 504 bytes, without control characters. NickServ fields must be UTF-8 tokens without spaces or controls and fit one IRC line.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 catch(const std::exception &)
-                { webResponse(response, 503, "<p>The server could not be added. Try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { webResponse(response, templates, 503, "<p>The server could not be added. Try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 return true;
             });
         server.registerResourceProcessor("/server/edit",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    webResponse(response, 401, "<p>Sign in to edit a server.</p>"); return true;
+                    webResponse(response, templates, 401, "<p>Sign in to edit a server.</p>"); return true;
                 }
                 const auto &form = request.form_;
                 const auto originals = form.count("original_host") + form.count("original_port") +
@@ -1284,11 +1297,11 @@ namespace SudaGureum
                     request.form_.count("port") != 1 || request.form_.count("nickname") != 1 || request.form_.count("csrf") != 1 ||
                     (request.form_.contains("tls") && request.form_.find("tls")->second != "1"))
                 {
-                    webResponse(response, 400, "<p>Provide one server, host, port, TLS choice and nickname.</p><p><a href=\"/servers\">Servers</a></p>"); return true;
+                    webResponse(response, templates, 400, "<p>Provide one server, host, port, TLS choice and nickname.</p><p><a href=\"/servers\">Servers</a></p>"); return true;
                 }
                 if(request.form_.find("csrf")->second != context.csrfToken())
                 {
-                    webResponse(response, 403, "<p>The server form has expired. Refresh and try again.</p>"); return true;
+                    webResponse(response, templates, 403, "<p>The server form has expired. Refresh and try again.</p>"); return true;
                 }
                 try
                 {
@@ -1315,132 +1328,132 @@ namespace SudaGureum
                         {form.find("host")->second, form.find("port")->second, form.contains("tls"), form.find("nickname")->second},
                         std::move(original), std::move(passwordEdit), std::move(nickServ), std::move(startup)))
                     {
-                        webResponse(response, 409, "<p>Another edit changed the same connection setting. "
+                        webResponse(response, templates, 409, "<p>Another edit changed the same connection setting. "
                             "Open the current settings before applying your change.</p><p><a href=\"/servers\">Servers</a></p>");
                         return true;
                     }
-                    redirect(response, "/servers");
+                    redirect(response, templates, "/servers");
                 }
                 catch(const std::out_of_range &)
-                { webResponse(response, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { webResponse(response, templates, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 catch(const StartupCommandError &error)
-                { webResponse(response, 400, "<p>" + htmlText(error.what()) + "</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { webResponse(response, templates, 400, "<p>" + htmlText(error.what()) + "</p><p><a href=\"/servers\">Servers</a></p>"); }
                 catch(const std::invalid_argument &)
-                { webResponse(response, 400, "<p>Check the host, port and nickname. A server password must be valid UTF-8, at most 504 bytes, without control characters. NickServ fields must be UTF-8 tokens without spaces or controls and fit one IRC line.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { webResponse(response, templates, 400, "<p>Check the host, port and nickname. A server password must be valid UTF-8, at most 504 bytes, without control characters. NickServ fields must be UTF-8 tokens without spaces or controls and fit one IRC line.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 catch(const std::exception &)
-                { webResponse(response, 503, "<p>The connection settings could not be saved. Try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { webResponse(response, templates, 503, "<p>The connection settings could not be saved. Try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 return true;
             });
         for(const auto &operation : {std::pair<std::string, bool>{"connect", true}, {"stop", false}})
             server.registerResourceProcessor("/server/" + operation.first,
-                [desired = operation.second](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+                [&templates, desired = operation.second](HttpConnection &, const HttpRequest &request, HttpResponse &response)
                 {
-                    if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                    if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
                     UserContext context;
                     if(!context.authorize(sessionKeyFromRequest(request)))
                     {
-                        webResponse(response, 401, "<p>Sign in to control a server connection.</p>"); return true;
+                        webResponse(response, templates, 401, "<p>Sign in to control a server connection.</p>"); return true;
                     }
                     if(!request.queries_.empty() || !onlyParameters(request.form_, {"server", "csrf"}) ||
                         request.form_.count("server") != 1 || request.form_.count("csrf") != 1)
                     {
-                        webResponse(response, 400, "<p>Provide one server.</p><p><a href=\"/servers\">Servers</a></p>"); return true;
+                        webResponse(response, templates, 400, "<p>Provide one server.</p><p><a href=\"/servers\">Servers</a></p>"); return true;
                     }
                     if(request.form_.find("csrf")->second != context.csrfToken())
                     {
-                        webResponse(response, 403, "<p>The server form has expired. Refresh and try again.</p>"); return true;
+                        webResponse(response, templates, 403, "<p>The server form has expired. Refresh and try again.</p>"); return true;
                     }
                     try
                     {
                         Users::instance().user(context.userId())->setServerConnection(request.form_.find("server")->second, desired);
-                        redirect(response, "/servers");
+                        redirect(response, templates, "/servers");
                     }
                     catch(const std::out_of_range &)
-                    { webResponse(response, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                    { webResponse(response, templates, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>"); }
                     catch(const std::exception &)
-                    { webResponse(response, 503, "<p>The connection choice could not be applied. Refresh and try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                    { webResponse(response, templates, 503, "<p>The connection choice could not be applied. Refresh and try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
                     return true;
                 });
         server.registerResourceProcessor("/server/retry",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    webResponse(response, 401, "<p>Sign in to retry a server connection.</p>"); return true;
+                    webResponse(response, templates, 401, "<p>Sign in to retry a server connection.</p>"); return true;
                 }
                 if(!request.queries_.empty() || !onlyParameters(request.form_, {"server", "csrf", "retry_token"}) ||
                     request.form_.count("server") != 1 || request.form_.count("csrf") != 1 ||
                     request.form_.count("retry_token") != 1 || request.form_.find("retry_token")->second.empty() ||
                     request.form_.find("retry_token")->second.size() > 256)
                 {
-                    webResponse(response, 400, "<p>Provide one server and retry token.</p><p><a href=\"/servers\">Servers</a></p>"); return true;
+                    webResponse(response, templates, 400, "<p>Provide one server and retry token.</p><p><a href=\"/servers\">Servers</a></p>"); return true;
                 }
                 if(request.form_.find("csrf")->second != context.csrfToken())
                 {
-                    webResponse(response, 403, "<p>The server form has expired. Refresh and try again.</p>"); return true;
+                    webResponse(response, templates, 403, "<p>The server form has expired. Refresh and try again.</p>"); return true;
                 }
                 try
                 {
                     Users::instance().user(context.userId())->retryServerConnection(request.form_.find("server")->second,
                         request.form_.find("retry_token")->second);
-                    redirect(response, "/servers");
+                    redirect(response, templates, "/servers");
                 }
                 catch(const std::out_of_range &)
-                { webResponse(response, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { webResponse(response, templates, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 catch(const std::exception &)
-                { webResponse(response, 503, "<p>The retry could not be applied. Refresh and try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { webResponse(response, templates, 503, "<p>The retry could not be applied. Refresh and try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
                 return true;
             });
         server.registerResourceProcessor("/channels",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    redirect(response, "/login"); return true;
+                    redirect(response, templates, "/login"); return true;
                 }
                 if(!request.queries_.empty())
                 {
-                    webResponse(response, 400, "<p>This channel list link is invalid.</p>"); return true;
+                    webResponse(response, templates, 400, "<p>This channel list link is invalid.</p>"); return true;
                 }
                 auto user = Users::instance().user(context.userId());
-                webResponse(response, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>" +
+                webResponse(response, templates, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>" +
                     channelListHtml(*user, context) + "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>");
                 response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self';"
                     " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
                 return true;
             });
         server.registerResourceProcessor("/mentions",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response) { return mentionList(request, response, false); });
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response) { return mentionList(request, response, templates, false); });
         server.registerResourceProcessor("/mentions/updates",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response) { return mentionList(request, response, true); });
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response) { return mentionList(request, response, templates, true); });
         server.registerResourceProcessor("/unread-channels",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    redirect(response, "/login"); return true;
+                    redirect(response, templates, "/login"); return true;
                 }
                 if(!request.queries_.empty())
                 {
-                    webResponse(response, 400, "<p>This unread channel list link is invalid.</p>"); return true;
+                    webResponse(response, templates, 400, "<p>This unread channel list link is invalid.</p>"); return true;
                 }
                 auto user = Users::instance().user(context.userId());
-                webResponse(response, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>" +
+                webResponse(response, templates, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>" +
                     unreadListHtml(*user, context) + "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>");
                 response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self';"
                     " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
                 return true;
             });
         server.registerResourceProcessor("/unread-channels/updates",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
@@ -1467,18 +1480,18 @@ namespace SudaGureum
                 return true;
             });
         server.registerResourceProcessor("/session",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
                 UserContext context;
                 responseHeaders(response, context.authorize(sessionKeyFromRequest(request)) ? 204 : 401,
                     "text/html; charset=UTF-8");
                 return true;
             });
         server.registerResourceProcessor("/unread",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
@@ -1511,22 +1524,22 @@ namespace SudaGureum
                 return true;
             });
         server.registerResourceProcessor("/join",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    webResponse(response, 401, "<p>Sign in to join a channel.</p>"); return true;
+                    webResponse(response, templates, 401, "<p>Sign in to join a channel.</p>"); return true;
                 }
                 if(!request.queries_.empty() || !onlyParameters(request.form_, {"server", "name", "key", "csrf"}) ||
                     request.form_.count("name") != 1 || request.form_.count("csrf") != 1)
                 {
-                    webResponse(response, 400, "<p>Provide one channel name.</p><p><a href=\"/channels\">Channels</a></p>"); return true;
+                    webResponse(response, templates, 400, "<p>Provide one channel name.</p><p><a href=\"/channels\">Channels</a></p>"); return true;
                 }
                 if(request.form_.find("csrf")->second != context.csrfToken())
                 {
-                    webResponse(response, 403, "<p>The join form has expired. Refresh and try again.</p>"); return true;
+                    webResponse(response, templates, 403, "<p>The join form has expired. Refresh and try again.</p>"); return true;
                 }
                 try
                 {
@@ -1539,7 +1552,7 @@ namespace SudaGureum
                         const auto profiles = user->servers();
                         if(profiles.size() != 1)
                         {
-                            webResponse(response, 400, "<p>Choose an IRC server to join this channel.</p>"
+                            webResponse(response, templates, 400, "<p>Choose an IRC server to join this channel.</p>"
                                 "<p><a href=\"/channels\">Channels</a></p>");
                             return true;
                         }
@@ -1548,46 +1561,46 @@ namespace SudaGureum
                     else serverName = target->second;
                     const auto channel = user->joinServerChannel(serverName, request.form_.find("name")->second,
                         key == request.form_.end() ? std::string{} : key->second);
-                    redirect(response, historyUrl(channel.id_).c_str());
+                    redirect(response, templates, historyUrl(channel.id_).c_str());
                 }
                 catch(const std::out_of_range &)
                 {
-                    webResponse(response, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>");
+                    webResponse(response, templates, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>");
                 }
                 catch(const std::domain_error &)
                 {
-                    webResponse(response, 409, "<p>The previous departure is still awaiting IRC confirmation. Try joining again after it finishes.</p>"
+                    webResponse(response, templates, 409, "<p>The previous departure is still awaiting IRC confirmation. Try joining again after it finishes.</p>"
                         "<p><a href=\"/channels\">Channels</a></p>");
                 }
                 catch(const std::invalid_argument &)
                 {
-                    webResponse(response, 400, "<p>Enter one valid UTF-8 channel name and optional key within the IRC byte limit, without spaces, commas, or protocol delimiters.</p>"
+                    webResponse(response, templates, 400, "<p>Enter one valid UTF-8 channel name and optional key within the IRC byte limit, without spaces, commas, or protocol delimiters.</p>"
                         "<p><a href=\"/channels\">Channels</a></p>");
                 }
                 catch(const std::exception &)
                 {
-                    webResponse(response, 503, "<p>The channel could not be selected. Refresh the channel list and try again.</p>"
+                    webResponse(response, templates, 503, "<p>The channel could not be selected. Refresh the channel list and try again.</p>"
                         "<p><a href=\"/channels\">Channels</a></p>");
                 }
                 return true;
             });
         server.registerResourceProcessor("/rejoin",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    webResponse(response, 401, "<p>Sign in to rejoin a channel.</p>"); return true;
+                    webResponse(response, templates, 401, "<p>Sign in to rejoin a channel.</p>"); return true;
                 }
                 if(!request.queries_.empty() || !onlyParameters(request.form_, {"channel", "key", "csrf"}) ||
                     request.form_.count("channel") != 1 || request.form_.count("csrf") != 1)
                 {
-                    webResponse(response, 400, "<p>Provide one channel reference and an optional key.</p>"); return true;
+                    webResponse(response, templates, 400, "<p>Provide one channel reference and an optional key.</p>"); return true;
                 }
                 if(request.form_.find("csrf")->second != context.csrfToken())
                 {
-                    webResponse(response, 403, "<p>The rejoin form has expired. Refresh and try again.</p>"); return true;
+                    webResponse(response, templates, 403, "<p>The rejoin form has expired. Refresh and try again.</p>"); return true;
                 }
                 auto user = Users::instance().user(context.userId());
                 const auto conversation = resolveConversation(*user, request.form_, response);
@@ -1597,40 +1610,40 @@ namespace SudaGureum
                     const auto key = request.form_.find("key");
                     const auto channel = user->rejoinChannel(conversation->server_.name_, conversation->channel_.id_,
                         key == request.form_.end() ? std::string{} : key->second);
-                    redirect(response, historyUrl(channel.id_).c_str());
+                    redirect(response, templates, historyUrl(channel.id_).c_str());
                 }
                 catch(const std::domain_error &)
                 {
-                    webResponse(response, 409, "<p>This channel or an equivalent membership is still selected or awaiting departure confirmation.</p>"
+                    webResponse(response, templates, 409, "<p>This channel or an equivalent membership is still selected or awaiting departure confirmation.</p>"
                         "<p><a href=\"/channels\">Channels</a></p>");
                 }
                 catch(const std::invalid_argument &)
                 {
-                    webResponse(response, 400, "<p>The saved channel or supplied key cannot be used with this server.</p>");
+                    webResponse(response, templates, 400, "<p>The saved channel or supplied key cannot be used with this server.</p>");
                 }
                 catch(const std::exception &)
                 {
-                    webResponse(response, 503, "<p>The channel could not be selected. Refresh and try again.</p>");
+                    webResponse(response, templates, 503, "<p>The channel could not be selected. Refresh and try again.</p>");
                 }
                 return true;
             });
         server.registerResourceProcessor("/part",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    webResponse(response, 401, "<p>Sign in to leave a channel.</p>"); return true;
+                    webResponse(response, templates, 401, "<p>Sign in to leave a channel.</p>"); return true;
                 }
                 if(!request.queries_.empty() || !onlyParameters(request.form_, {"channel", "csrf"}) ||
                     request.form_.count("channel") != 1 || request.form_.count("csrf") != 1)
                 {
-                    webResponse(response, 400, "<p>Provide one channel reference.</p>"); return true;
+                    webResponse(response, templates, 400, "<p>Provide one channel reference.</p>"); return true;
                 }
                 if(request.form_.find("csrf")->second != context.csrfToken())
                 {
-                    webResponse(response, 403, "<p>The leave form has expired. Refresh and try again.</p>"); return true;
+                    webResponse(response, templates, 403, "<p>The leave form has expired. Refresh and try again.</p>"); return true;
                 }
                 auto user = Users::instance().user(context.userId());
                 const auto conversation = resolveConversation(*user, request.form_, response);
@@ -1638,26 +1651,26 @@ namespace SudaGureum
                 try
                 {
                     const auto channel = user->partChannel(conversation->server_.name_, conversation->channel_.id_);
-                    redirect(response, historyUrl(channel.id_).c_str());
+                    redirect(response, templates, historyUrl(channel.id_).c_str());
                 }
                 catch(const std::domain_error &)
                 {
-                    webResponse(response, 409, "<p>Wait for confirmed channel entry before leaving.</p>");
+                    webResponse(response, templates, 409, "<p>Wait for confirmed channel entry before leaving.</p>");
                 }
                 catch(const std::invalid_argument &)
                 {
-                    webResponse(response, 404, "<p>Channel not found.</p>");
+                    webResponse(response, templates, 404, "<p>Channel not found.</p>");
                 }
                 catch(const std::exception &)
                 {
-                    webResponse(response, 503, "<p>The channel could not be left. Refresh the channel and try again.</p>");
+                    webResponse(response, templates, 503, "<p>The channel could not be left. Refresh the channel and try again.</p>");
                 }
                 return true;
             });
         server.registerResourceProcessor("/read",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
@@ -1708,9 +1721,9 @@ namespace SudaGureum
                 return true;
             });
         server.registerResourceProcessor("/updates",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
@@ -1811,9 +1824,9 @@ namespace SudaGureum
                 return true;
             });
         server.registerResourceProcessor("/send-availability",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                     submissionResponse(response, 401, std::nullopt, "Sign in to continue.");
@@ -1856,9 +1869,9 @@ namespace SudaGureum
                 return true;
             });
         server.registerResourceProcessor("/send",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
@@ -1897,9 +1910,9 @@ namespace SudaGureum
                 return true;
             });
         server.registerResourceProcessor("/submission",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
@@ -1922,70 +1935,70 @@ namespace SudaGureum
                 return true;
             });
         server.registerResourceProcessor("/",
-            [](HttpConnection &conn, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &conn, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
-                    signInPage(response);
+                    signInPage(response, templates);
                 else
-                    channelHistory(context, request, response);
+                    channelHistory(context, request, response, templates);
                 return true;
             });
 
         server.registerResourceProcessor("/history",
-            [](HttpConnection &conn, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &conn, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
-                    redirect(response, "/login");
+                    redirect(response, templates, "/login");
                 else
-                    channelHistory(context, request, response);
+                    channelHistory(context, request, response, templates);
                 return true;
             });
 
         server.registerResourceProcessor("/login",
-            [](HttpConnection &conn, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &conn, const HttpRequest &request, HttpResponse &response)
             {
                 if(request.method_ == HttpRequest::Method::GET)
                 {
-                    signInPage(response);
+                    signInPage(response, templates);
                     return true;
                 }
-                if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
                 if(!request.queries_.empty() || request.form_.size() != 2 ||
                     request.form_.count("user_id") != 1 || request.form_.count("password") != 1)
                 {
-                    webResponse(response, 400, "<p>Provide one user ID and password in the sign-in form.</p>");
+                    webResponse(response, templates, 400, "<p>Provide one user ID and password in the sign-in form.</p>");
                     return true;
                 }
                 const auto &userId = request.form_.find("user_id")->second;
                 const auto &password = request.form_.find("password")->second;
                 if(userId.empty() || password.empty() || userId.size() > 256 || password.size() > 4096)
                 {
-                    signInPage(response, 401, true);
+                    signInPage(response, templates, 401, true);
                     return true;
                 }
                 UserContext context;
                 if(!context.authorize(userId, password))
                 {
-                    signInPage(response, 401, true);
+                    signInPage(response, templates, 401, true);
                     return true;
                 }
                 UserSessions::instance().remove(sessionKeyFromRequest(request));
-                redirect(response, "/");
+                redirect(response, templates, "/");
                 response.headers_.emplace("Set-Cookie", std::string(SessionCookie) + "=" + context.sessionKey() +
                     "; Path=/; Secure; HttpOnly; SameSite=Strict");
                 return true;
             });
 
         server.registerResourceProcessor("/logout",
-            [](HttpConnection &conn, const HttpRequest &request, HttpResponse &response)
+            [&templates](HttpConnection &conn, const HttpRequest &request, HttpResponse &response)
             {
-                if(!allowMethod(request, response, HttpRequest::Method::POST)) return true;
+                if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
                 UserSessions::instance().remove(sessionKeyFromRequest(request));
-                redirect(response, "/login");
+                redirect(response, templates, "/login");
                 response.headers_.emplace("Set-Cookie", std::string(SessionCookie) +
                     "=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0");
                 return true;

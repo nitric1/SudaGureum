@@ -18,6 +18,7 @@ async function fixture(command, ...args) {
 
 async function signIn(page) {
     await page.goto(home);
+    await expect(page.getByRole('heading', {name: 'Sign in (' + mode + ')', exact: true})).toBeVisible();
     await page.getByLabel('User ID').fill(process.env.SUDA_TEST_USER);
     await page.getByLabel('Password').fill(process.env.SUDA_TEST_PASSWORD);
     await page.getByRole('button', {name: 'Sign in'}).click();

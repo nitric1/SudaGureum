@@ -31,7 +31,7 @@ set(EXECUTABLE_OUTPUT_PATH ${PROJECT_BINARY_DIR}/Bin)
 set(CMAKE_C_FLAGS "${FLAG}")
 set(CMAKE_CXX_FLAGS "${FLAG}")
 
-file(GLOB_RECURSE SOURCES "SudaGureum/*.cpp")
+file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "SudaGureum/*.cpp")
 
 find_package(Boost 1.51.0 COMPONENTS
     algorithm

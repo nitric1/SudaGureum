@@ -97,12 +97,16 @@ def run(args, directory, certificates, seeded):
         values['web_path'] = web_root.name
         stylesheet = web_root / 'static' / 'history.css'
         original_css = stylesheet.read_bytes()
+        login_template = web_root / 'templates' / 'login.mustache'
+        original_login = login_template.read_text(encoding='utf-8')
         archive = Path(values['data_path']) / 'Archive.db'
         if seeded:
             seeded_archive(archive, values)
         for mode in (('seeded' if seeded else 'empty'), 'reopened'):
             heading_color = 'rgb(31, 63, 95)' if mode == 'reopened' else 'rgb(15, 47, 79)'
             stylesheet.write_bytes(original_css + f'\nh1 {{ color: {heading_color}; }}\n'.encode('ascii'))
+            login_template.write_text(original_login.replace('<h2>Sign in</h2>', f'<h2>Sign in ({mode})</h2>'),
+                                      encoding='utf-8')
             with web_server(executable, directory, irc, values):
                 peer = Peer(irc, '#send')
                 try:

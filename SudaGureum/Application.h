@@ -5,6 +5,7 @@
 namespace SudaGureum
 {
     class HttpServer;
+    class WebTemplates;
 
     class Application : public Singleton<Application>
     {
@@ -19,7 +20,7 @@ namespace SudaGureum
 
     private:
         void registerHttpResourceProcessors(HttpServer &server,
-            const std::map<std::string, std::vector<uint8_t>> &webAssets);
+            const std::map<std::string, std::vector<uint8_t>> &webAssets, const WebTemplates &templates);
 
     private:
         bool daemonized_;

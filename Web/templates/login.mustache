@@ -1,0 +1,19 @@
+{{> page_open}}
+{{#failed}}
+  <p>Incorrect user ID or password.</p>
+{{/failed}}
+  <h2>Sign in</h2>
+  <form method="post" action="/login">
+    <p>
+      <label>User ID
+        <input name="user_id" autocomplete="username" required>
+      </label>
+    </p>
+    <p>
+      <label>Password
+        <input type="password" name="password" autocomplete="current-password" required>
+      </label>
+    </p>
+    <button type="submit">Sign in</button>
+  </form>
+{{> page_close}}
