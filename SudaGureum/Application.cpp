@@ -519,14 +519,14 @@ namespace SudaGureum
             if(!onlyParameters(request.queries_, {"before"}) || !positiveBoundary(request.queries_, "before", before))
             {
                 if(updates) submissionResponse(response, 400, std::nullopt, "Invalid mention cursor.");
-                else webResponse(response, templates, 400, "<p>Invalid mention cursor.</p><p><a href=\"/mentions\">Unread mentions</a></p>");
+                else feedbackResponse(response, templates, 400, "Invalid mention cursor.", "/mentions", "Unread mentions");
                 return true;
             }
             const auto user = Users::instance().user(context.userId());
             const auto snapshot = user->archive().unreadMentions(50,
                 before ? std::optional(before) : std::nullopt);
             const auto servers = user->servers();
-            std::string rows;
+            TemplateData rows(TemplateData::type::list);
             for(const auto &mention : snapshot.mentions_)
             {
                 const auto server = servers.find(mention.serverName_);
@@ -534,13 +534,25 @@ namespace SudaGureum
                 const auto id = std::to_string(mention.id_);
                 const auto channel = std::to_string(mention.channelId_);
                 const auto action = ircActionText(mention.message_);
-                const auto preview = action ? "* " + htmlText(mention.nickname_) + htmlText(*action) :
-                    htmlText(mention.nickname_) + ": " + htmlText(mention.message_);
-                rows += "<li data-message-id=\"" + id + "\" data-channel-id=\"" + channel + "\"><a href=\"/history?channel=" +
-                    channel + "&amp;message=" + id + "#message-" + id + "\">" + htmlText(server->label_) + " / " +
-                    htmlText(mention.channel_) + " — " + preview + "</a></li>";
+                TemplateData row("message_id", id);
+                row.set("channel_id", channel);
+                row.set("history_url", historyUrl(mention.channelId_) + "&message=" + id + "#message-" + id);
+                row.set("server_label", server->label_);
+                row.set("channel_name", mention.channel_);
+                row.set("nickname", mention.nickname_);
+                row.set("action", action.has_value());
+                row.set("message", action ? std::string(*action) : mention.message_);
+                rows.push_back(row);
             }
             const std::string older = snapshot.more_ ? "/mentions?before=" + std::to_string(snapshot.mentions_.back().id_) : "";
+            TemplateData view("user_id", context.userId());
+            view.set("unread_scope", context.unreadScope());
+            view.set("unread_revision", std::to_string(snapshot.revision_));
+            view.set("mentions", rows);
+            view.set("has_mentions", !rows.is_empty_list());
+            view.set("earlier", before != 0);
+            view.set("older", older);
+            view.set("has_older", !older.empty());
             if(updates)
             {
                 rapidjson::StringBuffer buffer;
@@ -548,7 +560,7 @@ namespace SudaGureum
                 json.StartObject();
                 json.Key("unread_scope"); json.String(context.unreadScope());
                 json.Key("unread_revision"); json.String(std::to_string(snapshot.revision_));
-                json.Key("rows_html"); json.String(rows);
+                json.Key("rows_html"); json.String(rows.is_empty_list() ? std::string{} : templates.render("mention_rows", view));
                 json.Key("older"); json.String(older);
                 json.EndObject();
                 responseHeaders(response, 200, "application/json; charset=UTF-8");
@@ -556,17 +568,7 @@ namespace SudaGureum
             }
             else
             {
-                webResponse(response, templates, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>"
-                    "<p><a href=\"/servers\">Servers</a> / <a href=\"/channels\">Channels</a> / "
-                    "<a href=\"/unread-channels\">Unread channels</a></p><h2>Unread mentions</h2>" +
-                    (before ? std::string("<p><a href=\"/mentions\">Latest mentions</a></p>") : "") +
-                    "<ul id=\"mention-list\" data-unread-scope=\"" + htmlText(context.unreadScope()) +
-                    "\" data-unread-revision=\"" + std::to_string(snapshot.revision_) + "\">" + rows +
-                    "</ul><p id=\"mentions-empty\"" + (rows.empty() ? "" : " hidden") +
-                    ">No unread mentions on this page.</p><p><a id=\"older-mentions\"" +
-                    (older.empty() ? " hidden" : " href=\"" + older + "\"") + ">Older mentions</a></p>"
-                    "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>"
-                    "<script src=\"/live.js\" defer></script><script src=\"/channels.js\" defer></script>");
+                templateResponse(response, templates, 200, "mentions", view);
                 response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self';"
                     " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
             }

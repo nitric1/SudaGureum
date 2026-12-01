@@ -54,6 +54,11 @@ def mention_case(executable, directory, browser_channel):
         with web_server(executable, directory, a, values) as conn:
             cookie = login(values)
             token = csrf(cookie)
+            initial = page(cookie)
+            empty = response_json(cookie, "/mentions/updates")
+            check(entries(initial) == [] and empty["rows_html"] == "" and empty["older"] == ""
+                  and '<p id="mentions-empty">No unread mentions on this page.</p>' in initial
+                  and 'id="older-mentions" hidden' in initial, "Empty mention state changed")
             for path in ("/channels", "/servers", "/history", "/unread-channels"):
                 check('href="/mentions"' in page(cookie, path), ("Missing mention navigation", path))
             other = add_profile(cookie, token, b.port, archive)
@@ -82,7 +87,7 @@ def mention_case(executable, directory, browser_channel):
                                  (f"/history?channel={first}&message={foreign}", 303)):
                 status, _, body = request(path=path, cookie=cookie)
                 check(status == denied and "#dev" not in body, ("Revoked session", path, status))
-            partial = "\x01ACTION waves at Collector\x01"
+            partial = '\x01ACTION waves <& "구름"> at Collector\x01'
             peer_a.send(partial)
             peer_a.send("context before")
             target_text = "COLLECTOR: <old & offline>"
@@ -133,6 +138,18 @@ def mention_case(executable, directory, browser_channel):
                   "Matching endpoints lost their identity or changed the editable name")
             check(rename(cookie, token, other, "Network B")[0] == 303, "Could not restore the unique display name")
             saved = list_mentions(cookie)
+            initial = page(cookie)
+            updates = response_json(cookie, "/mentions/updates")
+            check(entries(updates["rows_html"]) == entries(initial), "Mention fragments differ from the initial page")
+            older = updates["older"]
+            check(older and f'href="{older}"' in initial, "Mention update lost the older-page boundary")
+            earlier = response_json(cookie, older.replace("/mentions?", "/mentions/updates?"))
+            check(entries(earlier["rows_html"]) == entries(page(cookie, older)),
+                  "Earlier mention fragments differ from their page")
+            check("&amp;lt;" not in earlier["rows_html"] and "&lt;&amp; &quot;구름&quot;&gt;" in earlier["rows_html"],
+                  "Action preview was not escaped exactly once")
+            check(any(label.endswith('* Peer waves <& "구름"> at Collector')
+                      for _, _, _, label in entries(earlier["rows_html"])), "Action preview formatting changed")
             expected = {row_id(archive, text) for text in
                         [partial, target_text, new_nick, "OtherNick: keep on B"] + [f"New[Nick]: page {i}" for i in range(51)]}
             ids = [row[1] for row in saved]

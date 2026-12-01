@@ -1,0 +1,13 @@
+{{> page_open}}
+<p>Signed in as {{user_id}}</p>
+<p><a href="/servers">Servers</a> / <a href="/channels">Channels</a> / <a href="/unread-channels">Unread channels</a></p>
+<h2>Unread mentions</h2>
+{{#earlier}}<p><a href="/mentions">Latest mentions</a></p>{{/earlier}}
+<ul id="mention-list" data-unread-scope="{{unread_scope}}" data-unread-revision="{{unread_revision}}">
+{{> mention_rows}}
+</ul>
+<p id="mentions-empty"{{#has_mentions}} hidden{{/has_mentions}}>No unread mentions on this page.</p>
+<p><a id="older-mentions"{{#has_older}} href="{{older}}"{{/has_older}}{{^has_older}} hidden{{/has_older}}>Older mentions</a></p>
+<form method="post" action="/logout"><button type="submit">Sign out</button></form>
+<script src="/live.js" defer></script><script src="/channels.js" defer></script>
+{{> page_close}}

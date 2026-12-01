@@ -7,6 +7,7 @@ import shutil
 import socket
 import tempfile
 
+from channel_routing import response_json
 from stage1_integration import check, config_text, write_config
 from stage2_integration import MappingIrc, ping
 from stage3_auth import certificate, login, request, sign_out, web_server
@@ -14,25 +15,24 @@ from stage3_live import assert_web_rejected
 from stage3_setup import PASSWORD, setup
 
 
-TEMPLATES = ("login", "page_open", "page_close", "redirect", "method_error", "feedback")
+LIST_PARTIALS = ("server_row", "server_join", "channel_row", "unread_row", "mention_row")
 
 
 def startup_cases(executable, directory, irc, values, web_root):
     config = directory / "invalid-template.conf"
     write_config(config, values)
-    for name in TEMPLATES:
-        path = web_root / "templates" / (name + ".mustache")
+    for path in sorted((web_root / "templates").glob("*.mustache")):
         saved = path.read_bytes()
         path.unlink()
         try:
-            assert_web_rejected(executable, directory, config, irc, name + ".mustache")
+            assert_web_rejected(executable, directory, config, irc, path.name)
         finally:
             path.write_bytes(saved)
         for broken in (b"\xff", b"{{#failed}}unclosed", b"{{/unopened}}", b"{{=x y=}}x",
                        b"{{#failed}}mismatch{{/other}}"):
             path.write_bytes(broken)
             try:
-                assert_web_rejected(executable, directory, config, irc, name + ".mustache")
+                assert_web_rejected(executable, directory, config, irc, path.name)
             finally:
                 path.write_bytes(saved)
 
@@ -73,6 +73,30 @@ def private_sources(cookie=None):
         check(status == 404 and "{{>" not in body, (path, status, body))
 
 
+def check_list_partials(cookie):
+    for path, names in (("/servers", ("server_row", "server_join")),
+                        ("/channels", ("server_join", "channel_row")),
+                        ("/history", ("server_join", "channel_row")),
+                        ("/unread-channels", ("unread_row",)), ("/mentions", ("mention_row",))):
+        status, _, page = request(path=path, cookie=cookie)
+        for name in names:
+            check(status == 200 and f"<!-- {name} -->" in page, (path, status, name))
+
+    for path in ("/servers", "/channels", "/unread-channels", "/mentions"):
+        status, _, page = request(path=path + "?unexpected=1", cookie=cookie)
+        check(status == 400 and "feedback-template-marker" in page, (path, status))
+
+    catalog = response_json(cookie, "/unread?settings=1")
+    server, = catalog["server_names"]
+    channel, = catalog["channels"]
+    unread, = response_json(cookie, "/unread-channels/updates")["channels"]
+    mentions = response_json(cookie, "/mentions/updates")
+    for fragment, name in ((server["row_html"], "server_row"), (server["join_html"], "server_join"),
+                           (channel["row_html"], "channel_row"), (unread["row_html"], "unread_row"),
+                           (mentions["rows_html"], "mention_row")):
+        check(f"<!-- {name} -->" in fragment, f"Missing edited {name} in HTTPS update")
+
+
 def rendered_cases(executable, directory, irc, values, web_root):
     page = web_root / "templates" / "login.mustache"
     source = page.read_text(encoding="utf-8")
@@ -84,6 +108,9 @@ def rendered_cases(executable, directory, irc, values, web_root):
     page.write_text(source, encoding="utf-8")
     feedback = web_root / "templates" / "feedback.mustache"
     feedback.write_text(feedback.read_text(encoding="utf-8") + "<p>feedback-template-marker</p>", encoding="utf-8")
+    for name in LIST_PARTIALS:
+        with (web_root / "templates" / (name + ".mustache")).open("a", encoding="utf-8") as partial:
+            partial.write(f"\n<!-- {name} -->\n")
     with web_server(executable, directory, irc, values) as conn:
         for path in ("/", "/login"):
             status, headers, body = request(path=path)
@@ -119,6 +146,10 @@ def rendered_cases(executable, directory, irc, values, web_root):
         page_headers(headers)
         check(status == 400 and "feedback-template-marker" in body, (status, body))
         cookie = login(values)
+        message = f":Peer!user@localhost PRIVMSG {values['irc_channel']} :{values['irc_nickname']}: hello\r\n"
+        irc.send(conn, message.encode())
+        ping(irc, conn, values["irc_nickname"], "list-rows-ready")
+        check_list_partials(cookie)
         for path, target, label in (("/server/rename", "/servers", "Servers"),
                                     ("/server/add", "/servers", "Servers"),
                                     ("/server/edit", "/servers", "Servers"),
@@ -145,7 +176,8 @@ def rendered_cases(executable, directory, irc, values, web_root):
     with web_server(executable, directory, irc, dict(values, web_path=str(second))):
         body = request(path="/login")[2]
         check("Another configured sign-in" in body and heading not in body, body)
-    print("PASS: external template edits, root selection after restart, private sources, form feedback and concurrent sign-in render state")
+    print("PASS: edited list partials on pages and HTTPS updates, form feedback, private sources, "
+          "concurrent sign-in and root selection after restart")
 
 
 def main():
