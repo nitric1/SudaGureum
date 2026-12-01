@@ -9,6 +9,31 @@ Review this plan with the [0.8 product plan](product-plan-0.8.md) before impleme
 - **Publication and browser.** In `User`, resolve changes through the owning client's saved catalog and publish immutable state keyed by server key and channel ID. Check `Joined`, the active client and membership under `collectionStateLock_`. Follow the scoped observer and coalesced strand wake-up pattern in `Archive::observe` and `WebSocketConnection`. Keep roster data and observers in `User` memory and call observers outside state locks. In `history.mustache`, `history.js` and `history.css`, show the list, count and status for the selected channel. Use `live.js` on the existing socket, render nicknames as text and clear the list on view or socket replacement. Keep the list scrollable and bound DOM rendering batches.
 - **Accept.** Extend the local peers in `Test/irc_membership.py` and `Test/conversation_wss.py` with split and duplicate NAMES, malformed rows, intervening membership events, case-equivalent and case-distinct nicks, cross-channel QUIT, self-kick, local leave, reconnect and stale replies. Change CASEMAPPING mid-connection and exceed the roster bounds. Exercise a roster spanning multiple pages while chat continues. Use the Playwright harness in `Test/stage3_browser.py` to verify the visible count and list through these transitions. Rerun `Test/channel_part.py`, `Test/channel_topic.py` and `Test/stage5_reconnect.py` for affected behavior.
 
+### S1 implementation evidence
+
+The live name/count path is implemented. The [client reference](conversation-api.md#live-members)
+defines scoped pages, single-use cursors, mapping and availability generations,
+retirement rules and the browser hooks for later stages. Initial NICK changes
+conservatively drain the old assembly before a fresh NAMES query. Ambiguous
+unlabeled streams remain unavailable until reconnect. No database migration is
+introduced; roles, completion and WHOIS remain in S2 through S4.
+
+Windows x64 Release MSBuild and CMake builds passed. Local acceptance passed
+`irc_membership.py`, `conversation_wss.py`, the controlled IRC and WSS checks,
+native template checks and all six Chrome modes in `stage3_browser.py`. The
+browser checks include chat during large paging, a newer pending revision,
+scope loss during off-DOM rendering, bounded retries and storage exclusion.
+Same-membership availability loss during rendering uses controlled browser
+delivery replay; actual IRC count, byte and buffered-change overflow is covered
+by the WSS fixture. Windows fixture shutdown used Ctrl+Break.
+
+Affected regressions passed: `channel_part.py`, `channel_topic.py`,
+`stage5_reconnect.py`, `http_connections.py`, `web_templates.py`, `read_wss.py`
+(including the independent API worked example), `account_wss.py`,
+`submission_wss.py`, `irc_modes.py` and `archive_startup.py`. Independent QA
+retains ownership of the final 0.7 upgrade/rollback and HTTP baseline comparison;
+these local results do not constitute final review or QA approval.
+
 ## S2 · Display channel role prefixes (R2, R5)
 
 - Preserve the order and symbols of `005 PREFIX` with mode-keyed role sets. The current `NicknamePrefixMap` loses advertised order and `Participant::modes_` only represents five roles. Keep the existing default order and symbols when `PREFIX` is absent, handle invalid advertisements safely and reset per attempt. Reuse `CHANMODES` parameter consumption in `procMessage` for mixed mode strings. Merge known roles from NAMES and apply intervening `MODE` changes in wire order. Request `multi-prefix` when offered, independently of the existing `batch` and `labeled-response` pair. Display the highest known role from the member page's optional `prefix` field, keeping the nickname separate. [IRCv3 multi-prefix](https://ircv3.net/specs/extensions/multi-prefix)

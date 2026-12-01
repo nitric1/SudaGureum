@@ -32,12 +32,14 @@
           key => compare(data.position[key], previous[key]) < 0)) return;
       selected.apply(data);
       selected.position = data.position;
+      emit('conversation', data);
     }
   };
   const open = (kind, selected) => {
     selected.generation = kind + '-' + crypto.randomUUID(); selected.revision = '0'; selected.epoch = null;
     const id = String(++serial), params = {...selected.params, generation: selected.generation};
     if (kind === 'conversation' && selected.position) params.position = selected.position;
+    if (kind === 'conversation') emit('conversation-scope', params);
     requests.set(id, kind); socket.send(JSON.stringify({type: 'request', id, op: kind + '.open', params}));
   };
   const reconnect = () => {
@@ -58,6 +60,7 @@
         if (envelope.type === 'event') {
           if (envelope.event === 'account.batch') deliver('account', envelope.data);
           else if (envelope.event === 'conversation.batch') deliver('conversation', envelope.data);
+          else if (envelope.event === 'members.changed') emit('members-changed', envelope.data);
         } else {
           const kind = requests.get(envelope.id); if (!kind) return;
           requests.delete(envelope.id);

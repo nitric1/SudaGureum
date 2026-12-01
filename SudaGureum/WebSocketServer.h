@@ -4,6 +4,7 @@
 #include "Socket.h"
 #include "WebSocketParser.h"
 #include "Archive.h"
+#include "IrcClient.h"
 
 namespace SudaGureum
 {
@@ -22,11 +23,20 @@ namespace SudaGureum
         void revoke();
         void stop();
         void close(uint16_t code, const std::vector<uint8_t> &payload = {});
-        void queue(WebSocketFrameOpcode opcode, std::vector<uint8_t> payload);
+        struct MembersScope
+        {
+            uint64_t subscription_, membership_, mappingGeneration_, availabilityGeneration_;
+            std::string caseMapping_, requestId_, state_, cursor_;
+        };
+        void queue(WebSocketFrameOpcode opcode, std::vector<uint8_t> payload, std::optional<MembersScope> members = std::nullopt);
         void writeNext();
         void control(const WebSocketRequest &request);
         void dispatch(const SudaGureumRequest &request);
         void openConversation(const SudaGureumRequest &request);
+        void membersRequest(const SudaGureumRequest &request);
+        void clearMembers();
+        void pumpMembers();
+        void releaseMembersCursor();
         void openAccount(const SudaGureumRequest &request);
         void submissionRequest(const SudaGureumRequest &request);
         void acknowledgeRead(const SudaGureumRequest &request);
@@ -42,7 +52,7 @@ namespace SudaGureum
         std::string conversationState();
         std::string conversationData(const std::vector<LogLine> &entries, const std::string &state);
         void error(const SudaGureumRequest &request, const char *code);
-        void result(const SudaGureumRequest &request, const std::string &data);
+        void result(const SudaGureumRequest &request, const std::string &data, std::optional<MembersScope> members = std::nullopt);
 
         asio::strand<asio::io_context::executor_type> strand_;
         std::shared_ptr<BufferedWriterSocketBase> socket_;
@@ -52,7 +62,15 @@ namespace SudaGureum
         uint64_t accountObserver_ = 0, accountSubscription_ = 0, accountRevision_ = 0;
         std::string accountGeneration_, lastAccountState_;
         std::optional<int64_t> mentionsBefore_;
-        bool accountDirty_ = false, accountTurn_ = true;
+        bool accountDirty_ = false;
+        size_t subscriptionTurn_ = 0;
+        uint64_t membersObserver_ = 0, membersRevision_ = 0;
+        bool membersDirty_ = false;
+        std::shared_ptr<const IrcClient::Roster> membersSnapshot_;
+        size_t membersOffset_ = 0;
+        std::string membersCursor_;
+        std::chrono::steady_clock::time_point membersCursorExpires_;
+        asio::steady_timer membersCursorTimer_;
         uint64_t conversationObserver_ = 0, subscription_ = 0;
         std::string server_, channel_, generation_;
         int64_t channelId_ = 0, messageId_ = 0;
@@ -70,7 +88,8 @@ namespace SudaGureum
         WebSocketParser parser_;
         std::array<uint8_t, 65536> input_{};
         asio::steady_timer closeTimer_;
-        std::deque<std::vector<uint8_t>> output_;
+        struct Output { std::vector<uint8_t> frame_; std::optional<MembersScope> members_; };
+        std::deque<Output> output_;
         size_t pendingBytes_ = 0;
         static constexpr size_t MaxPendingBytes = 1024 * 1024;
         friend class HttpConnection;

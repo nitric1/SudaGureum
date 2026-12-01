@@ -101,6 +101,82 @@ namespace SudaGureum
         {
             IrcClientPool pool;
             stopDuringResolve(pool);
+            {
+                auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 999));
+                client->attempt_ = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");
+                client->attempt_->socket_ = std::make_shared<ControlledSocket>();
+                client->attempt_->registered_ = true;
+                client->closed_ = false; client->nickname_ = "Collector";
+                auto &channel = client->channels_["#deadline"];
+                channel.topicMembership_ = 1;
+                client->beginRoster("#deadline", channel);
+                channel.rosterExpires_ = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+                client->procMessage(IrcMessage("local", "366", {"Collector", "#deadline", "end"}));
+                check(channel.rosterState_ == "unavailable" && channel.participants_.empty(),
+                    "A delayed timer allowed late NAMES completion");
+                client->beginRoster("#deadline", channel);
+                channel.rosterExpires_ = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+                client->procMessage(IrcMessage("local", "353", {"Collector", "=", "#deadline", "Late"}));
+                check(channel.rosterState_ == "unavailable" && channel.participants_.empty(),
+                    "A delayed timer allowed a late NAMES chunk");
+                client->beginRoster("#deadline", channel);
+                const auto assembly = channel.rosterAssembly_;
+                client->procMessage(IrcMessage("local", "353", {"Collector", "=", "#deadline", "A C"}));
+                client->procMessage(IrcMessage("A!u@h", "NICK", {"B"}));
+                client->procMessage(IrcMessage("C!u@h", "NICK", {"A"}));
+                client->procMessage(IrcMessage("local", "353", {"Collector", "=", "#deadline", "B A"}));
+                client->procMessage(IrcMessage("local", "366", {"Collector", "#deadline", "end"}));
+                check(channel.rosterState_ == "loading" && channel.rosterAssembly_ > assembly,
+                    "Ambiguous nickname reuse did not start a fresh assembly");
+                client->procMessage(IrcMessage("local", "353", {"Collector", "=", "#deadline", "B A"}));
+                client->procMessage(IrcMessage("local", "366", {"Collector", "#deadline", "end"}));
+                check(channel.participants_.size() == 3, "Resynchronization lost a reused nickname");
+                size_t publications = 0;
+                client->onChannelRoster += [&](const auto &) { ++publications; };
+                client->procMessage(IrcMessage("Absent!u@h", "QUIT", {"bye"}));
+                client->procMessage(IrcMessage("Absent!u@h", "NICK", {"Other"}));
+                check(publications == 0, "Unrelated changes copied an unchanged roster");
+                client->procMessage(IrcMessage("B!u@h", "NICK", {"Renamed"}));
+                check(publications == 1 && channel.participants_.size() == 3,
+                    "Rename published an intermediate count or duplicate snapshot");
+                client->beginRoster("#deadline", channel);
+                client->procMessage(IrcMessage("local", "353", {"Collector", "=", "#deadline", "A"}));
+                client->procMessage(IrcMessage("A!u@h", "PART", {"#deadline"}));
+                client->procMessage(IrcMessage("B!u@h", "NICK", {"A"}));
+                client->procMessage(IrcMessage("local", "353", {"Collector", "=", "#deadline", "A"}));
+                client->procMessage(IrcMessage("local", "366", {"Collector", "#deadline", "end"}));
+                check(channel.rosterState_ == "loading", "PART followed by nickname reuse did not resynchronize");
+                client->procMessage(IrcMessage("local", "353", {"Collector", "=", "#deadline", "A"}));
+                client->procMessage(IrcMessage("local", "366", {"Collector", "#deadline", "end"}));
+                check(channel.participants_.size() == 2, "PART followed by nickname reuse lost the current identity");
+                client->beginRoster("#deadline", channel);
+                client->leaveChannel("#deadline");
+                for(size_t rejoin = 0; rejoin < 3; ++rejoin)
+                {
+                    auto &replacement = client->channels_["#deadline"];
+                    replacement.topicMembership_ = rejoin + 2;
+                    client->beginRoster("#deadline", replacement);
+                    client->procMessage(IrcMessage("local", "366", {"Collector", "#deadline", "old end"}));
+                    check(replacement.rosterState_ == "unavailable", "A retired overlapping stream became attributable");
+                    client->leaveChannel("#deadline");
+                }
+                client->serverOptions_.insert_or_assign("CASEMAPPING", "ascii");
+                for(const auto *name : {"#scope[", "#scope{"})
+                {
+                    auto &scope = client->channels_[name]; scope.topicMembership_ = ++client->nextTopicMembership_;
+                    client->beginRoster(name, scope);
+                }
+                client->serverOptions_.insert_or_assign("CASEMAPPING", "rfc1459"); client->remapRosters();
+                client->procMessage(IrcMessage("local", "366", {"Collector", "#scope{", "ambiguous end"}));
+                check(client->channels_.at("#scope[").namesPending_ && client->channels_.at("#scope{").namesPending_,
+                    "Ambiguous 366 ended another channel's NAMES stream");
+                client->serverOptions_.insert_or_assign("CASEMAPPING", "ascii"); client->remapRosters();
+                check(client->channels_.at("#scope[").rosterState_ == "unavailable" &&
+                    client->channels_.at("#scope{").rosterState_ == "unavailable", "Mapping restoration overlapped an unretired stream");
+                client->forceClose();
+                client->ioc_.restart(); client->ioc_.poll();
+                std::cout << "PASS: worker-delayed NAMES deadlines, nickname reuse resync, atomic rename, no-op changes and sticky stream retirement\n";
+            }
             auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 1));
             User user("test", pool, {});
             auto &archive = user.archive();

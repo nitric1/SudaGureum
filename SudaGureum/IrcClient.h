@@ -67,15 +67,20 @@ namespace SudaGureum
             }
         };
 
-        typedef boost::multi_index_container<
-            Participant,
-            boost::multi_index::indexed_by<
-                boost::multi_index::ordered_unique<
-                    boost::multi_index::member<Participant, std::string, &Participant::nickname_>,
-                    LessCaseInsensitive
-                >
-            >
-        > ChannelParticipantSet;
+        using ChannelParticipantSet = std::map<std::string, Participant>;
+
+        struct Roster
+        {
+            std::string state_ = "unavailable", caseMapping_ = "rfc1459";
+            uint64_t membership_ = 0, revision_ = 0, mappingGeneration_ = 0, availabilityGeneration_ = 0;
+            std::vector<Participant> members_;
+        };
+        struct ChannelRosterArgs
+        {
+            std::weak_ptr<IrcClient> ircClient_;
+            std::string channel_, attempt_;
+            std::shared_ptr<const Roster> roster_;
+        };
 
         struct Channel
         {
@@ -93,6 +98,14 @@ namespace SudaGureum
             std::string topicSetter_;
             std::chrono::system_clock::time_point topicSetTime_;
             ChannelParticipantSet participants_;
+            struct RosterChange { std::string nickname_; std::optional<Participant> participant_; };
+            std::vector<RosterChange> rosterChanges_;
+            size_t rosterBytes_ = 0;
+            bool namesPending_ = false, resyncRoster_ = false, ambiguousRosterScope_ = false;
+            std::string rosterState_ = "loading";
+            std::shared_ptr<asio::steady_timer> rosterTimer_;
+            uint64_t rosterAssembly_ = 0;
+            std::chrono::steady_clock::time_point rosterExpires_;
             std::string key_;
             size_t limit_;
 
@@ -235,6 +248,7 @@ namespace SudaGureum
         Event<const PartChannelArgs &> onPartChannel;
         Event<const JoinRefusalArgs &> onJoinRefusal;
         Event<const ChannelTopicArgs &> onChannelTopic;
+        Event<const ChannelRosterArgs &> onChannelRoster;
         Event<const ChannelMessageArgs &> onChannelMessage;
         Event<const ChannelMessageArgs &> onChannelNotice;
         Event<const PersonalMessageArgs &> onPersonalMessage;
@@ -275,6 +289,14 @@ namespace SudaGureum
         bool isMyPrefix(const std::string &prefix) const;
         bool mentionsNickname(std::string_view message) const;
         bool isChannel(const std::string &str) const;
+        std::string caseMapping() const;
+        std::string nicknameKey(std::string_view nickname) const;
+        void publishRoster(const std::string &channel, Channel &state);
+        void beginRoster(const std::string &channel, Channel &state, bool query = false);
+        void unavailableRoster(const std::string &channel, Channel &state);
+        void changeParticipant(const std::string &channel, Channel &state, const std::string &nickname,
+            std::optional<Participant> participant, bool names = false, bool publish = true);
+        void remapRosters();
         Participant parseParticipant(const std::string &nicknameWithPrefix) const;
 
     private:
@@ -325,7 +347,8 @@ namespace SudaGureum
         std::string nickname_;
 
         ChannelMap channels_;
-        uint64_t nextTopicMembership_ = 0;
+        std::set<std::string> retiredNames_;
+        uint64_t nextTopicMembership_ = 0, mappingGeneration_ = 0;
         std::vector<std::string> departingChannels_;
         std::vector<std::shared_ptr<JoinRequest>> joinRequests_;
 

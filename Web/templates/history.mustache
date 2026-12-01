@@ -13,6 +13,11 @@
     <p id="topic-status" role="status">{{topic_status}}</p>
     <p id="topic-text"{{^has_topic}} hidden{{/has_topic}}>{{topic_text}}</p>
   </section>
+  <section id="channel-members" aria-label="Channel members" data-state="unavailable" data-membership="0" data-revision="0">
+    <h3>Members <span id="members-count"></span></h3>
+    <p id="members-status" role="status">Waiting for live members.</p>
+    <ul id="members-list" aria-label="Member list"></ul>
+  </section>
   <form id="leave-channel" method="post" action="/part"{{^can_leave}} hidden{{/can_leave}}>
     <input type="hidden" name="channel" value="{{channel_id}}">
     <input type="hidden" name="csrf" value="{{csrf}}">

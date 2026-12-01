@@ -15,3 +15,7 @@ tr:target {
   outline: 2px solid currentColor;
   outline-offset: -2px;
 }
+
+#members-list { max-height: 16rem; overflow-y: auto; overflow-wrap: anywhere; }
+.member-row { display: flex; gap: .5rem; align-items: baseline; }
+.member-nickname { white-space: pre-wrap; }

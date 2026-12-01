@@ -270,6 +270,11 @@ def main():
         resume_directory = directory / "resume"
         resume_directory.mkdir()
         resume_case(args.executable.resolve(), resume_directory, directory)
+        from members_wss import protocol_case, bounds_case
+        for name, run in (("members", protocol_case), ("member-bounds", bounds_case)):
+            target = directory / name
+            target.mkdir()
+            run(args.executable.resolve(), target, directory)
 
 
 if __name__ == "__main__":

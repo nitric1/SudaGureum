@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+import uuid
 
 from archive_schema import current_archive_schema
 from stage1_integration import check
@@ -77,6 +78,13 @@ def browser(mode, irc, peer, values, archive, channel, heading_color):
                     irc.confirm(irc.collector(), '#send')
                 elif command == 'writes':
                     result = [line for nick, line in irc.wire_messages() if nick == 'Collector']
+                elif command == 'irc':
+                    from stage2_integration import ping
+                    irc.send(irc.collector(), ('\r\n'.join(args) + '\r\n').encode())
+                    ping(irc, irc.collector(), 'Collector', 'browser-roster-' + uuid.uuid4().hex)
+                elif command == 'names':
+                    from members_wss import names
+                    names(irc, irc.collector(), '#send', args[0], end=args[1] if len(args) > 1 else True)
                 else:
                     raise AssertionError(command)
                 process.stdin.write(json.dumps(result) + '\n')
@@ -100,7 +108,7 @@ def run(args, directory, certificates, seeded):
         archive = Path(values['data_path']) / 'Archive.db'
         if seeded:
             seeded_archive(archive, values)
-        modes = ('seeded', 'reopened', 'switched') if seeded else ('empty', 'reopened')
+        modes = ('roster',) if args.roster_only else (('seeded', 'reopened', 'switched') if seeded else ('empty', 'reopened', 'roster'))
         for mode in modes:
             working_directory = directory / ('working-' + mode)
             working_directory.mkdir()
@@ -132,11 +140,12 @@ if __name__ == '__main__':
     parser.add_argument('executable', type=Path)
     parser.add_argument('--browser-channel', default='chrome')
     parser.add_argument('--openssl', default='openssl')
+    parser.add_argument('--roster-only', action='store_true', help='Run the live roster Chrome acceptance only')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='suda-live-browser-') as temp:
         root = Path(temp)
         certificate(root, args.openssl)
-        for seeded in (False, True):
+        for seeded in ((False,) if args.roster_only else (False, True)):
             directory = root / ('seeded' if seeded else 'empty')
             directory.mkdir()
             run(args, directory, root, seeded)

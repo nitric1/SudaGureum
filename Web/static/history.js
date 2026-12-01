@@ -347,3 +347,120 @@
   if (pending) show(unknown + '. Checking the saved result…');
   else if (lastAttempt) retainAttempt(lastAttempt);
 })();
+// Shared live roster contract for member actions and composer completion.
+(() => {
+  const panel = document.getElementById('channel-members');
+  if (!panel) return;
+  const list = document.getElementById('members-list'), status = document.getElementById('members-status');
+  const count = document.getElementById('members-count');
+  let scope = null, version = 0, snapshot = null, pending = '0', fetching = false, unsupported = false;
+  let current = false, retry = null, failures = 0, handled = '0', rosterScope = null, joined = null;
+  const compare = (a, b) => a.length - b.length || a.localeCompare(b);
+  const matches = data => scope && ['server', 'channel', 'generation'].every(key => data[key] === scope[key]);
+  const publish = value => {
+    snapshot = value;
+    document.dispatchEvent(new CustomEvent('sudagureum:roster', {detail: value}));
+  };
+  // Actions must require current and revalidate their scope at the server.
+  window.SudaRoster = Object.freeze({get snapshot() { return snapshot; }, get current() { return current; }});
+  const stale = () => {
+    current = false;
+    document.dispatchEvent(new CustomEvent('sudagureum:roster-stale', {detail: {...scope, revision: pending}}));
+  };
+  const clear = (state = 'unavailable') => {
+    current = false;
+    if (snapshot !== null) publish(null);
+    list.replaceChildren(); count.textContent = '';
+    panel.dataset.state = state; panel.dataset.membership = '0'; panel.dataset.revision = '0';
+    status.textContent = state === 'loading' ? 'Loading members.' : 'Live members unavailable.';
+  };
+  const reset = () => {
+    ++version; scope = null; rosterScope = null; joined = null; pending = handled = '0'; unsupported = false; failures = 0;
+    clearTimeout(retry); retry = null; clear();
+  };
+  const schedule = delay => { clearTimeout(retry); retry = setTimeout(() => { retry = null; refresh(); }, delay); };
+  const refresh = async () => {
+    if (fetching || !scope || unsupported) return;
+    fetching = true;
+    const currentVersion = version, selected = {...scope};
+    let failed = false;
+    try {
+      let page = await window.SudaLive.request('members.open', selected);
+      if (currentVersion !== version || !matches(page)) return;
+      const first = page, members = [...page.members];
+      if (rosterScope && (first.membership !== rosterScope.membership || first.mapping_generation !== rosterScope.mapping_generation || first.availability_generation !== rosterScope.availability_generation) && compare(first.revision, pending) < 0) return;
+      rosterScope = {membership: first.membership, mapping_generation: first.mapping_generation, availability_generation: first.availability_generation};
+      if (first.state !== 'ready' || (snapshot && (snapshot.membership !== first.membership || snapshot.mapping_generation !== first.mapping_generation || snapshot.availability_generation !== first.availability_generation))) clear(first.state);
+      while (page.cursor) {
+        page = await window.SudaLive.request('members.page', {...selected, cursor: page.cursor});
+        if (currentVersion !== version || !matches(page)) return;
+        if (page.membership !== first.membership || page.revision !== first.revision || page.case_mapping !== first.case_mapping || page.mapping_generation !== first.mapping_generation || page.availability_generation !== first.availability_generation)
+          throw new Error('Roster changed during paging.');
+        members.push(...page.members);
+      }
+      const fragment = document.createDocumentFragment();
+      if (first.state === 'ready') {
+        for (let offset = 0; offset < members.length; offset += 128) {
+          if (currentVersion !== version) return;
+          for (const member of members.slice(offset, offset + 128)) {
+            const row = document.createElement('li'); row.className = 'member-row'; row.dataset.nickname = member.nickname;
+            const nick = document.createElement('span'); nick.className = 'member-nickname'; nick.textContent = member.nickname;
+            const actions = document.createElement('span'); actions.className = 'member-actions';
+            row.append(nick, actions); fragment.append(row);
+          }
+          await new Promise(resolve => setTimeout(resolve, 0));
+        }
+      }
+      if (currentVersion !== version) return;
+      // Publish a complete revision even on a busy channel, then catch up. The
+      // visible list remains complete throughout paging and bounded DOM work.
+      list.replaceChildren(fragment);
+      panel.dataset.state = first.state; panel.dataset.membership = first.membership; panel.dataset.revision = first.revision;
+      count.textContent = first.count === null ? '' : '(' + first.count + ')';
+      status.textContent = first.state === 'ready' ? 'Live members.' : first.state === 'loading' ? 'Loading members.' : 'Live members unavailable.';
+      handled = first.revision; failures = 0;
+      current = first.state === 'ready' && compare(pending, handled) <= 0;
+      publish(Object.freeze({...first, cursor: null, members: Object.freeze(members.map(Object.freeze))}));
+    } catch (error) {
+      if (currentVersion === version) {
+        failed = true; stale();
+        if (error.code === 'unknown_operation') { unsupported = true; clear(); }
+        else if (error.code === 'stale_cursor' || error.code === 'stale_scope') clear();
+        // Retry transient failures at most three times. A later notification or
+        // socket replacement can resume; failures never spin at zero delay.
+        if (!unsupported && ++failures <= 3) schedule(250 * 2 ** (failures - 1));
+      }
+    } finally {
+      fetching = false;
+      if (scope && !unsupported && !failed && (currentVersion !== version || compare(pending, handled) > 0)) schedule(50);
+    }
+  };
+  document.addEventListener('sudagureum:conversation-scope', reset);
+  document.addEventListener('sudagureum:conversation', event => {
+    const data = event.detail;
+    if (!scope || !matches(data)) {
+      ++version; scope = {server: data.server, channel: data.channel, generation: data.generation};
+      clear('loading'); refresh();
+    }
+    const isJoined = data.state.membership.state === 'joined';
+    if (!isJoined && joined !== false) {
+      // Clear immediately, even if a page response from the old membership is held.
+      ++version; clear();
+    }
+    joined = isJoined;
+  });
+  document.addEventListener('sudagureum:members-changed', event => {
+    if (!matches(event.detail) || compare(event.detail.revision, pending) <= 0) return;
+    const next = event.detail;
+    if (rosterScope && (next.membership !== rosterScope.membership || next.mapping_generation !== rosterScope.mapping_generation || next.availability_generation !== rosterScope.availability_generation)) {
+      ++version; clear();
+    }
+    rosterScope = {membership: next.membership, mapping_generation: next.mapping_generation, availability_generation: next.availability_generation};
+    pending = next.revision; failures = 0; stale();
+    if (!fetching) schedule(25);
+  });
+  for (const name of ['disconnected', 'resume']) document.addEventListener('sudagureum:' + name, reset);
+  document.addEventListener('sudagureum:transport', event => { if (event.detail.startsWith('Session expired')) reset(); });
+  window.addEventListener('pagehide', reset);
+  document.querySelectorAll('form[action="/logout"]').forEach(form => form.addEventListener('submit', reset));
+})();

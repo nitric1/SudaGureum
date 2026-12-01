@@ -1,6 +1,6 @@
 # Conversation API
 
-This reference covers the operations currently delivered for SudaGureum 0.5. Discovery, account status/unread/mentions, conversation history and recovery, submission send/lookup, read acknowledgements and bounded mention recovery are available.
+This reference covers the operations currently delivered through SudaGureum 0.8 stage 1. Discovery, account status/unread/mentions, conversation history and recovery, submission send/lookup, read acknowledgements, bounded mention recovery and live member names are available.
 
 ## Sign in and connect
 
@@ -44,6 +44,8 @@ Errors have a stable code:
 | `submission_conflict` | This attempt ID already belongs to different text. | Keep its saved identity/text and look up the original outcome. |
 | `submission_not_found` | No durable attempt exists for this ID in this conversation. | Retain its text; require an explicit new-attempt decision. |
 | `invalid_read_position` | The displayed message is not in this conversation. | Acknowledge an actual displayed conversation message. |
+| `stale_scope` | The roster request no longer belongs to the selected conversation or IRC membership. | Open the current conversation and roster again. |
+| `stale_cursor` | The roster cursor expired, was consumed, or its snapshot became unavailable. | Discard partial pages and open the roster again. |
 
 Unsolicited application events use a distinct form with no request ID:
 
@@ -51,7 +53,88 @@ Unsolicited application events use a distinct form with no request ID:
 {"type":"event","event":"event.name","data":{}}
 ```
 
-Discovery emits no unsolicited events. Conversation subscriptions emit `conversation.batch`, and account subscriptions emit `account.batch`. Clients should route events separately from correlated replies.
+Discovery emits no unsolicited events. Conversation subscriptions emit `conversation.batch`, account subscriptions emit `account.batch`, and opted-in rosters emit `members.changed`. Clients should route events separately from correlated replies.
+
+## Live members
+
+After `conversation.open` succeeds, opt in on that same socket with exactly its
+`server`, decimal `channel` and `generation`:
+
+```json
+{"type":"request","id":"members-1","op":"members.open","params":{"server":"network","channel":"1","generation":"view-1"}}
+```
+
+The first page and every subsequent page have the same shape:
+
+```json
+{"type":"result","id":"members-1","data":{"server":"network","channel":"1","generation":"view-1","state":"ready","membership":"2","revision":"17","case_mapping":"rfc1459","mapping_generation":"0","availability_generation":"3","count":"130","members":[{"nickname":"Collector"}],"cursor":"opaque-next-page"}}
+```
+
+`state` is `loading`, `ready` or `unavailable`. Only `ready` has a decimal count
+and member entries. Other states have a null count, an empty array and a null
+cursor. The local user is included once. `membership`, `revision`,
+`mapping_generation` and `availability_generation` are opaque decimal counters; compare them as integers or
+decimal strings without losing precision. `case_mapping` is `ascii`, `rfc1459`,
+`rfc1459-strict`, `strict-rfc1459` or `unknown`. Unknown mappings use exact
+nickname spelling. Display nicknames as text. Roles and WHOIS are not part of
+stage 1; member objects can gain optional fields in later stages.
+
+If `cursor` is non-null, request `members.page` with exactly the same three scope
+fields and `cursor`. Each successful page consumes its cursor once and replaces
+it with the next token or null. Pages contain at most 128 members, and the entire
+encoded result is at most 16 KiB. A socket retains at most one immutable snapshot
+cursor, expiring after 15 seconds without successful advancement. Repeating a
+page, switching conversation, changing IRC membership or changing the case
+mapping invalidates the cursor. Mapping generations prevent reuse even if the
+mapping changes back. Availability generations also retire snapshots when loading
+or unavailable replaces a ready roster in the same membership. A new
+`members.open` replaces the old cursor. An invalid queued response can only
+release the cursor that response originally issued.
+
+```json
+{"type":"event","event":"members.changed","data":{"server":"network","channel":"1","generation":"view-1","membership":"2","mapping_generation":"0","availability_generation":"3","revision":"18"}}
+```
+
+This coalesced event contains scope and revision only. Fetch a replacement
+snapshot; it does not carry a delta. Assemble pages from one revision. If a newer
+revision arrives during paging, publish the complete snapshot and fetch again.
+Keep the last complete same-membership snapshot visible while paging. If
+membership, mapping generation, availability generation, conversation generation or socket changes,
+discard both displayed and partial data immediately. Invalidate member actions
+while the displayed snapshot is stale. Queued pages are revalidated immediately
+before writing and become a correlated error if their scope or data is retired.
+All three subscription types share bounded, fair write scheduling.
+
+The roster exists only in account memory and is never stored in the archive.
+Initial NAMES assembly allows 15 seconds, 50,000 members and 8 MiB including
+buffered membership changes. Overflow or timeout discards partial data and leaves
+history and sending available. A NICK during initial assembly conservatively
+drains that assembly and requests fresh NAMES, avoiding assumptions about nickname
+reuse across chunks. Ambiguous CASEMAPPING identities also cause resynchronization.
+If previously distinct saved channels become equivalent,
+both rosters are unavailable until their ownership is unambiguous. An unfinished
+unlabeled NAMES stream retired by departure makes same-channel rejoins unavailable
+for the rest of that IRC connection; no old terminator lifts that guard. Reconnect
+starts fresh. Ambiguous channel replies cannot terminate an initial stream;
+overlapping streams retired by a channel collision likewise wait for reconnect.
+Treat `unknown_operation` from an older server as roster unavailable.
+
+### Built-in browser integration hooks
+
+The history view exposes `#channel-members` with `data-state`, `data-membership`
+and `data-revision`, plus `#members-count`, `#members-status` and `#members-list`.
+Each `.member-row[data-nickname]` contains `.member-nickname` and `.member-actions`.
+Later role rendering should keep the nickname separate; explicit WHOIS controls
+belong in the actions span.
+
+`window.SudaRoster.snapshot` is null or a complete immutable page-shaped object
+with all members and a null cursor. `window.SudaRoster.current` is true only for a
+current ready snapshot. `sudagureum:roster` carries each complete replacement or
+null on scope loss. `sudagureum:roster-stale` immediately invalidates actions when
+a newer revision is announced, without discarding a complete same-membership
+list. Consumers must require `current` before using members and revalidate server
+scope at dispatch. No roster data is placed in browser storage. Rendering builds
+at most 128 rows per batch off-DOM, then replaces the visible list atomically.
 
 Archive IDs and revision counters are decimal strings, including values greater than JavaScript's safe integer range. Keep them as strings for identity and transport. No revisions are returned by discovery. Server keys and process epochs are opaque strings. Never derive server identity from display names, hostnames or channel names.
 

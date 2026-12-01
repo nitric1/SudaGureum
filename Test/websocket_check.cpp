@@ -177,6 +177,129 @@ namespace SudaGureum
                     accountBeforeRecovery = true;
             }
             check(accountBeforeRecovery, "Account publication waited behind the complete conversation recovery");
+            // Exercise all three producers with a perpetually changing roster.
+            auto installRoster = [&](uint64_t membership, uint64_t revision, uint64_t mapping, const char *state = "ready")
+            {
+                auto roster = std::make_shared<User::Roster>();
+                roster->membership_ = membership; roster->revision_ = revision;
+                roster->mappingGeneration_ = mapping; roster->state_ = state;
+                for(size_t i = 0; i < 300; ++i) roster->members_.emplace_back("member" + std::to_string(i));
+                std::lock_guard<std::mutex> lock(user->collectionStateLock_);
+                user->rosters_[{profile.name_, channel}] = std::move(roster);
+            };
+            auto membersRequest = [&](Client &client, const std::string &id, const std::string &cursor = {})
+            {
+                SudaGureumRequest request; request.valid_ = true; request.id_ = id;
+                request.operation_ = cursor.empty() ? "members.open" : "members.page";
+                request.parameters_ = std::format(R"({{"params":{{"server":"fixture-server","channel":"{}","generation":"held"{}}}}})",
+                    channel, cursor.empty() ? "" : std::format(R"(,"cursor":"{}")", cursor));
+                client.connection->dispatch(request);
+            };
+            auto decode = [](const std::vector<uint8_t> &frame)
+            {
+                const size_t offset = frame[1] == 126 ? 4 : frame[1] == 127 ? 10 : 2;
+                rapidjson::Document result;
+                result.Parse(reinterpret_cast<const char *>(frame.data() + offset), frame.size() - offset);
+                return result;
+            };
+            for(int invalidation = 0; invalidation < 4; ++invalidation)
+            {
+                installRoster(10, 10, 0);
+                auto queued = connect(); // Hold conversation.open before the roster response.
+                membersRequest(queued, "queued-members");
+                check(queued.connection->pendingBytes_ > 0, "Roster response was not queued");
+                if(invalidation == 0) installRoster(11, 11, 0);
+                else if(invalidation == 1) installRoster(10, 11, 2); // Mapping changed and returned.
+                else if(invalidation == 2) installRoster(10, 11, 0, "unavailable");
+                else queued.connection->clearConversation();
+                std::string freshCursor;
+                if(invalidation < 2)
+                {
+                    membersRequest(queued, "fresh-members");
+                    freshCursor = queued.connection->membersCursor_;
+                    check(!freshCursor.empty(), "Replacement did not create a fresh cursor");
+                }
+                while(queued.socket->write) { queued.socket->release(); poll(); }
+                auto reply = decode(queued.socket->frames.at(1));
+                check(std::string_view(reply["type"].GetString()) == "error" &&
+                    std::string_view(reply["id"].GetString()) == "queued-members", "Retired roster escaped the queue or did not complete its request");
+                if(invalidation < 2)
+                {
+                    check(queued.connection->membersCursor_ == freshCursor, "An old queued page released a newer cursor");
+                    membersRequest(queued, "advance-fresh", freshCursor);
+                    auto advanced = decode(queued.socket->frames.back());
+                    check(std::string_view(advanced["type"].GetString()) == "result", "Replacement page carried an unusable cursor");
+                    while(queued.socket->write) { queued.socket->release(); poll(); }
+                    const auto nextCursor = queued.connection->membersCursor_;
+                    membersRequest(queued, "replayed-token", freshCursor);
+                    check(queued.connection->membersCursor_ == nextCursor, "A replayed token released its successor");
+                    while(queued.socket->write) { queued.socket->release(); poll(); }
+                }
+                queued.connection->stop(); poll();
+            }
+            installRoster(20, 20, 0);
+            auto expiry = connect();
+            while(expiry.socket->write) { expiry.socket->release(); poll(); }
+            membersRequest(expiry, "initial-members");
+            const auto oldCursor = expiry.connection->membersCursor_;
+            check(!oldCursor.empty(), "Large roster did not allocate a cursor");
+            while(expiry.socket->write) { expiry.socket->release(); poll(); }
+            // The strand has not dispatched its timer. Request validation alone
+            // must reject an expired cursor.
+            expiry.connection->membersCursorExpires_ = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+            membersRequest(expiry, "expired-members", oldCursor);
+            auto expired = decode(expiry.socket->frames.back());
+            check(std::string_view(expired["error"]["code"].GetString()) == "stale_cursor", "Delayed timer extended a cursor deadline");
+            while(expiry.socket->write) { expiry.socket->release(); poll(); }
+            expiry.connection->stop(); poll();
+            membersRequest(shared, "shared-members");
+            while(shared.socket->write) { shared.socket->release(); poll(); }
+            const auto rosterStart = shared.socket->frames.size();
+            const auto messageStart = shared.connection->messageId_;
+            for(uint64_t revision = 21; revision < 33; ++revision)
+            {
+                installRoster(20, revision, 0);
+                shared.connection->membersDirty_ = true;
+                insert("busy-roster-" + std::to_string(revision));
+                user->renameServer(profile.name_, "Busy " + std::to_string(revision)); poll();
+                if(shared.socket->write) { shared.socket->release(); poll(); }
+            }
+            check(shared.connection->messageId_ > messageStart && shared.connection->accountRevision_ > 2,
+                "Busy roster starved account or conversation traffic");
+            bool rosterDelivered = false;
+            for(size_t i = rosterStart; i < shared.socket->frames.size(); ++i)
+            {
+                auto frame = decode(shared.socket->frames[i]);
+                if(frame.HasMember("event") && std::string_view(frame["event"].GetString()) == "members.changed") rosterDelivered = true;
+            }
+            check(rosterDelivered, "Fair scheduling starved roster notifications");
+            while(shared.socket->write) { shared.socket->release(); poll(); }
+            shared.connection->clearMembers();
+            // A second loaded account has a separate catalog and no access to
+            // the first account's roster, even for the same server/channel names.
+            Users::instance().load(pool, {"second-owner", profiles});
+            auto secondUser = Users::instance().user("second-owner");
+            auto secondSession = UserSessions::instance().alloc("second-owner");
+            auto secondStrand = asio::make_strand(context);
+            auto secondSocket = std::make_shared<HeldWebSocket>(secondStrand);
+            auto secondConnection = std::shared_ptr<WebSocketConnection>(new WebSocketConnection(secondStrand, secondSocket, secondSession));
+            secondConnection->start({});
+            auto foreign = replacement;
+            foreign.id_ = "foreign";
+            secondConnection->dispatch(foreign);
+            auto denied = decode(secondSocket->frames.back());
+            check(std::string_view(denied["error"]["code"].GetString()) == "conversation_not_found", "Second account selected a foreign catalog ID");
+            while(secondSocket->write) { secondSocket->release(); poll(); }
+            const auto ownChannel = secondUser->servers().begin()->catalog_.channels_.front().id_;
+            foreign.parameters_ = std::format(R"({{"params":{{"server":"fixture-server","channel":"{}","generation":"second"}}}})", ownChannel);
+            secondConnection->dispatch(foreign);
+            while(secondSocket->write) { secondSocket->release(); poll(); }
+            foreign.id_ = "second-members"; foreign.operation_ = "members.open";
+            secondConnection->dispatch(foreign);
+            auto isolated = decode(secondSocket->frames.back());
+            check(isolated["data"]["count"].IsNull() && isolated["data"]["members"].Empty(), "Second account inherited a foreign roster");
+            secondConnection->stop(); poll();
+            std::cout << "PASS: queued roster scope/state revalidation, correlated errors, deadline validation and fair three-way publication\n";
             const auto idleFrames = shared.socket->frames.size();
             const auto unread = user->archive().unreadState(50);
             const auto repeated = user->archive().unreadState(50);

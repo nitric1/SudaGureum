@@ -61,10 +61,11 @@ namespace SudaGureum
 
     WebSocketConnection::WebSocketConnection(asio::strand<asio::io_context::executor_type> strand,
         std::shared_ptr<BufferedWriterSocketBase> socket, UserSession session)
-        : strand_(std::move(strand)), socket_(std::move(socket)), session_(std::move(session)), closeTimer_(strand_) {}
+        : strand_(std::move(strand)), socket_(std::move(socket)), session_(std::move(session)), closeTimer_(strand_), membersCursorTimer_(strand_) {}
 
     WebSocketConnection::~WebSocketConnection()
     {
+        if(user_) user_->detachRoster(membersObserver_);
         if(user_) user_->archive().detach(accountObserver_);
         if(user_) user_->archive().detach(conversationObserver_);
         UserSessions::instance().detach(session_.sessionKey_, observer_);
@@ -143,13 +144,13 @@ namespace SudaGureum
         closeTimer_.async_wait([self = shared_from_this()](const auto &ec) { if(!ec) self->stop(); });
     }
 
-    void WebSocketConnection::queue(WebSocketFrameOpcode opcode, std::vector<uint8_t> payload)
+    void WebSocketConnection::queue(WebSocketFrameOpcode opcode, std::vector<uint8_t> payload, std::optional<MembersScope> members)
     {
         if(stopped_ || revoked_) return;
         auto frame = encodeFrame(opcode, payload);
         if(writing_ && (pendingBytes_ > MaxPendingBytes || frame.size() > MaxPendingBytes - pendingBytes_)) { stop(); return; }
         pendingBytes_ += frame.size();
-        output_.push_back(std::move(frame));
+        output_.push_back({std::move(frame), std::move(members)});
         writeNext();
     }
 
@@ -157,8 +158,31 @@ namespace SudaGureum
     {
         if(stopped_ || writing_ || output_.empty()) return;
         if(!validSession()) { stop(); return; }
+        // A queued roster response can outlive its selected conversation or IRC
+        // membership while another write is held. Recheck immediately at dispatch.
+        if(output_.front().members_)
+        {
+            const auto &scope = *output_.front().members_;
+            const auto current = user_->roster(server_, channelId_);
+            const bool sameScope = scope.subscription_ == subscription_ && scope.membership_ == current->membership_ &&
+                scope.caseMapping_ == current->caseMapping_ && scope.mappingGeneration_ == current->mappingGeneration_ && scope.availabilityGeneration_ == current->availabilityGeneration_;
+            if(!sameScope || (scope.state_ == "ready" && current->state_ != "ready"))
+            {
+                const bool ownsCursor = !scope.cursor_.empty() && scope.cursor_ == membersCursor_;
+                rapidjson::StringBuffer buffer;
+                rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+                json.StartObject(); json.Key("type"); json.String("error"); json.Key("id"); json.String(scope.requestId_);
+                json.Key("error"); json.StartObject(); json.Key("code"); json.String(sameScope ? "stale_cursor" : "stale_scope");
+                json.EndObject(); json.EndObject();
+                pendingBytes_ -= output_.front().frame_.size();
+                output_.front().frame_ = encodeFrame(WebSocketFrameOpcode::Text, {buffer.GetString(), buffer.GetString() + buffer.GetSize()});
+                output_.front().members_.reset();
+                pendingBytes_ += output_.front().frame_.size();
+                if(ownsCursor) releaseMembersCursor();
+            }
+        }
         writing_ = true;
-        auto frame = std::move(output_.front());
+        auto frame = std::move(output_.front().frame_);
         output_.pop_front();
         pendingBytes_ -= frame.size();
         socket_->asyncWrite(std::move(frame), [self = shared_from_this()](const auto &ec, size_t)
@@ -187,6 +211,12 @@ namespace SudaGureum
     void WebSocketConnection::dispatch(const SudaGureumRequest &request)
     {
         if(closing_ || !validSession()) return;
+        if(request.valid_ && (request.operation_ == "members.open" || request.operation_ == "members.page"))
+        {
+            try { membersRequest(request); }
+            catch(const std::exception &) { releaseMembersCursor(); error(request, "unavailable"); }
+            return;
+        }
         if(request.valid_ && request.operation_ == "mentions.since")
         {
             try { mentionRequest(request); }
@@ -269,6 +299,151 @@ namespace SudaGureum
         }
         json.EndObject();
         if(validSession()) queue(WebSocketFrameOpcode::Text, std::vector<uint8_t>(buffer.GetString(), buffer.GetString() + buffer.GetSize()));
+    }
+
+    void WebSocketConnection::releaseMembersCursor()
+    {
+        membersSnapshot_.reset(); membersCursor_.clear(); membersOffset_ = 0;
+        membersCursorTimer_.cancel();
+    }
+
+    void WebSocketConnection::clearMembers()
+    {
+        if(user_) user_->detachRoster(membersObserver_);
+        membersObserver_ = 0; membersDirty_ = false; membersRevision_ = 0;
+        releaseMembersCursor();
+    }
+
+    void WebSocketConnection::membersRequest(const SudaGureumRequest &request)
+    {
+        rapidjson::Document envelope;
+        if(request.parameters_.empty() || envelope.Parse<rapidjson::kParseIterativeFlag>(request.parameters_.c_str()).HasParseError())
+        { error(request, "invalid_request"); return; }
+        const auto &params = envelope["params"];
+        std::set<std::string> fields;
+        for(auto it = params.MemberBegin(); it != params.MemberEnd(); ++it)
+            if(!fields.emplace(it->name.GetString(), it->name.GetStringLength()).second || !it->value.IsString())
+            { error(request, "invalid_request"); return; }
+        const bool opening = request.operation_ == "members.open";
+        auto expected = std::set<std::string>{"server", "channel", "generation"};
+        if(!opening) expected.insert("cursor");
+        if(fields != expected) { error(request, "invalid_request"); return; }
+        auto value = [&](const char *key) { return std::string(params[key].GetString(), params[key].GetStringLength()); };
+        if(!conversationObserver_ || value("server") != server_ || value("channel") != std::to_string(channelId_) || value("generation") != generation_)
+        { error(request, "stale_scope"); return; }
+        const auto current = user_->roster(server_, channelId_);
+        if(opening)
+        {
+            clearMembers();
+            const auto subscription = subscription_;
+            const std::weak_ptr<WebSocketConnection> weak = shared_from_this();
+            const auto pending = std::make_shared<std::atomic<bool>>(false);
+            membersObserver_ = user_->observeRoster(server_, channelId_, [weak, subscription, pending]
+            {
+                if(!pending->exchange(true))
+                    if(auto self = weak.lock()) asio::post(self->strand_, [self, subscription, pending]
+                    {
+                        *pending = false;
+                        if(subscription != self->subscription_ || !self->membersObserver_ || self->stopped_) return;
+                        self->membersDirty_ = true; self->pumpSubscriptions();
+                    });
+            });
+            // Register before taking the snapshot so no change can be missed.
+            membersSnapshot_ = user_->roster(server_, channelId_);
+            membersRevision_ = membersSnapshot_->revision_;
+        }
+        else
+        {
+            // A replayed old token owns no current cursor, just as an obsolete
+            // queued response cannot retire a cursor issued by a newer open.
+            if(!membersSnapshot_ || value("cursor").empty() || value("cursor") != membersCursor_)
+            { error(request, "stale_cursor"); return; }
+            if(current->membership_ != membersSnapshot_->membership_ || current->mappingGeneration_ != membersSnapshot_->mappingGeneration_ ||
+                current->availabilityGeneration_ != membersSnapshot_->availabilityGeneration_ || current->caseMapping_ != membersSnapshot_->caseMapping_ ||
+                current->state_ != "ready" || std::chrono::steady_clock::now() >= membersCursorExpires_)
+            { releaseMembersCursor(); error(request, "stale_cursor"); return; }
+        }
+        const auto snapshot = membersSnapshot_;
+        // Consume once, including when output or a later authorization check fails.
+        membersCursor_.clear(); membersCursorTimer_.cancel();
+        rapidjson::StringBuffer entries;
+        rapidjson::Writer<rapidjson::StringBuffer> members(entries);
+        members.StartArray();
+        auto encodedSize = [](const std::string &value)
+        {
+            rapidjson::StringBuffer buffer;
+            rapidjson::Writer<rapidjson::StringBuffer> writer(buffer); writer.String(value);
+            return buffer.GetSize();
+        };
+        const auto metadataBytes = encodedSize(server_) + encodedSize(generation_) + encodedSize(*request.id_) +
+            encodedSize(snapshot->caseMapping_) + 1024;
+        if(metadataBytes >= 16 * 1024) { releaseMembersCursor(); error(request, "unavailable"); return; }
+        const auto memberBudget = 16 * 1024 - metadataBytes;
+        size_t count = 0;
+        while(snapshot->state_ == "ready" && membersOffset_ < snapshot->members_.size() && count < 128)
+        {
+            const auto &member = snapshot->members_[membersOffset_];
+            rapidjson::StringBuffer item;
+            rapidjson::Writer<rapidjson::StringBuffer> writer(item);
+            writer.StartObject(); writer.Key("nickname"); writer.String(member.nickname_); writer.EndObject();
+            // Leave space for the envelope, scope, counters and next cursor.
+            if(entries.GetSize() + item.GetSize() + 1 > memberBudget) break;
+            members.RawValue(item.GetString(), item.GetSize(), rapidjson::kObjectType);
+            ++membersOffset_; ++count;
+        }
+        members.EndArray();
+        if(!count && membersOffset_ < snapshot->members_.size()) { releaseMembersCursor(); error(request, "unavailable"); return; }
+        const bool more = membersOffset_ < snapshot->members_.size();
+        if(more)
+        {
+            std::array<uint8_t, 16> bytes;
+            if(!fillSecureRandomBytes(bytes)) throw std::runtime_error("Cannot create a roster cursor");
+            for(auto byte : bytes) membersCursor_ += std::format("{:02x}", byte);
+            membersCursorExpires_ = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+            membersCursorTimer_.expires_at(membersCursorExpires_);
+            membersCursorTimer_.async_wait([self = shared_from_this(), cursor = membersCursor_](const auto &ec)
+            { if(!ec && self->membersCursor_ == cursor) self->releaseMembersCursor(); });
+        }
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+        json.StartObject();
+        json.Key("server"); json.String(server_); json.Key("channel"); json.String(std::to_string(channelId_));
+        json.Key("generation"); json.String(generation_);
+        json.Key("state"); json.String(snapshot->state_);
+        json.Key("membership"); json.String(std::to_string(snapshot->membership_));
+        json.Key("revision"); json.String(std::to_string(snapshot->revision_));
+        json.Key("case_mapping"); json.String(snapshot->caseMapping_);
+        json.Key("mapping_generation"); json.String(std::to_string(snapshot->mappingGeneration_));
+        json.Key("availability_generation"); json.String(std::to_string(snapshot->availabilityGeneration_));
+        json.Key("count"); if(snapshot->state_ == "ready") json.String(std::to_string(snapshot->members_.size())); else json.Null();
+        json.Key("members"); json.RawValue(entries.GetString(), entries.GetSize(), rapidjson::kArrayType);
+        json.Key("cursor"); if(more) json.String(membersCursor_); else json.Null();
+        json.EndObject();
+        result(request, {buffer.GetString(), buffer.GetSize()}, MembersScope{subscription_, snapshot->membership_, snapshot->mappingGeneration_, snapshot->availabilityGeneration_, snapshot->caseMapping_, *request.id_, snapshot->state_, membersCursor_});
+        if(!more) releaseMembersCursor();
+    }
+
+    void WebSocketConnection::pumpMembers()
+    {
+        if(!membersDirty_ || !membersObserver_ || stopped_ || closing_ || writing_ || !output_.empty() || !validSession()) return;
+        membersDirty_ = false;
+        const auto current = user_->roster(server_, channelId_);
+        if(membersSnapshot_ && (current->membership_ != membersSnapshot_->membership_ ||
+            current->mappingGeneration_ != membersSnapshot_->mappingGeneration_ || current->availabilityGeneration_ != membersSnapshot_->availabilityGeneration_ || current->caseMapping_ != membersSnapshot_->caseMapping_ || current->state_ != "ready")) releaseMembersCursor();
+        if(current->revision_ == membersRevision_) return;
+        membersRevision_ = current->revision_;
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+        json.StartObject(); json.Key("type"); json.String("event"); json.Key("event"); json.String("members.changed");
+        json.Key("data"); json.StartObject();
+        json.Key("server"); json.String(server_); json.Key("channel"); json.String(std::to_string(channelId_));
+        json.Key("generation"); json.String(generation_);
+        json.Key("revision"); json.String(std::to_string(current->revision_));
+        json.Key("membership"); json.String(std::to_string(current->membership_));
+        json.Key("mapping_generation"); json.String(std::to_string(current->mappingGeneration_));
+        json.Key("availability_generation"); json.String(std::to_string(current->availabilityGeneration_));
+        json.EndObject(); json.EndObject();
+        if(validSession()) queue(WebSocketFrameOpcode::Text, {buffer.GetString(), buffer.GetString() + buffer.GetSize()});
     }
 
     void WebSocketConnection::submissionRequest(const SudaGureumRequest &request)
@@ -369,18 +544,20 @@ namespace SudaGureum
     void WebSocketConnection::clearConversation()
     {
         ++subscription_;
+        clearMembers();
         if(user_) user_->archive().detach(conversationObserver_);
         conversationObserver_ = 0;
         dirty_ = false;
     }
 
-    void WebSocketConnection::result(const SudaGureumRequest &request, const std::string &data)
+    void WebSocketConnection::result(const SudaGureumRequest &request, const std::string &data, std::optional<MembersScope> members)
     {
         rapidjson::StringBuffer buffer;
         rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
         json.StartObject(); json.Key("type"); json.String("result"); json.Key("id"); json.String(*request.id_);
         json.Key("data"); json.RawValue(data.data(), data.size(), rapidjson::kObjectType); json.EndObject();
-        if(validSession()) queue(WebSocketFrameOpcode::Text, {buffer.GetString(), buffer.GetString() + buffer.GetSize()});
+        if(members && buffer.GetSize() > 16 * 1024) { releaseMembersCursor(); error(request, "unavailable"); return; }
+        if(validSession()) queue(WebSocketFrameOpcode::Text, {buffer.GetString(), buffer.GetString() + buffer.GetSize()}, std::move(members));
     }
 
     void WebSocketConnection::openConversation(const SudaGureumRequest &request)
@@ -663,8 +840,17 @@ namespace SudaGureum
     {
         if(writing_ || !output_.empty()) return;
         // Each completed frame gives both subscriptions a turn, including multi-page recovery.
-        if(accountTurn_) { accountTurn_ = false; pumpAccount(); pumpConversation(); }
-        else { accountTurn_ = true; pumpConversation(); pumpAccount(); }
+        // Advance after the first producer that actually starts a write. A busy
+        // roster must not outrun history or account recovery on a shared socket.
+        for(size_t tried = 0; tried < 3; ++tried)
+        {
+            const auto turn = subscriptionTurn_;
+            subscriptionTurn_ = (subscriptionTurn_ + 1) % 3;
+            if(turn == 0) pumpAccount();
+            else if(turn == 1) pumpConversation();
+            else pumpMembers();
+            if(writing_ || !output_.empty()) return;
+        }
     }
 
     void WebSocketConnection::changed(uint64_t subscription)

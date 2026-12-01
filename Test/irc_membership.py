@@ -153,7 +153,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="sudagureum-membership-") as temporary:
         root = Path(temporary)
         certificate(root, args.openssl)
-        for name, run in (("membership", membership_case),
+        from members_wss import lifecycle_case
+        for name, run in (("roster-lifecycle", lifecycle_case), ("membership", membership_case),
                           ("denied-rejoin", denial_case), ("exact-mapping", exact_mapping_case),
                           ("cancellation", cancellation_case)):
             directory = root / name

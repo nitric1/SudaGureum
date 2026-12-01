@@ -267,6 +267,147 @@ async function privacy(page, context) {
     await second.close();
 }
 
+async function rosterChecks(page) {
+    const panel = page.locator('#channel-members'), count = page.locator('#members-count');
+    const members = page.locator('#members-list .member-nickname');
+    const irc = (...lines) => fixture('irc', ...lines);
+    const names = (values, end = true) => fixture('names', values, end);
+    await expect(panel).toHaveAttribute('data-state', 'loading');
+    await expect(count).toHaveText('');
+    await names(['@Collector', 'Alice', 'ALICE', 'Gone', 'Old', '<img>'], false);
+    await irc(':Gone!u@h PART #send', ':Old!u@h NICK New', ':Bob!u@h JOIN #send');
+    await names(['Gone', 'Old', 'Alice']);
+    await expect(panel).toHaveAttribute('data-state', 'loading');
+    await names(['Alice', 'New', 'Bob', '<img>']);
+    await expect(count).toHaveText('(5)');
+    assert.deepEqual(new Set(await members.allTextContents()), new Set(['Collector', 'Alice', 'New', 'Bob', '<img>']));
+    assert.equal(await panel.locator('img').count(), 0, 'Nickname interpreted as HTML');
+    await irc(':Bob!u@h NICK Bobby', ':op!u@h KICK #send Alice :bye', ':New!u@h QUIT :bye');
+    await expect(count).toHaveText('(3)');
+    assert.deepEqual(new Set(await members.allTextContents()), new Set(['Collector', 'Bobby', '<img>']));
+
+    await irc(':Collector!u@h PART #send', ':Collector!u@h JOIN #send');
+    await names(Array.from({length: 1500}, (_, i) => 'Member' + i));
+    await expect(count).toHaveText('(1501)');
+    // A busy channel must publish every completed snapshot, even when a newer
+    // revision arrives while one page is held on the native Chrome socket.
+    await page.evaluate(() => {
+        window.rosterPublications = [];
+        document.addEventListener('sudagureum:roster', event => window.rosterPublications.push(event.detail?.count ?? null));
+    });
+    const held = await holdSocketFrame(page, 'members.page');
+    await irc(':Busy!u@h JOIN #send');
+    await held.ready();
+    await expect(count).toHaveText('(1501)');
+    await irc(':Busier!u@h JOIN #send');
+    await fixture('messages', 'chat during browser roster pages');
+    await expect(text(page, 'chat during browser roster pages')).toBeVisible();
+    await expect(count).toHaveText('(1501)');
+    assert.equal(await page.evaluate(() => window.SudaRoster.current), false);
+    await held.release();
+    await expect(count).toHaveText('(1503)');
+    const publications = await page.evaluate(() => window.rosterPublications);
+    assert.ok(publications.includes('1502') && publications.includes('1503'), JSON.stringify(publications));
+    assert.ok(!publications.includes(null), 'Same-membership refresh cleared complete roster');
+
+    const lost = await holdSocketFrame(page, 'members.page');
+    await irc(':Another!u@h JOIN #send');
+    await lost.ready();
+    await irc(':op!u@h KICK #send Collector :bye');
+    await expect(count).toHaveText('');
+    await expect(members).toHaveCount(0);
+    await lost.release();
+    await irc(':Collector!u@h JOIN #send');
+    await names(['Replacement']);
+    await expect(count).toHaveText('(2)');
+    await expect(members).toHaveText(['Collector', 'Replacement']);
+
+    // Pause off-DOM rendering after its first bounded batch, then coalesce a
+    // leave/rejoin into the same joined conversation state. Scope counters in
+    // members.changed must cancel the old fragment before it can be published.
+    await page.evaluate(() => {
+        const native = window.setTimeout;
+        window.setTimeout = (callback, delay, ...args) => {
+            if (delay === 0 && window.pauseRosterRender) {
+                window.resumeRosterRender = () => native(callback, 0, ...args);
+                return 0;
+            }
+            return native(callback, delay, ...args);
+        };
+        window.pauseRosterRender = true;
+    });
+    await irc(':Collector!u@h PART #send', ':Collector!u@h JOIN #send');
+    await names(Array.from({length: 1500}, (_, i) => 'RetiredRender' + i));
+    await page.waitForFunction(() => !!window.resumeRosterRender);
+    await irc(':Collector!u@h PART #send', ':Collector!u@h JOIN #send');
+    await names(['Replacement']);
+    await page.evaluate(() => { window.pauseRosterRender = false; window.resumeRosterRender(); });
+    await expect(count).toHaveText('(2)');
+    await expect(members).toHaveText(['Collector', 'Replacement']);
+    assert.equal(await page.locator('[data-nickname^="RetiredRender"]').count(), 0);
+
+    // Lose availability without changing membership while an old ready fragment
+    // is still rendering. Its availability generation must retire that fragment.
+    await page.evaluate(() => { window.pauseRosterRender = true; window.resumeRosterRender = null; });
+    await irc(':ForOverflow!u@h JOIN #send');
+    await page.waitForFunction(() => !!window.resumeRosterRender);
+    // Replay the server's availability-loss scope at the browser boundary; the
+    // IRC/WSS suite separately exercises real resource overflow. Stop further
+    // fetching as an older server would, so no synthetic scope reaches storage.
+    await page.evaluate(() => {
+        const snapshot = window.SudaRoster.snapshot;
+        window.socketProbe.errors['members.open'] = ['unknown_operation'];
+        window.socketProbe.connections.at(-1).dispatchEvent(new MessageEvent('message', {data: JSON.stringify({
+            type: 'event', event: 'members.changed', data: {server: snapshot.server, channel: snapshot.channel,
+                generation: snapshot.generation, membership: snapshot.membership, mapping_generation: snapshot.mapping_generation,
+                availability_generation: String(BigInt(snapshot.availability_generation) + 1n), revision: String(BigInt(snapshot.revision) + 100n)}
+        })}));
+    });
+    await expect(count).toHaveText('');
+    await page.evaluate(() => { window.pauseRosterRender = false; window.resumeRosterRender(); });
+    await expect(panel).toHaveAttribute('data-state', 'unavailable');
+    await expect(members).toHaveCount(0);
+    await page.reload();
+    await expect(count).toHaveText('(3)');
+    await irc(':ForOverflow!u@h PART #send');
+    await expect(count).toHaveText('(2)');
+
+    await irc(':local 005 Collector CASEMAPPING=ascii :supported', ':[Nick]!u@h JOIN #send', ':{Nick}!u@h JOIN #send');
+    await expect(count).toHaveText('(4)');
+    await page.evaluate(() => window.socketProbe.connections.at(-1).close());
+    await expect(count).toHaveText('');
+    await expect(count).toHaveText('(4)');
+    // Three transient failures stop retrying until new input arrives.
+    await page.evaluate(() => { window.socketProbe.errors['members.open'] = ['unavailable', 'unavailable', 'unavailable', 'unavailable']; });
+    await irc(':Retry!u@h JOIN #send');
+    await expect.poll(() => page.evaluate(() => window.socketProbe.errors['members.open']?.length || 0)).toBe(0);
+    const requests = await page.evaluate(() => window.socketProbe.requests.filter(r => r.op === 'members.open').length);
+    await page.waitForTimeout(1200);
+    assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(r => r.op === 'members.open').length), requests);
+    await irc(':Recovered!u@h JOIN #send');
+    await expect(count).toHaveText('(6)');
+    await fixture('disconnect');
+    await expect(count).toHaveText('');
+    await fixture('rejoin');
+    await names(['AfterReconnect']);
+    await expect(count).toHaveText('(2)');
+    assert.equal(await page.evaluate(() => window.SudaRoster.snapshot.members.some(m => m.nickname === 'Replacement')), false);
+    assert.equal(await page.evaluate(() => JSON.stringify({...localStorage, ...sessionStorage}).includes('AfterReconnect')), false,
+        'Roster entered browser storage');
+    await page.evaluate(() => { window.socketProbe.errors['members.open'] = ['unknown_operation']; });
+    await irc(':Unsupported!u@h JOIN #send');
+    await expect(count).toHaveText('');
+    const unsupportedRequests = await page.evaluate(() => window.socketProbe.requests.filter(r => r.op === 'members.open').length);
+    await page.waitForTimeout(600);
+    assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(r => r.op === 'members.open').length), unsupportedRequests);
+    await page.reload();
+    await expect(count).toHaveText('(3)');
+    await page.locator('#leave-channel button').click();
+    await expect(page.locator('#members-count')).toHaveText('');
+    await expect(page.locator('#members-list li')).toHaveCount(0);
+    console.error('PASS Chromium scoped roster lifecycle, text rendering, paging under revisions, stale actions, reconnect and bounded retries');
+}
+
 async function main() {
     const browser = await chromium.launch({channel: process.argv[3], ignoreDefaultArgs: ['--disable-back-forward-cache']});
     try {
@@ -282,6 +423,7 @@ async function main() {
         });
         await signIn(page);
         await expect(page.locator('h1')).toHaveCSS('color', process.argv[4]);
+        if (mode === 'roster') { await rosterChecks(page); return; }
         if (mode === 'switched') {
             console.error('PASS Chromium configured web directory switch');
             return;

@@ -114,6 +114,12 @@ namespace SudaGureum
             uint64_t revision_ = 0;
         };
         TopicInfo topicInfo(const std::string &serverName, const std::string &channel);
+        using Roster = IrcClient::Roster;
+        std::shared_ptr<const Roster> roster(const std::string &server, int64_t channelId);
+        uint64_t observeRoster(std::string server, int64_t channelId, std::function<void()> changed);
+        void detachRoster(uint64_t observer);
+        void publishRoster(const std::string &server, const std::string &channel = {});
+
         struct ConversationState
         {
             TopicInfo topic_;
@@ -160,6 +166,7 @@ namespace SudaGureum
         void onIrcClientJoinChannel(const IrcClient::JoinChannelArgs &args);
         void onIrcClientPartChannel(const IrcClient::PartChannelArgs &args);
         void onIrcClientJoinRefusal(const IrcClient::JoinRefusalArgs &args);
+        void onIrcClientChannelRoster(const IrcClient::ChannelRosterArgs &args);
         void onIrcClientChannelTopic(const IrcClient::ChannelTopicArgs &args);
         void markTopicStale(const std::string &serverName, const std::string &channel); // Caller holds collectionStateLock_.
         void onIrcClientChannelMessage(const IrcClient::ChannelMessageArgs &args);
@@ -181,9 +188,15 @@ namespace SudaGureum
         struct TopicState : TopicInfo
         {
             std::string attempt_;
-            uint64_t membership_ = 0;
+            uint64_t membership_ = 0, rosterMembership_ = 0;
         };
         std::map<std::pair<std::string, std::string>, TopicState> topics_;
+        std::map<std::pair<std::string, int64_t>, std::shared_ptr<const Roster>> rosters_;
+        std::map<std::pair<std::string, std::string>, int64_t> rosterChannelIds_;
+        struct RosterObserver { std::string server_; int64_t channelId_; std::function<void()> changed_; };
+        std::mutex rosterObserversLock_;
+        std::map<uint64_t, RosterObserver> rosterObservers_;
+        uint64_t nextRosterObserver_ = 0, nextRosterRevision_ = 0, nextRosterMembership_ = 0, nextRosterAvailability_ = 0;
         std::map<std::pair<std::string, std::string>, uint64_t> membershipGenerations_;
         std::map<std::pair<std::string, std::string>, std::string> membershipKeys_;
         struct SendState
@@ -195,6 +208,7 @@ namespace SudaGureum
         std::map<std::pair<std::string, std::string>, SendState> sendStates_;
         std::map<std::tuple<std::string, std::string, std::string>, std::string> unpersistedUnknownSubmissions_;
         std::map<std::pair<std::string, std::string>, std::deque<CollectionTransition>> pendingCollection_;
+        friend struct WebSocketConnectionTestAccess;
     };
 
     class UserContext
