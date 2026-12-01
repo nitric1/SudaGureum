@@ -4,6 +4,7 @@ import argparse
 from contextlib import ExitStack, closing
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import tempfile
@@ -82,6 +83,8 @@ def unread_case(executable, directory, browser_channel):
             eventually(lambda: response_json(cookie, own)["state"] == "sent", "Outgoing send did not settle")
             set_topic(peer_b, "#dev", "Topic on B")
             check(counts(cookie, LIST) == {}, "Empty list included a topic, own echo or zero-count channel")
+            check('<p id="unread-empty">No unread channels.</p>' in request(path=LIST, cookie=cookie)[2]
+                  and response_json(cookie, LIST + "/updates")["channels"] == [], "Empty unread state was not rendered")
             sign_out(cookie)
             for path in (LIST, LIST + "/updates", "/unread"):
                 status, _, page = request(path=path, cookie=cookie)
@@ -113,6 +116,12 @@ def unread_case(executable, directory, browser_channel):
                   and original in page and all(f'href="/history?channel={channel}"' in page for channel in expected),
                   "Unread page lacked labeled conversation links or allowed caching")
             check("key-a" not in page and "key-b" not in page, "Unread page exposed a channel key")
+            compact = lambda text: re.sub(r">\s+<", "><", text).strip()
+            check(all(compact(row["row_html"]) in compact(page) for row in snapshot["channels"]),
+                  "Unread update rows differ from the initial list")
+            check('<p id="unread-empty" hidden>' in page and
+                  all(token not in row["row_html"] for row in snapshot["channels"]),
+                  "Unread row exposed a form token or showed the empty state")
             older = f"/history?channel={second}&before={before}"
             check("first on B" in request(path=older, cookie=cookie)[2], "Earlier history unavailable on stopped server")
             saved = unread(cookie)

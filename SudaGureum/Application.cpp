@@ -428,19 +428,21 @@ namespace SudaGureum
             return templates.render("channel_row", channelRowData(context, server, channel, unread, membership));
         }
 
-        std::string unreadListRowHtml(const User::Server &server, const ChannelRecord &channel, int64_t unread)
+        TemplateData unreadRowData(const User::Server &server, const ChannelRecord &channel, int64_t unread)
         {
-            const auto id = std::to_string(channel.id_);
-            const auto count = std::to_string(unread);
-            return "<li data-channel-id=\"" + id + "\"><a href=\"" + historyUrl(channel.id_) + "\">" +
-                serverLabelHtml(server) + " / <span data-channel-name>" + htmlText(channel.channel_) + "</span></a>"
-                " <span data-unread-channel=\"" + id + "\" data-count=\"" + count + "\">Unread: " + count + "</span></li>";
+            TemplateData view("server_key", server.name_);
+            view.set("server_label", server.label_);
+            view.set("channel_id", std::to_string(channel.id_));
+            view.set("channel_name", channel.channel_);
+            view.set("history_url", historyUrl(channel.id_));
+            view.set("unread", std::to_string(unread));
+            return view;
         }
 
         struct UnreadListRow
         {
             ChannelUnread unread_;
-            std::string html_;
+            TemplateData view_;
         };
 
         std::vector<UnreadListRow> unreadListRows(const User::ServerSet &servers, const UnreadSnapshot &snapshot)
@@ -456,26 +458,28 @@ namespace SudaGureum
                 {
                     const auto count = counts.find(channel.id_);
                     if(count != counts.end())
-                        rows.push_back({*count->second, unreadListRowHtml(server, channel, count->second->count_)});
+                        rows.push_back({*count->second, unreadRowData(server, channel, count->second->count_)});
                 }
             }
             return rows;
         }
 
-        std::string unreadListHtml(User &user, const UserContext &context)
+        TemplateData unreadListData(User &user, const UserContext &context)
         {
-            std::string rows;
+            TemplateData view("user_id", context.userId());
+            view.set("unread_scope", context.unreadScope());
             const auto snapshot = user.archive().unreadCounts();
-            for(const auto &row : unreadListRows(user.servers(), snapshot)) rows += row.html_;
-            return "<p><a href=\"/servers\">Servers</a> / <a href=\"/channels\">Channels</a> / <a href=\"/mentions\">Unread mentions</a></p>"
-                "<section aria-label=\"Unread channels\"><h2>Unread channels</h2><ul id=\"unread-list\" data-unread-revision=\"" +
-                std::to_string(snapshot.revision_) + "\" data-unread-scope=\"" + htmlText(context.unreadScope()) + "\">" +
-                rows + "</ul><p id=\"unread-empty\"" + (rows.empty() ? std::string{} : " hidden") +
-                ">No unread channels.</p></section><script src=\"/live.js\" defer></script><script src=\"/channels.js\" defer></script>";
+            view.set("unread_revision", std::to_string(snapshot.revision_));
+            const auto unreadRows = unreadListRows(user.servers(), snapshot);
+            TemplateData rows(TemplateData::type::list);
+            for(const auto &row : unreadRows) rows.push_back(row.view_);
+            view.set("channels", rows);
+            view.set("has_unread", !unreadRows.empty());
+            return view;
         }
 
         void writeUnreadListSnapshot(rapidjson::Writer<rapidjson::StringBuffer> &json, User &user,
-            const UserContext &context, const UnreadSnapshot &snapshot)
+            const UserContext &context, const UnreadSnapshot &snapshot, const WebTemplates &templates)
         {
             const auto servers = user.servers();
             json.Key("unread_scope"); json.String(context.unreadScope());
@@ -487,7 +491,7 @@ namespace SudaGureum
                 json.Key("channel"); json.String(std::to_string(row.unread_.channelId_));
                 json.Key("read_position"); json.String(std::to_string(row.unread_.readPosition_));
                 json.Key("unread"); json.String(std::to_string(row.unread_.count_));
-                json.Key("row_html"); json.String(row.html_);
+                json.Key("row_html"); json.String(templates.render("unread_row", row.view_));
                 json.EndObject();
             }
             json.EndArray();
@@ -1416,11 +1420,10 @@ namespace SudaGureum
                 }
                 if(!request.queries_.empty())
                 {
-                    webResponse(response, templates, 400, "<p>This unread channel list link is invalid.</p>"); return true;
+                    feedbackResponse(response, templates, 400, "This unread channel list link is invalid."); return true;
                 }
                 auto user = Users::instance().user(context.userId());
-                webResponse(response, templates, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>" +
-                    unreadListHtml(*user, context) + "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>");
+                templateResponse(response, templates, 200, "unread_channels", unreadListData(*user, context));
                 response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self';"
                     " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
                 return true;
@@ -1445,7 +1448,7 @@ namespace SudaGureum
                     rapidjson::StringBuffer buffer;
                     rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
                     json.StartObject();
-                    writeUnreadListSnapshot(json, *user, context, snapshot);
+                    writeUnreadListSnapshot(json, *user, context, snapshot, templates);
                     json.Key("error"); json.String(""); json.EndObject();
                     responseHeaders(response, 200, "application/json; charset=UTF-8");
                     response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());

@@ -1,0 +1,13 @@
+{{> page_open}}
+<p>Signed in as {{user_id}}</p>
+<p><a href="/servers">Servers</a> / <a href="/channels">Channels</a> / <a href="/mentions">Unread mentions</a></p>
+<section aria-label="Unread channels">
+  <h2>Unread channels</h2>
+  <ul id="unread-list" data-unread-revision="{{unread_revision}}" data-unread-scope="{{unread_scope}}">
+  {{#channels}}{{> unread_row}}{{/channels}}
+  </ul>
+  <p id="unread-empty"{{#has_unread}} hidden{{/has_unread}}>No unread channels.</p>
+</section>
+<script src="/live.js" defer></script><script src="/channels.js" defer></script>
+<form method="post" action="/logout"><button type="submit">Sign out</button></form>
+{{> page_close}}
