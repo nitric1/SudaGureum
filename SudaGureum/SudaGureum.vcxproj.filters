@@ -21,6 +21,9 @@
     <ClInclude Include="WebResponses.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="WebSessionRoutes.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="WebTemplates.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -108,6 +111,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="WebResponses.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="WebSessionRoutes.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="WebTemplates.cpp">

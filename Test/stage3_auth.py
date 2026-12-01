@@ -52,7 +52,8 @@ def login(values, password=PASSWORD, cookie=None):
     status, headers, body = request("POST", "/login", {"user_id": values["user_id"], "password": password}, cookie)
     check(status == 303 and headers.get("Location") == "/", (status, headers, body))
     issued = headers.get("Set-Cookie", "")
-    check(all(part in issued for part in (COOKIE_NAME + "=", "Path=/", "Secure", "HttpOnly", "SameSite=Strict")), issued)
+    check(re.fullmatch(re.escape(COOKIE_NAME) + r"=[0-9a-f]{64}; Path=/; Secure; HttpOnly; SameSite=Strict", issued),
+          issued)
     check(headers.get("Cache-Control") == "no-store", headers)
     return issued.split(";")[0]
 
@@ -95,8 +96,15 @@ def signed_in(cookie):
 
 def sign_out(cookie):
     status, headers, body = request("POST", "/logout", cookie=cookie)
-    check(status == 303 and headers.get("Location") == "/login" and "Max-Age=0" in headers.get("Set-Cookie", ""),
+    check(status == 303 and headers.get("Location") == "/login" and
+          headers.get("Set-Cookie") == COOKIE_NAME + "=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0",
           (status, headers, body))
+
+
+def session_probe(cookie, expected):
+    status, headers, body = request(path="/session", cookie=cookie)
+    check(status == expected and body == "" and headers.get("Content-Type") == "text/html; charset=UTF-8" and
+          headers.get("Cache-Control") == "no-store" and "Set-Cookie" not in headers, (status, headers, body))
 
 
 def auth_case(executable, directory, openssl):
@@ -127,9 +135,10 @@ def auth_case(executable, directory, openssl):
             check(status == 400, "A non-form body authenticated")
             check(request("POST", "/login", "x" * 16385, content_type="application/x-www-form-urlencoded")[0] == 400,
                   "Oversized form was accepted")
-            for path in ("/login", "/logout"):
-                status, headers, _ = request("PUT", path)
-                check(status == 405 and "Allow" in headers, (path, status))
+            for path, allowed in (("/login", "POST"), ("/logout", "POST"), ("/session", "GET")):
+                status, headers, body = request("PUT", path)
+                check(status == 405 and headers.get("Allow") == allowed and "Method not allowed." in body,
+                      (path, status, headers, body))
             cookie_a = login(values)
             cookie_b = login(values)
             check(cookie_a != cookie_b and signed_in(cookie_a) and signed_in(cookie_b), "Session recognition/isolation failed")
@@ -141,6 +150,8 @@ def auth_case(executable, directory, openssl):
             check(status == 401 and signed_in(cookie_a), "Failed login damaged an existing session")
             cookie_rotated = login(values, cookie=cookie_a)
             check(not signed_in(cookie_a) and signed_in(cookie_rotated), "Successful login did not rotate the session")
+            session_probe(cookie_a, 401)
+            session_probe(cookie_rotated, 204)
             check(request("GET", "/logout", cookie=cookie_b)[0] == 405 and signed_in(cookie_b), "GET invalidated a session")
             with ThreadPoolExecutor(max_workers=8) as executor:
                 jobs = [executor.submit(signed_in, cookie_rotated) for _ in range(24)]
@@ -151,6 +162,8 @@ def auth_case(executable, directory, openssl):
                 check(all(executor.map(lambda _: signed_in(cookie_b), range(12))), "Another session was invalidated")
             sign_out(cookie_rotated)  # Removal is idempotent.
             check(signed_in(cookie_b), "Repeated logout invalidated another session")
+            session_probe(cookie_rotated, 401)
+            session_probe(cookie_b, 204)
             ping(irc, conn, values["irc_nickname"], "after-session-requests")
             # A malformed stored hash must fail closed through the real sign-in route.
             for bad_hash in ("", "$s1$0e0801$$", "$s1$ff0801$bad$bad"):
@@ -189,16 +202,16 @@ def expiry_case(executable, directory, certificates):
             check(signed_in(first), "New session was unusable")
             for path in PROTECTED_ASSETS:
                 check(request(path=path, cookie=first)[0] == 200, (path, "Valid session could not fetch asset"))
-            check(request(path="/session", cookie=first)[0] == 204, "Session probe rejected a valid session")
-            check(request(path="/session")[0] == 401, "Session probe accepted an anonymous request")
+            session_probe(first, 204)
+            session_probe(None, 401)
             with sender(irc, "Peer") as send:
                 send("#expiry", "before session expiry")
                 time.sleep(2.5)
                 other = login(values)
                 eventually(lambda: not signed_in(first), "Session did not expire")
                 check(signed_in(other), "Expiry revoked another session")
-                check(request(path="/session", cookie=first)[0] == 401, "Session probe accepted an expired session")
-                check(request(path="/session", cookie=other)[0] == 204, "Session probe revoked another session")
+                session_probe(first, 401)
+                session_probe(other, 204)
                 check(request(path="/history", cookie=first)[0] == 303, "Expired session could read history")
                 for path in PROTECTED_ASSETS:
                     check(request(path=path, cookie=first)[0] == 401 and

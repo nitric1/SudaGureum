@@ -203,6 +203,7 @@
     <ClInclude Include="WebSocketServer.h" />
     <ClInclude Include="WebAssets.h" />
     <ClInclude Include="WebResponses.h" />
+    <ClInclude Include="WebSessionRoutes.h" />
     <ClInclude Include="WebTemplates.h" />
   </ItemGroup>
   <ItemGroup>
@@ -233,6 +234,7 @@
     <ClCompile Include="WebSocketServer.cpp" />
     <ClCompile Include="WebAssets.cpp" />
     <ClCompile Include="WebResponses.cpp" />
+    <ClCompile Include="WebSessionRoutes.cpp" />
     <ClCompile Include="WebTemplates.cpp" />
   </ItemGroup>
   <ItemGroup>
