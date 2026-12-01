@@ -1,0 +1,227 @@
+"""Exercise typed composer commands through local IRC, authenticated WSS and Chrome."""
+
+import argparse
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import tempfile
+import uuid
+
+from stage1_integration import check, certificate
+from stage1_send import SendingIrc, Peer, csrf, submit, completed
+from stage2_integration import eventually, ping, rows
+from stage3_auth import login, web_server
+from stage3_history import prepare
+from stage3_setup import PASSWORD
+from submission_wss import BASE, CONTEXT, catalog, settled
+from wss_client import Client
+
+
+class CommandIrc(SendingIrc):
+    def __init__(self, labels=False):
+        self.labels = labels
+        self.held = []
+        self.control_frames = []
+        super().__init__(echo=True)
+
+    def confirm(self, conn, channel):
+        super().confirm(conn, channel)
+        nick = self.names[conn]
+        self.send(conn, (f":local 353 {nick} = {channel} :{nick} Alpha Peer\r\n"
+                         f":local 366 {nick} {channel} :End\r\n").encode())
+
+    def rename_reply(self, conn, target, label=""):
+        old = self.names[conn]
+        self.names[conn] = target
+        tag = f"@label={label} " if label else ""
+        for other in list(self.connections):
+            if other not in self.closed:
+                self.send(other, f"{tag if other is conn else ''}:{old}!test@localhost NICK :{target}\r\n".encode())
+
+    def read(self, conn):
+        registered = user_seen = False
+        try:
+            with conn.makefile("rb") as stream:
+                for raw in stream:
+                    line = raw.decode().rstrip("\r\n")
+                    label = ""
+                    if line.startswith("@"):
+                        tags, _, line = line.partition(" ")
+                        label = dict(item.partition("=")[::2] for item in tags[1:].split(";")).get("label", "")
+                    command, _, value = line.partition(" ")
+                    nick = self.names.get(conn)
+                    if command == "NICK" and not registered:
+                        self.names[conn] = nick = value.lstrip(":")
+                    if command == "USER":
+                        user_seen = True
+                    with self.changed:
+                        self.frames.append((nick, line))
+                        self.changed.notify_all()
+                    tag = f"@label={label} " if label else ""
+                    if command == "CAP" and value == "LS :302":
+                        caps = "batch labeled-response" if self.labels else ""
+                        self.send(conn, f":local CAP * LS :{caps}\r\n".encode())
+                    elif command == "CAP" and value.startswith("REQ "):
+                        self.send(conn, f":local CAP * ACK :{value[4:].lstrip(':')}\r\n".encode())
+                    if nick and user_seen and not registered:
+                        registered = True
+                        self.send(conn, f":local 001 {nick} :Welcome\r\n".encode())
+                    elif command == "NICK" and registered:
+                        target = value.lstrip(":")
+                        self.control_frames.append((line, label))
+                        if target == "Taken":
+                            self.send(conn, f"{tag}:local 433 {nick} {target} :Already in use\r\n".encode())
+                        elif target in ("Held", "Silent"):
+                            self.held.append((conn, target, label))
+                        else:
+                            self.rename_reply(conn, target, label)
+                    if command == "JOIN":
+                        self.confirm(conn, value.lstrip(":"))
+                    elif command == "PART":
+                        self.send(conn, f":{nick}!test@localhost PART {value}\r\n".encode())
+                    elif command == "TOPIC":
+                        self.send(conn, f":local 331 {nick} {value.lstrip(':')} :No topic\r\n".encode())
+                    elif command == "PING":
+                        self.send(conn, f":local PONG local :{value.lstrip(':')}\r\n".encode())
+                    elif command == "PRIVMSG":
+                        for other in list(self.connections):
+                            if other not in self.closed:
+                                self.send(other, f":{nick}!test@localhost {line}\r\n".encode())
+                    elif command == "QUIT":
+                        self.send(conn, b"ERROR :Closing\r\n")
+                        break
+        except (OSError, UnicodeError):
+            pass
+        finally:
+            conn.close()
+            with self.changed:
+                self.closed.append(conn)
+                self.changed.notify_all()
+
+
+def open_view(client, generation="commands"):
+    server, channel = catalog(client)
+    result = client.command("conversation.open", server=server, channel=channel, generation=generation)
+    check(result["type"] == "result", result)
+    return server, channel
+
+
+def api_case(executable, directory, labels):
+    with closing(CommandIrc(labels)) as irc:
+        values = prepare(executable, directory, irc, directory, "#send")
+        archive = Path(values["data_path"]) / "Archive.db"
+        with web_server(executable, directory, irc, values) as conn:
+            cookie = login(values)
+            with closing(Client(BASE, cookie, CONTEXT)) as client:
+                client.socket.settimeout(12)
+                server, channel = open_view(client)
+                scope = dict(server=server, generation="commands")
+                for nick in ("", "two nicks", "#channel", "a,b", "a*", "a@host", "a\x01", "a\r\n", "a" * 505):
+                    result = client.command("irc.nick", **scope, nickname=nick)
+                    check(result["error"]["code"] == "invalid_content", result)
+                check(client.command("irc.nick", server=server, generation="old", nickname="Forged")["error"]["code"] == "stale_scope", "Old selection accepted")
+                check(client.command("irc.nick", **scope, nickname="Taken")["data"]["state"] == "refused", "Nickname refusal missing")
+                ident = uuid.uuid4().hex
+                client.send_submission(server, channel, ident, "after refusal")
+                settled(client, server, channel, ident, "sent")
+                check(("Collector", "PRIVMSG #send :after refusal") in irc.wire_messages(), "Refusal changed identity or disconnected")
+                check(client.command("irc.nick", **scope, nickname="Renamed")["data"]["state"] == "confirmed", "Rename not confirmed")
+                client.send_submission(server, channel, uuid.uuid4().hex, "/nick literal API")
+                irc.wait("Renamed", "PRIVMSG #send :/nick literal API")
+                # Confirm mention matching and authoritative roster after the own NICK.
+                irc.send(conn, b":Peer!test@localhost PRIVMSG #send :Renamed hello\r\n")
+                ping(irc, conn, "Renamed", "renamed-mention")
+                with closing(sqlite3.connect(archive)) as db:
+                    check(db.execute("SELECT mention FROM Log WHERE message='Renamed hello'").fetchone() == (1,), "New nickname not used for mentions")
+                roster = client.command("members.open", server=server, channel=channel, generation="commands")["data"]
+                check("Renamed" in [row["nickname"] for row in roster["members"]], roster)
+                # One shared connection slot across sockets; scope replacement retires queued work.
+                client.send_request("held", "irc.nick", params=dict(scope, nickname="Held"))
+                eventually(lambda: irc.held, "Held control not dispatched")
+                with closing(Client(BASE, cookie, CONTEXT)) as other:
+                    open_view(other, "other")
+                    check(other.command("irc.nick", server=server, generation="other", nickname="Overlap")["data"]["state"] == "busy", "Connection slot not shared")
+                irc.rename_reply(*irc.held.pop(0))
+                check(client.result("held")["data"]["state"] == "confirmed", "Held nickname not confirmed")
+                # HTTP remains literal too.
+                token = csrf(cookie)
+                _, _, plain = submit(cookie, token, "/away HTTP literal")
+                completed(cookie, plain)
+                irc.wait("Held", "PRIVMSG #send :/away HTTP literal")
+            with closing(Client(BASE, cookie, CONTEXT)) as client:
+                client.socket.settimeout(12)
+                server, channel = open_view(client, "timeout")
+                scope = dict(server=server, generation="timeout")
+                check(client.command("irc.nick", **scope, nickname="Silent")["data"]["state"] == "unconfirmed", "Write or silence confirmed a control")
+                # On plain IRC a later same-type response cannot settle a newer request after timeout.
+                if not labels:
+                    client.send_request("later", "irc.nick", params=dict(scope, nickname="Silent"))
+                    eventually(lambda: len(irc.held) == 2, "Later request absent")
+                    irc.rename_reply(*irc.held[0])
+                    check(client.result("later")["data"]["state"] == "unconfirmed", "Late reply attributed to newer control")
+            irc.send(conn, b"ERROR :reconnect\r\n")
+            eventually(lambda: len(irc.connections) >= 2, "Reconnect absent")
+            irc.wait("Collector", "JOIN :#send")
+            check(irc.names[irc.connections[-1]] == "Collector", "Runtime nickname changed saved profile")
+    print("PASS: nickname wire, refusal/send, mentions/roster, literal legacy API, busy, timeout and saved-profile reconnect", labels)
+
+
+def browser_case(executable, directory, channel):
+    with closing(CommandIrc()) as irc:
+        values = prepare(executable, directory, irc, directory, "#send")
+        with web_server(executable, directory, irc, values) as conn:
+            env = dict(os.environ, SUDA_TEST_USER=values["user_id"], SUDA_TEST_PASSWORD=PASSWORD)
+            with subprocess.Popen(["node", str(Path(__file__).with_suffix(".cjs")), channel], env=env,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8") as process:
+                try:
+                    for line in process.stdout:
+                        command, *args = json.loads(line)
+                        if command == "frames":
+                            result = [line for nick, line in irc.frames if line.startswith(("NICK ", "PRIVMSG "))]
+                        elif command == "disconnect":
+                            eventually(lambda: bool(irc.held), "Control absent before disconnect")
+                            irc.send(conn, b"ERROR :controlled IRC loss\r\n")
+                            result = None
+                        elif command == "reconnected":
+                            eventually(lambda: len(irc.connections) >= 2 and irc.names.get(irc.connections[-1]) == "Collector", "IRC did not recover")
+                            result = None
+                        elif command == "release":
+                            eventually(lambda: bool(irc.held), "Browser control not on wire")
+                            irc.rename_reply(*irc.held.pop(0))
+                            result = None
+                        else:
+                            raise AssertionError(command)
+                        process.stdin.write(json.dumps(result) + "\n")
+                        process.stdin.flush()
+                    check(process.wait(timeout=15) == 0, "Composer browser case failed")
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
+    print("PASS: normal composer nickname, local rejection, slash escaping and newer-draft preservation")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path)
+    parser.add_argument("--browser-channel", default="chrome")
+    parser.add_argument("--openssl", default="openssl")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="suda-composer-commands-") as temp:
+        root = Path(temp)
+        certificate(root, args.openssl)
+        for labels in (False, True):
+            directory = root / str(labels)
+            directory.mkdir()
+            # Certificates are shared; fixture data and logs remain per case.
+            for name in ("cert.pem", "key.pem"):
+                (directory / name).write_bytes((root / name).read_bytes())
+            api_case(args.executable.resolve(), directory, labels)
+        browser = root / "browser"
+        browser.mkdir()
+        for name in ("cert.pem", "key.pem"):
+            (browser / name).write_bytes((root / name).read_bytes())
+        browser_case(args.executable.resolve(), browser, args.browser_channel)

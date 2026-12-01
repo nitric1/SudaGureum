@@ -1,0 +1,57 @@
+'use strict';
+const assert = require('node:assert/strict');
+const readline = require('node:readline');
+const {chromium} = require('playwright');
+const {expect: baseExpect} = require('playwright/test');
+const expect = baseExpect.configure({timeout: 15000});
+const lines = readline.createInterface({input: process.stdin});
+const input = lines[Symbol.asyncIterator]();
+const fixture = async (command, ...args) => {
+  process.stdout.write(JSON.stringify([command, ...args]) + '\n');
+  const next = await input.next(); assert.ok(!next.done); return JSON.parse(next.value);
+};
+(async () => {
+  const browser = await chromium.launch({channel: process.argv[2] || 'chrome'});
+  try {
+    const page = await browser.newPage({ignoreHTTPSErrors: true});
+    const errors = []; page.on('pageerror', error => errors.push(error.message));
+    await page.goto('https://localhost:44444/history');
+    await page.getByLabel('User ID').fill(process.env.SUDA_TEST_USER);
+    await page.getByLabel('Password').fill(process.env.SUDA_TEST_PASSWORD);
+    await page.getByRole('button', {name: 'Sign in'}).click();
+    const draft = page.locator('#draft'), send = page.locator('#send'), status = page.locator('#send-status');
+    await expect(send).toBeEnabled();
+    const submit = async text => { await draft.fill(text); await send.click(); };
+    const initial = await fixture('frames');
+    for (const text of ['/unknown test', '/nick', '/nick two names', '/nick a,b', '/nick #channel', '/nick a*']) {
+      await submit(text); await expect(status).toContainText(/Unknown command|valid nickname/);
+      await expect(draft).toHaveValue(text);
+    }
+    assert.deepEqual(await fixture('frames'), initial, 'Invalid composer command reached IRC');
+    await submit('//nick Alice'); await expect(draft).toHaveValue('');
+    await submit('an embedded /nick stays text'); await expect(draft).toHaveValue('');
+    await submit('/NiCk Taken'); await expect(status).toHaveText('IRC refused the command.');
+    await expect(draft).toHaveValue('/NiCk Taken');
+    await submit('send under original'); await expect(draft).toHaveValue('');
+    await submit('/nick BrowserNick'); await expect(status).toHaveText('IRC confirmed the command.');
+    await expect(draft).toHaveValue('');
+    await expect(page.locator('#members-list')).toContainText('BrowserNick');
+    await submit('/nick Held'); await expect(send).toBeDisabled();
+    await draft.fill('newer draft'); await fixture('release');
+    await expect(status).toHaveText('IRC confirmed the command.');
+    await expect(draft).toHaveValue('newer draft'); await expect(send).toBeEnabled();
+    await submit('/nick Held'); await fixture('disconnect');
+    await expect(status).toContainText(/unavailable|unconfirmed/);
+    await expect(draft).toHaveValue('/nick Held');
+    await fixture('reconnected');
+    await draft.fill('after IRC recovery'); await expect(send).toBeEnabled(); await send.click();
+    await expect(draft).toHaveValue('');
+    const frames = await fixture('frames');
+    for (const line of ['PRIVMSG #send :/nick Alice', 'PRIVMSG #send :an embedded /nick stays text',
+                        'PRIVMSG #send :send under original', 'PRIVMSG #send :after IRC recovery'])
+      assert.equal(frames.filter(value => value === line).length, 1, line);
+    assert.equal(frames.filter(value => value === 'NICK :Held').length, 2, 'Control replayed on reconnect');
+    assert.deepEqual(errors, []);
+    process.stderr.write('PASS: composer slash and nickname wire flows, refusal, newer edits and IRC-only recovery\n');
+  } finally { await browser.close(); lines.close(); }
+})().catch(error => { console.error(error); lines.close(); process.exitCode = 1; });

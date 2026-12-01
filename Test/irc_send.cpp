@@ -97,10 +97,35 @@ namespace SudaGureum
             std::cout << "PASS: Stop retires an outstanding DNS lookup before a late successful result\n";
         }
 
+        static void queuedControl(IrcClientPool &pool)
+        {
+            auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 998));
+            client->attempt_ = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");
+            auto socket = std::make_shared<ControlledSocket>(); client->attempt_->socket_ = socket;
+            client->attempt_->registered_ = true; client->closed_ = false; client->nickname_ = "Collector";
+            client->sendMessage(IrcMessage("PING", {"hold-control"}));
+            auto scope = std::make_shared<IrcClient::ControlScope>();
+            scope->attempt_ = client->attempt_->echoScope_; scope->command_ = "NICK"; scope->argument_ = "Queued";
+            scope->accepted_ = Whois::Clock::now(); scope->valid_ = [] { return true; };
+            std::string state;
+            client->requestControl(scope, [&](std::string result) { state = result; });
+            scope->current_ = false; socket->complete();
+            check(state == "stale" && socket->writes_ == 1, "Retired queued control reached IRC");
+            scope = std::make_shared<IrcClient::ControlScope>();
+            scope->attempt_ = client->attempt_->echoScope_; scope->command_ = "NICK"; scope->argument_ = "OldAttempt";
+            scope->accepted_ = Whois::Clock::now(); scope->valid_ = [] { return true; };
+            client->requestControl(scope, [&](std::string result) { state = result; });
+            check(socket->write_ == "NICK :OldAttempt\r\n" && state == "stale", "Control write unexpectedly confirmed");
+            client->forceClose();
+            check(state == "unavailable", "Attempt loss did not settle interactive control");
+            std::cout << "PASS: queued interactive control scope revalidation and IRC-only attempt loss\n";
+        }
+
         static int run()
         {
             IrcClientPool pool;
             stopDuringResolve(pool);
+            queuedControl(pool);
             {
                 auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 999));
                 client->attempt_ = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");

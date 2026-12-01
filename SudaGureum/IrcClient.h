@@ -37,6 +37,7 @@ namespace SudaGureum
             State state_ = Stopped;
             std::string diagnostic_;
             std::string retryToken_;
+            std::string attempt_; // Ready attempt identity for dispatch guards; never an authorization token.
         };
         ConnectionInfo connectionInfo() const;
         void retryConnection(const std::string &token); // Called on the IRC worker.
@@ -238,6 +239,17 @@ namespace SudaGureum
         using SubmissionStartCallback = std::function<bool(const std::string &, int64_t, const std::string &)>;
         void submitChannelMessage(std::string target, std::string message, SubmissionStartCallback started,
             SubmissionCallback callback, std::string submissionId = {}, int64_t channelId = 0);
+        struct ControlScope
+        {
+            std::string attempt_, command_, argument_;
+            Whois::Clock::time_point accepted_;
+            std::atomic<bool> current_{true};
+            std::function<bool()> valid_;
+        };
+        static bool validControl(const std::string &command, const std::string &argument);
+        // One outstanding control per connection, with no waiting control queue.
+        void requestControl(std::shared_ptr<ControlScope> scope, std::function<void(std::string)> callback);
+
         struct WhoisScope
         {
             std::string channel_, attempt_, nickname_, memberToken_;
@@ -326,6 +338,9 @@ namespace SudaGureum
         void handleWrite(const std::shared_ptr<Attempt> &attempt, const std::error_code &ec, size_t bytesTransferred);
         void handleCloseTimeout(const std::error_code &ec);
         void procMessage(const IrcMessage &message);
+        bool validControlScope(const std::shared_ptr<ControlScope> &scope) const;
+        void finishControl(const std::string &state);
+        bool controlReply(const IrcMessage &message, const std::string &label);
 
     private:
         IrcClientPool &pool_;

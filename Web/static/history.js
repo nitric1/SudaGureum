@@ -45,6 +45,21 @@
   if (following) window.scrollTo(0, document.documentElement.scrollHeight);
   const storageKey = 'SudaGureumDraft:' + form.dataset.scope;
   let pending = null, lastAttempt = null, revision = 0, stopped = false, available = false, posting = false;
+  let selection = null, serverReady = false, controlPosting = false;
+  const parseComposer = text => {
+    if (!text.startsWith('/')) return {operation: 'submission.send', payload: text};
+    if (text.startsWith('//')) return {operation: 'submission.send', payload: text.slice(1)};
+    const match = /^\/([^ ]+)(?: +(.*))?$/.exec(text);
+    if (!match) throw new Error('Enter a supported command or use // for a literal slash.');
+    const command = match[1].replace(/[A-Z]/g, c => c.toLowerCase()), argument = match[2] || '';
+    if (command !== 'nick') throw new Error('Unknown command. Use // to send a literal slash.');
+    if (!validNick(argument)) throw new Error('Enter one valid nickname within the IRC byte limit.');
+    return {operation: 'irc.nick', nickname: argument};
+  };
+  const validNick = text => {
+    if (!text || new TextEncoder().encode(text).length > 504 || /[\u0000-\u0020\u007f-\u009f]/u.test(text)) return false;
+    return Array.from(text).every((c, i) => c.codePointAt(0) >= 128 || /[A-Za-z\[\]\\`_^{|}]/.test(c) || i > 0 && /[0-9-]/.test(c));
+  };
   let cursor = table.dataset.cursor, sendRevision = table.dataset.revision, collectionCursor = collection.dataset.cursor;
   let topicRevision = topic.dataset.revision;
   const gapList = document.getElementById('collection-gaps');
@@ -78,7 +93,15 @@
       lastAttempt = saved.lastAttempt || null; revision = saved.revision || 0;
     }
   } catch (_) {}
-  const updateSend = () => { send.disabled = stopped || !available || !!pending; };
+  const updateSend = () => {
+    const control = /^\/nick(?: |$)/i.test(draft.value);
+    send.disabled = stopped || controlPosting || !!pending || (control ? !serverReady || !selection : !available);
+  };
+  document.addEventListener('sudagureum:account', event => {
+    serverReady = event.detail.state.servers.some(server => server.key === form.dataset.server && server.connection.state === 'connected');
+    updateSend();
+  });
+  document.addEventListener('sudagureum:conversation-scope', () => { selection = null; updateSend(); });
   const show = value => { feedback.textContent = value; };
   const unknown = 'Send outcome unknown';
   const stop = () => {
@@ -181,7 +204,7 @@
     }
     pending = null; clearTimeout(lookupTimer); checkSubmission.hidden = true; save(); updateSend();
   };
-  draft.addEventListener('input', () => { ++revision; save(); });
+  draft.addEventListener('input', () => { ++revision; save(); updateSend(); });
   document.querySelectorAll('[data-recover-id]').forEach(button => {
     recoveries.add(button.dataset.recoverId);
     button.addEventListener('click', async () => {
@@ -213,13 +236,35 @@
   checkSubmission.onclick = () => { lookupFailures = 0; lookupPending(); };
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (pending || stopped || !available) return;
+    if (pending || stopped || controlPosting) return;
+    let parsed;
+    try { parsed = parseComposer(draft.value); }
+    catch (error) { show(error.message); return; }
+    if (parsed.operation.startsWith('irc.')) {
+      if (!serverReady || !selection) return;
+      const attempt = {text: draft.value, revision}, generation = selection;
+      controlPosting = true; updateSend(); show('Waiting for IRC confirmation…');
+      try {
+        const result = await window.SudaLive.request(parsed.operation, {server: form.dataset.server, generation, nickname: parsed.nickname});
+        if (stopped || selection !== generation || result.generation !== generation || result.server !== form.dataset.server) return;
+        if (result.state === 'confirmed') {
+          if (revision === attempt.revision && draft.value === attempt.text) draft.value = '';
+          show('IRC confirmed the command.');
+        } else show({refused: 'IRC refused the command.', busy: 'Another IRC command is pending.',
+          stale: 'The command scope changed. Keep your draft.', unavailable: 'IRC is unavailable. Keep your draft.',
+          unconfirmed: 'Command unconfirmed. Keep your draft; it will not be replayed.'}[result.state] || 'Command unconfirmed.');
+      } catch (error) {
+        if (!stopped && selection === generation) show(error.code ? error.message : 'Command unconfirmed. Keep your draft; it will not be replayed.');
+      } finally { controlPosting = false; save(); updateSend(); }
+      return;
+    }
+    if (!available) return;
     const bytes = crypto.getRandomValues(new Uint8Array(16));
-    pending = {id: Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''), text: draft.value, revision};
+    pending = {id: Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''), text: draft.value, payload: parsed.payload, operation: parsed.operation, revision};
     if (!save()) { pending = null; show('The attempt could not be saved in this tab. Keep your draft and retry.'); return; }
     posting = true; lookupFailures = 0; checkSubmission.hidden = true; save(); updateSend(); show('Sending…');
     try {
-      const result = await window.SudaLive.request('submission.send', {server: form.dataset.server, channel, id: pending.id, text: pending.text});
+      const result = await window.SudaLive.request(pending.operation || 'submission.send', {server: form.dataset.server, channel, id: pending.id, text: pending.payload ?? pending.text});
       posting = false;
       if (!stopped) settle(result);
     } catch (error) {
@@ -270,6 +315,7 @@
   let received = cursor;
   const applyConversation = result => {
     if (stopped || result.channel !== channel || result.server !== form.dataset.server) return;
+    selection = result.generation;
     const followAtApply = following && atLiveEnd(), position = followAtApply ? null : capturePosition();
     const state = result.state;
     if (result.history === 'recent') {
@@ -331,7 +377,7 @@
   });
   document.addEventListener('sudagureum:disconnected', () => {
     beginRecovery();
-    available = false; updateSend(); liveCaughtUp = false;
+    available = false; serverReady = false; selection = null; updateSend(); liveCaughtUp = false;
     availability.textContent = 'Connection status unavailable. Your draft remains editable.';
     if (pending) show(unknown + '. The submitted text is retained.');
   });

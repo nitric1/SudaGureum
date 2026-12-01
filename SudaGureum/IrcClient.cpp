@@ -151,6 +151,13 @@ namespace SudaGureum
         uint64_t whoisSequence_ = 0;
         std::shared_ptr<WhoisScope> whoisScope_;
         std::function<void(Whois::Result)> whoisCallback_;
+        asio::steady_timer controlTimer_;
+        std::shared_ptr<ControlScope> control_;
+        std::function<void(std::string)> controlCallback_;
+        std::string controlLabel_, controlRecipient_;
+        uint64_t controlSequence_ = 0;
+        bool controlDispatched_ = false;
+        std::set<std::string> ambiguousControls_;
         IrcParser parser_;
         std::array<char, 65536> buffer_{};
         std::string echoScope_;
@@ -169,6 +176,7 @@ namespace SudaGureum
                 std::shared_ptr<SocketBase>(std::make_shared<TcpSocket>(ioc)))
             , registrationDeadline_(ioc)
             , whoisTimer_(ioc)
+            , controlTimer_(ioc)
         {
             std::array<uint8_t, 16> random;
             if(!fillSecureRandomBytes(random)) throw std::runtime_error("Cannot identify the IRC connection attempt");
@@ -198,6 +206,7 @@ namespace SudaGureum
         std::string line_;
         bool startup_ = false;
         std::shared_ptr<WhoisScope> whois_;
+        std::shared_ptr<ControlScope> control_;
         std::string target_;
         std::string nickname_;
         std::shared_ptr<Attempt> attempt_;
@@ -262,7 +271,8 @@ namespace SudaGureum
         {
             std::lock_guard<std::mutex> lock(connectionInfoLock_);
             if(connectionInfo_.state_ == state && connectionInfo_.diagnostic_ == diagnostic && connectionInfo_.retryToken_ == retryToken) return;
-            connectionInfo_ = {state, std::move(diagnostic), std::move(retryToken)};
+            connectionInfo_ = {state, std::move(diagnostic), std::move(retryToken),
+                state == ConnectionInfo::Connected && attempt_ ? attempt_->echoScope_ : std::string{}};
         }
         onConnectionChanged();
     }
@@ -811,6 +821,91 @@ namespace SudaGureum
         sendMessage(IrcMessage("PRIVMSG", {target, message}));
     }
 
+    bool IrcClient::validControl(const std::string &command, const std::string &argument)
+    {
+        return command == "NICK" && Whois::validNickname(argument);
+    }
+
+    bool IrcClient::validControlScope(const std::shared_ptr<ControlScope> &scope) const
+    {
+        return scope && scope->current_ && !closed_ && !quitReady_ && attempt_ &&
+            attempt_->echoScope_ == scope->attempt_ && attempt_->registered_ && attempt_->expectedAccount_.empty() &&
+            attempt_->startupWritten_ == attempt_->startupCommands_.lines().size() && scope->valid_ && scope->valid_();
+    }
+
+    void IrcClient::finishControl(const std::string &state)
+    {
+        if(!attempt_ || !attempt_->control_) return;
+        if(state == "unconfirmed" || state == "stale" || state == "unavailable")
+            if(attempt_->controlDispatched_) attempt_->ambiguousControls_.insert(attempt_->control_->command_);
+        const auto retired = attempt_->control_;
+        {
+            std::lock_guard<std::mutex> lock(bufferWriteLock_);
+            std::erase_if(bufferToWrite_, [&](const auto &entry) { return entry->control_ == retired; });
+        }
+        auto callback = std::move(attempt_->controlCallback_);
+        attempt_->control_.reset(); attempt_->controlTimer_.cancel();
+        if(callback) callback(state);
+    }
+
+    void IrcClient::requestControl(std::shared_ptr<ControlScope> scope, std::function<void(std::string)> callback)
+    {
+        if(!validControlScope(scope)) { callback("unavailable"); return; }
+        if(!validControl(scope->command_, scope->argument_)) { callback("refused"); return; }
+        if(attempt_->control_) { callback("busy"); return; }
+        if(Whois::Clock::now() >= scope->accepted_ + std::chrono::seconds(8)) { callback("unconfirmed"); return; }
+        auto attempt = attempt_;
+        attempt->control_ = scope; attempt->controlCallback_ = std::move(callback);
+        attempt->controlDispatched_ = false;
+        attempt->controlLabel_ = attempt->labelsEnabled_ ?
+            "control-" + attempt->echoScope_ + "-" + std::format("{:016x}", ++attempt->controlSequence_) : "";
+        attempt->controlTimer_.expires_at(scope->accepted_ + std::chrono::seconds(8));
+        attempt->controlTimer_.async_wait([self = shared_from_this(), attempt, scope](const auto &ec)
+        {
+            if(!ec && self->attempt_ == attempt && attempt->control_ == scope) self->finishControl("unconfirmed");
+        });
+        auto write = std::make_shared<PendingWrite>();
+        write->attempt_ = attempt; write->control_ = scope;
+        write->line_ = (attempt->controlLabel_.empty() ? "" : "@label=" + attempt->controlLabel_ + " ") +
+            encodeMessage(IrcMessage(scope->command_, {scope->argument_})) + "\r\n";
+        {
+            std::lock_guard<std::mutex> lock(bufferWriteLock_);
+            bufferToWrite_.push_back(std::move(write));
+        }
+        this->write();
+    }
+
+    bool IrcClient::controlReply(const IrcMessage &message, const std::string &label)
+    {
+        auto scope = attempt_->control_;
+        const bool privateLabel = label.starts_with("control-");
+        if(!scope || !attempt_->controlDispatched_)
+            return privateLabel && message.command_ != "NICK";
+        if(!validControlScope(scope)) { finishControl("stale"); return privateLabel && message.command_ != "NICK"; }
+        if(Whois::Clock::now() >= scope->accepted_ + std::chrono::seconds(8))
+        { finishControl("unconfirmed"); return privateLabel && message.command_ != "NICK"; }
+        const auto &args = message.params_;
+        const bool labeled = !label.empty() && label == attempt_->controlLabel_;
+        const bool startupOverlap = std::ranges::any_of(attempt_->startupCommands_.lines(), [&](const auto &line)
+            { return boost::iequals(line.message.command_, scope->command_); });
+        const bool plain = !attempt_->labelsEnabled_ && label.empty() && !startupOverlap &&
+            !attempt_->ambiguousControls_.contains(scope->command_);
+        if(!labeled && !plain) return privateLabel && message.command_ != "NICK";
+        const bool recipient = !args.empty() && sameChannel(args[0], nickname_);
+        if(scope->command_ == "NICK")
+        {
+            if(message.command_ == "NICK" && args.size() == 1 && isMyPrefix(message.prefix_) &&
+                args[0] == scope->argument_ && sameChannel(getNicknameFromPrefix(message.prefix_), attempt_->controlRecipient_))
+            { finishControl("confirmed"); return false; } // The authoritative identity/roster event still runs.
+            if((message.command_ == "432" || message.command_ == "433" || message.command_ == "436" || message.command_ == "437") &&
+                args.size() >= 3 && recipient && args[1] == scope->argument_)
+            { finishControl("refused"); return true; }
+        }
+        if(message.command_ == "FAIL" && args.size() >= 3 && args[0] == scope->command_ && labeled)
+        { finishControl("refused"); return true; }
+        return privateLabel && message.command_ != "NICK";
+    }
+
     void IrcClient::submitChannelMessage(std::string target, std::string message, SubmissionStartCallback started,
         SubmissionCallback callback, std::string submissionId, int64_t channelId)
     {
@@ -1169,7 +1264,7 @@ namespace SudaGureum
         {
             std::lock_guard<std::mutex> lock(bufferWriteLock_);
             auto next = std::ranges::find_if(bufferToWrite_, [this](const auto &entry)
-                { return !awaitingResponse_ || !entry->callback_; });
+                { return !awaitingResponse_ || (!entry->callback_ && !entry->control_); });
             if(next != bufferToWrite_.end())
             {
                 message = std::move(*next);
@@ -1179,7 +1274,18 @@ namespace SudaGureum
 
         while(message)
         {
-            if(message->whois_)
+            if(message->control_)
+            {
+                if(attempt->control_ != message->control_) {} // Retired before reaching the wire.
+                else if(!validControlScope(message->control_)) finishControl("stale");
+                else if(Whois::Clock::now() >= message->control_->accepted_ + std::chrono::seconds(8)) finishControl("unconfirmed");
+                else
+                {
+                    attempt->controlRecipient_ = nickname_; attempt->controlDispatched_ = true;
+                    break;
+                }
+            }
+            else if(message->whois_)
             {
                 if(attempt->whoisScope_ != message->whois_ || !validWhoisScope(message->whois_))
                     cancelWhois(message->whois_);
@@ -1275,6 +1381,7 @@ namespace SudaGureum
         else if(const auto state = connectionInfo().state_; state == ConnectionInfo::Connecting || state == ConnectionInfo::Connected)
             publishConnectionFailure(false, "The IRC connection was interrupted. Retrying automatically.");
         cancelWhois(attempt_ ? attempt_->whoisScope_ : nullptr);
+        finishControl("unavailable");
         closed_ = true;
         connected_ = false;
         responseTimer_.cancel();
@@ -1648,6 +1755,7 @@ namespace SudaGureum
         const auto safeFeedback = privateReply.redact_ ?
             IrcMessage(message.command_, {message.params_[0], message.params_[1], "IRC feedback details omitted."}) : message;
         if(handleNickServReply(message)) return;
+        if(controlReply(message, label)) return;
         if((message.command_ == "PRIVMSG" || message.command_ == "NOTICE") && message.params_.size() == 2 && isMyPrefix(message.prefix_))
         {
             const auto echo = std::ranges::find_if(attempt_->startupEchoes_, [&](const auto &sent) {

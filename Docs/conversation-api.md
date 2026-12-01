@@ -438,3 +438,39 @@ only overlapping nicknames; genuinely unknown masks/selectors and the 32-stream
 capacity require a connection-wide plain gate. Labelled lookups remain independent.
 Deadline expiry uses whois_timeout whichever completion, roster
 wake-up or output dispatch observes it first; whois_stale denotes real scope loss.
+
+## Composer nickname control
+
+A 0.9 composer interprets an initial ASCII slash. Command names are ASCII case-insensitive.
+Use `/nick NewNick` to rename on the selected server and `//nick Alice` to send
+the literal chat text `/nick Alice`. Embedded slashes remain text. Unknown commands,
+extra arguments and invalid nicknames leave the draft editable without an IRC write.
+Existing `submission.send` and HTTPS `POST /send` continue to treat plain text literally.
+
+After `conversation.open`, issue `irc.nick` with exactly three string fields:
+
+```json
+{"type":"request","id":"rename-1","op":"irc.nick","params":{"server":"network-a","generation":"view-1","nickname":"NewNick"}}
+{"type":"result","id":"rename-1","data":{"server":"network-a","generation":"view-1","state":"confirmed"}}
+```
+
+The server and generation must equal the socket selection. The command is server-wide
+and works after leaving the channel. IRC must have completed registration, configured
+identification and startup commands. Validate one UTF-8 nickname without lists, masks,
+userhost/server selectors or protocol/CTCP delimiters. The NICK line including CRLF must
+fit 512 bytes. IRCv3 labels use the existing transport's separate tag framing.
+
+There is one outstanding interactive control per IRC connection and no waiting control
+queue. Results use `confirmed`, `refused`, `busy`, `unavailable`, `stale` or `unconfirmed`.
+Confirmation requires the matching own NICK event; a write never confirms. The eight-second
+deadline includes dispatch delay. After a plain-IRC timeout, ambiguous same-command replies
+cannot confirm another request in that attempt. Startup overlap also prevents plain attribution.
+Control labels are separate from submission and WHOIS labels.
+
+Malformed fields return `invalid_request`, invalid text `invalid_content`, a mismatched
+selection `stale_scope`, a busy socket `control_busy`, and an unready connection `unavailable`.
+Still-authenticated clients in the same view receive fixed uncertainty feedback on IRC loss.
+View replacement and revocation retire queued commands before dispatch and discard stale
+private results. Results never enter chat history. Retain drafts on refusal or uncertainty,
+never replay controls after reconnect, and clear only the confirmed submitted draft revision.
+A runtime rename does not edit the saved profile nickname used on the next connection.

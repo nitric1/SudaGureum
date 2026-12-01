@@ -237,6 +237,33 @@ namespace SudaGureum
                 }
                 queued.connection->stop(); poll();
             }
+            // Fixed control feedback must complete a live same-view request after
+            // attempt loss, even when its result was queued behind a held frame.
+            for(int invalidation = 0; invalidation < 3; ++invalidation)
+            {
+                auto queued = connect();
+                auto control = std::make_shared<WebSocketConnection::ControlDelivery>();
+                control->scope_ = std::make_shared<IrcClient::ControlScope>();
+                control->request_.id_ = "held-control";
+                control->server_ = profile.name_; control->generation_ = "held";
+                bool attemptCurrent = true;
+                control->scope_->valid_ = [&attemptCurrent] { return attemptCurrent; };
+                queued.connection->interactiveControl_ = control->scope_;
+                queued.connection->result(control->request_, queued.connection->controlResult(*control, "confirmed"), std::nullopt, {}, control);
+                attemptCurrent = false;
+                if(invalidation == 1) queued.connection->clearConversation();
+                else if(invalidation == 2) { UserSessions::instance().remove(queued.session.sessionKey_); poll(); }
+                while(queued.socket->write && !queued.socket->aborted) { queued.socket->release(); poll(); }
+                if(!invalidation)
+                {
+                    auto result = decode(queued.socket->frames.at(1));
+                    check(std::string_view(result["id"].GetString()) == "held-control" &&
+                        std::string_view(result["data"]["state"].GetString()) == "unconfirmed",
+                        "IRC attempt loss stranded a live control request or released false confirmation");
+                }
+                else check(queued.socket->frames.size() == 1, "Control result escaped view replacement or revocation");
+                queued.connection->stop(); poll();
+            }
             // A private result held behind an ordinary snapshot must be checked
             // at the actual write, even if its IRC callback was authorized earlier.
             auto queuedPrivate = connect();

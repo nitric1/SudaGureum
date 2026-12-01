@@ -43,7 +43,8 @@ namespace SudaGureum
         void clearWhois();
         void checkWhois();
         void deliverWhois(const std::shared_ptr<WhoisDelivery> &delivery, Whois::Result result);
-        void queue(WebSocketFrameOpcode opcode, std::vector<uint8_t> payload, std::optional<MembersScope> members = std::nullopt, std::shared_ptr<WhoisDelivery> whois = {});
+        struct ControlDelivery;
+        void queue(WebSocketFrameOpcode opcode, std::vector<uint8_t> payload, std::optional<MembersScope> members = std::nullopt, std::shared_ptr<WhoisDelivery> whois = {}, std::shared_ptr<ControlDelivery> interactive = {});
         void writeNext();
         void control(const WebSocketRequest &request);
         void dispatch(const SudaGureumRequest &request);
@@ -54,6 +55,16 @@ namespace SudaGureum
         void releaseMembersCursor();
         void openAccount(const SudaGureumRequest &request);
         void submissionRequest(const SudaGureumRequest &request);
+        struct ControlDelivery
+        {
+            std::shared_ptr<IrcClient::ControlScope> scope_;
+            SudaGureumRequest request_;
+            std::string server_, generation_;
+        };
+        std::string controlResult(const ControlDelivery &delivery, const std::string &state) const;
+        void interactiveControl(const SudaGureumRequest &request);
+        void clearControl();
+        std::shared_ptr<IrcClient::ControlScope> interactiveControl_;
         void acknowledgeRead(const SudaGureumRequest &request);
         void mentionRequest(const SudaGureumRequest &request);
         void clearAccount();
@@ -67,7 +78,7 @@ namespace SudaGureum
         std::string conversationState();
         std::string conversationData(const std::vector<LogLine> &entries, const std::string &state);
         void error(const SudaGureumRequest &request, const char *code);
-        void result(const SudaGureumRequest &request, const std::string &data, std::optional<MembersScope> members = std::nullopt, std::shared_ptr<WhoisDelivery> whois = {});
+        void result(const SudaGureumRequest &request, const std::string &data, std::optional<MembersScope> members = std::nullopt, std::shared_ptr<WhoisDelivery> whois = {}, std::shared_ptr<ControlDelivery> interactive = {});
 
         asio::strand<asio::io_context::executor_type> strand_;
         std::shared_ptr<BufferedWriterSocketBase> socket_;
@@ -105,7 +116,7 @@ namespace SudaGureum
         WebSocketParser parser_;
         std::array<uint8_t, 65536> input_{};
         asio::steady_timer closeTimer_;
-        struct Output { std::vector<uint8_t> frame_; std::optional<MembersScope> members_; std::shared_ptr<WhoisDelivery> whois_; };
+        struct Output { std::vector<uint8_t> frame_; std::optional<MembersScope> members_; std::shared_ptr<WhoisDelivery> whois_; std::shared_ptr<ControlDelivery> interactive_; };
         std::deque<Output> output_;
         size_t pendingBytes_ = 0;
         static constexpr size_t MaxPendingBytes = 1024 * 1024;
