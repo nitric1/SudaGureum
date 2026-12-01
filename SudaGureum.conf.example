@@ -20,6 +20,8 @@ ssl_certificate_file=./cert.pem
 ssl_private_key_file=./key.pem
 data_path=./Data
 log_path=./Data/Log
+# Directory containing this release's web files. Restart after editing them.
+web_path=./Web
 
 # Fixed web-session lifetime after sign-in (default: 24 hours).
 # web_session_lifetime_sec=86400

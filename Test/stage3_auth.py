@@ -57,8 +57,8 @@ def login(values, password=PASSWORD, cookie=None):
 
 
 @contextmanager
-def web_server(executable, directory, irc, values):
-    config = directory / "test.conf"
+def web_server(executable, directory, irc, values, *, config_directory=None):
+    config = (config_directory or directory) / "test.conf"
     write_config(config, values)
     connection_index = len(irc.connections)
     with irc.changed:

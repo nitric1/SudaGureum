@@ -138,7 +138,8 @@ def config_text(directory, port, tls, nickname, channel):
                 irc_port=str(port), irc_tls=str(tls).lower(), irc_nickname=nickname,
                 irc_channel=channel, ssl_certificate_file=str(directory / "cert.pem"),
                 ssl_private_key_file=str(directory / "key.pem"), data_path=str(directory / "data"),
-                log_path=str(directory / "logs"), irc_client_close_timeout_sec="1")
+                log_path=str(directory / "logs"), irc_client_close_timeout_sec="1",
+                web_path=str(Path(__file__).resolve().parents[1] / "Web"))
     if tls:
         values["irc_ca_file"] = str(directory / "cert.pem")
     return values

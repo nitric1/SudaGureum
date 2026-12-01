@@ -38,6 +38,7 @@ def setup(executable, directory, text):
 
 def setup_cases(executable, directory):
     values = config_text(directory, 1, False, "Collector", "#test")
+    del values["web_path"]  # Initial account setup must not depend on deployed web resources.
     write_config(directory / "test.conf", values)
     for text in ("\n\n", "first\nsecond\n", "", "one\n", ("\uad6c" * 1366 + "\n") * 2):
         result = setup(executable, directory, text)

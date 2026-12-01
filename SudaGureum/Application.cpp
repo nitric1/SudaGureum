@@ -26,17 +26,59 @@ namespace SudaGureum
     {
         constexpr std::string_view SessionCookie = "__Host-SudaGureumSession";
 
-        void webResponse(HttpResponse &response, uint16_t status, const std::string &body)
+        void responseHeaders(HttpResponse &response, uint16_t status, const char *contentType)
         {
             response.status_ = status;
-            response.headers_ = {{"Content-Type", "text/html; charset=UTF-8"},
+            response.headers_ = {{"Content-Type", contentType},
                 {"Cache-Control", "no-store"}, {"Referrer-Policy", "no-referrer"},
                 {"Content-Security-Policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"},
                 {"X-Content-Type-Options", "nosniff"}};
+        }
+
+        void webResponse(HttpResponse &response, uint16_t status, const std::string &body)
+        {
+            responseHeaders(response, status, "text/html; charset=UTF-8");
             const auto page = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">"
                 "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
                 "<title>SudaGureum</title><body><h1>SudaGureum</h1>" + body + "</body></html>";
             response.body_.assign(page.begin(), page.end());
+        }
+
+        using WebAssets = std::map<std::string, std::vector<uint8_t>>;
+
+        WebAssets loadWebAssets()
+        {
+            const auto setting = Configure::instance().get("web_path");
+            if(!setting || setting->empty())
+                throw std::invalid_argument("Missing or empty web_path: select the web resource directory");
+            const std::filesystem::path directory = std::u8string(setting->begin(), setting->end());
+            std::error_code error;
+            if(!std::filesystem::is_directory(directory, error))
+                throw std::runtime_error("Invalid web_path directory: " + *setting);
+            WebAssets assets;
+            for(const auto *name : {"live.js"})
+            {
+                const auto file = directory / "static" / name;
+                try
+                {
+                    if(!std::filesystem::is_regular_file(file))
+                        throw std::runtime_error("Expected a readable regular file");
+                    std::ifstream input(file, std::ios::binary);
+                    if(!input) throw std::runtime_error("Cannot open the file");
+                    std::vector<uint8_t> bytes;
+                    std::array<uint8_t, 8192> chunk;
+                    while(input.read(reinterpret_cast<char *>(chunk.data()), chunk.size()) || input.gcount())
+                        bytes.insert(bytes.end(), chunk.begin(), chunk.begin() + input.gcount());
+                    if(!input.eof()) throw std::runtime_error("Cannot read the file");
+                    assets.emplace(name, std::move(bytes));
+                }
+                catch(const std::exception &)
+                {
+                    const auto filename = file.u8string();
+                    throw std::runtime_error("Cannot read web resource: " + std::string(filename.begin(), filename.end()));
+                }
+            }
+            return assets;
         }
 
         void redirect(HttpResponse &response, const char *target)
@@ -94,8 +136,7 @@ namespace SudaGureum
             json.Key("error"); json.String(error);
             if(submission) writeSubmission(json, *submission);
             json.EndObject();
-            webResponse(response, status, "");
-            response.headers_["Content-Type"] = "application/json; charset=UTF-8";
+            responseHeaders(response, status, "application/json; charset=UTF-8");
             response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
         }
 
@@ -193,295 +234,6 @@ namespace SudaGureum
             json.Key("revision"); json.String(std::to_string(topic.revision_));
             json.EndObject();
         }
-
-        const std::string LiveScript = R"JS('use strict';
-(() => {
-  if (window.SudaLive) return;
-  const subscriptions = new Map(), requests = new Map();
-  const compare = (a, b) => a.length - b.length || a.localeCompare(b);
-  let socket = null, timer = null, serial = 0, failures = 0, stopped = false, expired = false;
-  let epoch = null, unreadRevision = '0', probe = null, connectionVersion = 0;
-  const emit = (name, detail) => document.dispatchEvent(new CustomEvent('sudagureum:' + name, {detail}));
-  const status = text => emit('transport', text);
-  const cancelRequests = () => {
-    for (const request of requests.values()) if (typeof request !== 'string') request.reject(new Error('Live connection interrupted.'));
-    requests.clear();
-  };
-  const stop = () => {
-    stopped = true; ++connectionVersion; clearTimeout(timer); cancelRequests(); if (probe) probe.abort();
-    const old = socket; socket = null; if (old) old.close(1000);
-  };
-  const failSession = () => { expired = true; stop(); status('Session expired. Sign in again to continue.'); };
-  const deliver = (kind, data) => {
-    const selected = subscriptions.get(kind);
-    if (!selected || data.generation !== selected.generation) return;
-    if (kind === 'account') {
-      if (selected.epoch === data.epoch && compare(data.revision, selected.revision || '0') <= 0) return;
-      if (epoch !== data.epoch) { epoch = data.epoch; unreadRevision = '0'; }
-      selected.apply(data);
-      emit('account', data);
-      selected.epoch = data.epoch; selected.revision = data.revision;
-    } else {
-      // Reject an older complete delivery even when a fixture or proxy delays its application.
-      const previous = selected.position;
-      if (data.mode === 'live' && previous?.epoch === data.position.epoch && ['message', 'submission', 'gap', 'send'].some(
-          key => compare(data.position[key], previous[key]) < 0)) return;
-      selected.apply(data);
-      selected.position = data.position;
-    }
-  };
-  const open = (kind, selected) => {
-    selected.generation = kind + '-' + crypto.randomUUID(); selected.revision = '0'; selected.epoch = null;
-    const id = String(++serial), params = {...selected.params, generation: selected.generation};
-    if (kind === 'conversation' && selected.position) params.position = selected.position;
-    requests.set(id, kind); socket.send(JSON.stringify({type: 'request', id, op: kind + '.open', params}));
-  };
-  const reconnect = () => {
-    if (stopped || socket || !subscriptions.size) return;
-    status(failures ? 'Live updates paused. Reconnecting…' : 'Connecting to live history…');
-    const version = ++connectionVersion;
-    const current = new WebSocket('wss://' + window.location.host + '/ws'); socket = current;
-    current.onopen = () => {
-      if (socket !== current || stopped) return;
-      failures = 0; cancelRequests();
-      for (const [kind, selected] of subscriptions) open(kind, selected);
-      emit('connected', null);
-    };
-    current.onmessage = event => {
-      if (socket !== current || stopped) return;
-      try {
-        const envelope = JSON.parse(event.data);
-        if (envelope.type === 'event') {
-          if (envelope.event === 'account.batch') deliver('account', envelope.data);
-          else if (envelope.event === 'conversation.batch') deliver('conversation', envelope.data);
-        } else {
-          const kind = requests.get(envelope.id); if (!kind) return;
-          requests.delete(envelope.id);
-          if (typeof kind !== 'string') {
-            if (envelope.type === 'error') {
-              const code = envelope.error.code;
-              const messages = {invalid_content: 'Enter one nonempty line within the IRC byte limit, without protocol or CTCP delimiters.',
-                submission_conflict: 'This submission ID already belongs to different text.',
-                submission_not_found: 'Submission not found.', conversation_not_found: 'Channel not found.',
-                invalid_request: 'The request was rejected.', unavailable: 'The saved result is temporarily unavailable.'};
-              const error = new Error(messages[code] || code); error.code = code; kind.reject(error);
-            } else kind.resolve(envelope.data);
-            return;
-          }
-          if (envelope.type === 'error') throw new Error(envelope.error.code);
-          deliver(kind, envelope.data);
-        }
-      } catch (_) { current.close(); }
-    };
-    current.onclose = async () => {
-      if (socket !== current || stopped) return;
-      socket = null; cancelRequests(); status('Live updates paused. Reconnecting…');
-      emit('disconnected', null);
-      // Browsers hide an upgrade's HTTP status. Probe only after a failed transport, never while idle.
-      const controller = new AbortController(); probe = controller;
-      const deadline = setTimeout(() => controller.abort(), 15000);
-      try {
-        const response = await fetch('/session', {cache: 'no-store', signal: controller.signal});
-        if (version !== connectionVersion || stopped) return;
-        if (response.status === 401) { failSession(); return; }
-      } catch (_) {} finally { clearTimeout(deadline); if (probe === controller) probe = null; }
-      if (!stopped && version === connectionVersion) timer = setTimeout(reconnect, Math.min(1500 * 2 ** Math.min(failures++, 5), 30000));
-    };
-    current.onerror = () => {};
-  };
-  window.SudaLive = {
-    request(op, params) {
-      if (stopped || socket?.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Live connection unavailable.'));
-      return new Promise((resolve, reject) => {
-        const id = String(++serial);
-        const deadline = setTimeout(() => { requests.delete(id); reject(new Error('Live request timed out.')); }, 15000);
-        requests.set(id, {resolve: data => { clearTimeout(deadline); resolve(data); },
-          reject: error => { clearTimeout(deadline); reject(error); }});
-        try { socket.send(JSON.stringify({type: 'request', id, op, params})); }
-        catch (error) { requests.delete(id); clearTimeout(deadline); reject(error); }
-      });
-    },
-    subscribe(kind, params, apply, position = null) {
-      const selected = {params, apply, position}; subscriptions.set(kind, selected);
-      if (socket?.readyState === WebSocket.OPEN) open(kind, selected);
-      else if (!socket && !stopped) { clearTimeout(timer); timer = setTimeout(reconnect, 0); }
-    },
-    get epoch() { return epoch; },
-    get unreadRevision() { return unreadRevision; },
-    acceptUnread(revision) {
-      if (compare(revision, unreadRevision) < 0) return false;
-      unreadRevision = revision; return true;
-    },
-    stop, expire: failSession
-  };
-  window.addEventListener('pagehide', stop);
-  window.addEventListener('pageshow', event => {
-    if (event.persisted && !expired) { stopped = false; emit('resume', null); reconnect(); }
-  });
-  window.addEventListener('online', () => { if (!stopped && !socket) { clearTimeout(timer); reconnect(); } });
-  document.querySelectorAll('form[action="/logout"]').forEach(form => form.addEventListener('submit', stop));
-})();
-(() => {
-  const supported = window.isSecureContext && typeof Notification !== 'undefined' && navigator.locks && window.indexedDB && window.BroadcastChannel;
-  const compare = (a, b) => a.length - b.length || a.localeCompare(b);
-  const panel = document.createElement('p'), button = document.createElement('button'), status = document.createElement('span');
-  panel.id = 'mention-notifications'; button.id = 'notification-toggle'; button.type = 'button'; button.disabled = true;
-  button.textContent = 'Enable mention notifications'; status.id = 'notification-status'; status.setAttribute('role', 'status');
-  panel.append(button, ' ', status); document.body.append(panel);
-  let database = null, scope = null, bus = null, initialized = false, online = false, disposed = false, running = false;
-  let desired = false, latest = '0', releaseActivity = null, focusLease = null, lifecycle = 0, initialization = 0, rerun = false;
-  const shown = new Set();
-  const closeShown = () => { for (const notification of shown) notification.close(); shown.clear(); };
-  const display = (enabled, text) => {
-    desired = enabled; button.textContent = enabled ? 'Disable mention notifications' : 'Enable mention notifications';
-    button.disabled = !supported || !initialized || !online;
-    status.textContent = text || (enabled ? 'Mention notifications are enabled in this browser.' : 'Mention notifications are off. Unread mentions remain available.');
-  };
-  if (!supported) display(false, 'Browser notifications are unavailable. Use Unread mentions.');
-  const state = mutate => new Promise((resolve, reject) => {
-    const transaction = database.transaction('accounts', 'readwrite'), store = transaction.objectStore('accounts');
-    const request = store.get(scope); let value;
-    request.onsuccess = () => { value = request.result || {enabled: false, cursor: '0'}; if (mutate) { mutate(value); store.put(value, scope); } };
-    transaction.oncomplete = () => resolve(value); transaction.onerror = transaction.onabort = () => reject(transaction.error || new Error('Notification storage unavailable.'));
-  });
-  const lockName = kind => 'SudaGureum:notifications:' + scope + ':' + kind;
-  const hold = async name => {
-    let release, acquired;
-    const ready = new Promise(resolve => { acquired = resolve; });
-    navigator.locks.request(name, {mode: 'shared'}, () => new Promise(resolve => { release = resolve; acquired(); }));
-    await ready; return () => release();
-  };
-  const focusedName = (server, channel) => lockName('focus:' + JSON.stringify([server, channel]));
-  const updateFocus = () => {
-    const form = document.getElementById('composer');
-    const active = initialized && !disposed && form && document.visibilityState === 'visible' && document.hasFocus();
-    const name = active ? focusedName(form.dataset.server, form.elements.channel.value) : null;
-    if (active && focusLease?.name === name) return;
-    if (focusLease) { focusLease.release(); focusLease = null; }
-    if (!active) return;
-    const lease = focusLease = {name, release: () => {}, cancelled: false};
-    lease.release = () => { lease.cancelled = true; };
-    hold(name).then(release => {
-      if (lease.cancelled) release(); else lease.release = release;
-    });
-  };
-  const synchronize = async () => {
-    if (disposed) return;
-    const value = await state();
-    if (value.enabled && Notification.permission !== 'granted') {
-      await state(current => { current.enabled = false; }); closeShown();
-      display(false, 'Notification permission is not granted. Use Unread mentions.');
-    } else { if (!value.enabled) closeShown(); display(value.enabled); }
-  };
-  const work = async () => {
-    if (!initialized || disposed || !online) return;
-    if (running) { rerun = true; return; }
-    running = true; rerun = false;
-    const version = lifecycle;
-    try {
-      await navigator.locks.request(lockName('work'), async () => {
-        let current = await state();
-        if (!current.enabled || Notification.permission !== 'granted') { await synchronize(); return; }
-        while (!disposed && online && version === lifecycle && compare(current.cursor, latest) < 0) {
-          const page = await window.SudaLive.request('mentions.since', {after: current.cursor});
-          for (const mention of page.entries) {
-            if (disposed || !online || version !== lifecycle || Notification.permission !== 'granted') return;
-            const target = new URL('/history?channel=' + mention.channel + '&message=' + mention.message + '#message-' + mention.message, location.origin);
-            const locks = await navigator.locks.query();
-            const focused = locks.held.some(lock => lock.name === focusedName(mention.server, mention.channel));
-            let claimed = false;
-            current = await state(value => {
-              if (value.enabled && compare(mention.message, value.cursor) > 0) { value.cursor = mention.message; claimed = true; }
-            });
-            // Commit the claim before invoking the native API, including suppressed messages.
-            if (!claimed || focused || disposed || !online || version !== lifecycle || Notification.permission !== 'granted') continue;
-            const notification = new Notification('Mention from ' + mention.sender, {body: mention.text, tag: scope + ':' + mention.message});
-            shown.add(notification); notification.onclose = () => shown.delete(notification);
-            notification.onclick = () => {
-              notification.close();
-              if (!disposed && online) { window.focus(); window.location.assign(target.href); }
-            };
-          }
-          current = await state(value => { if (compare(page.through, value.cursor) > 0) value.cursor = page.through; });
-          if (!page.more) break;
-        }
-      });
-    } catch (_) {
-      if (online && !disposed) display(desired, 'Notifications are paused. Unread mentions remain available.');
-    } finally { running = false; if (rerun) work(); }
-  };
-  const initialize = async data => {
-    const version = ++initialization;
-    try {
-      database = await new Promise((resolve, reject) => {
-        const request = indexedDB.open('SudaGureumNotifications', 1);
-        request.onupgradeneeded = () => request.result.createObjectStore('accounts');
-        request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
-      });
-      await navigator.locks.request(lockName('work'), async () => {
-        if (disposed || version !== initialization) return;
-        const locks = await navigator.locks.query();
-        // A live tab retains this lock through WSS outages. A new group starts at its fresh snapshot.
-        if (!locks.held.some(lock => lock.name === lockName('activity')))
-          await state(value => { value.cursor = data.state.mention_through; });
-        releaseActivity = await hold(lockName('activity'));
-      });
-      if (disposed || version !== initialization) { if (releaseActivity) releaseActivity(); releaseActivity = null; return; }
-      bus = new BroadcastChannel(lockName('preferences'));
-      bus.onmessage = () => { synchronize().then(work).catch(() => {}); };
-      initialized = true; await synchronize(); updateFocus(); work();
-      try {
-        const permission = await navigator.permissions.query({name: 'notifications'});
-        permission.onchange = () => { synchronize().then(() => bus?.postMessage('changed')).catch(() => {}); };
-      } catch (_) {}
-    } catch (_) { display(false, 'Notification coordination is unavailable. Use Unread mentions.'); }
-  };
-  button.onclick = async () => {
-    if (!initialized || !online || disposed) return;
-    const enable = !desired;
-    // Invoke permission directly in this explicit gesture, before any asynchronous storage or locking.
-    const permission = enable && Notification.permission === 'default' ? Notification.requestPermission() : Promise.resolve(Notification.permission);
-    button.disabled = true;
-    try {
-      const granted = await permission;
-      if (!enable) {
-        await state(value => { value.enabled = false; }); closeShown();
-        await synchronize(); bus?.postMessage('changed'); return;
-      }
-      await navigator.locks.request(lockName('work'), async () => {
-        if (!online || disposed) return;
-        const current = await state();
-        if (!current.enabled && granted === 'granted') {
-          const baseline = await window.SudaLive.request('mentions.since', {});
-          if (!online || disposed) return;
-          await state(value => { value.cursor = baseline.through; value.enabled = true; });
-        }
-        await synchronize(); bus?.postMessage('changed');
-      });
-    } catch (_) { display(false, 'Notifications could not be enabled. Use Unread mentions.'); }
-    finally { if (!disposed) await synchronize(); }
-  };
-  document.addEventListener('sudagureum:account', event => {
-    const data = event.detail;
-    if (!supported || disposed) return;
-    if (!scope) { scope = data.notification_scope; latest = data.state.mention_through; online = true; initialize(data); }
-    else if (scope === data.notification_scope) { latest = data.state.mention_through; online = true; if (initialized) { display(desired); updateFocus(); work(); } }
-  });
-  const pause = () => { online = false; ++lifecycle; closeShown(); updateFocus(); display(desired); };
-  const stop = () => {
-    disposed = true; ++initialization; pause(); if (releaseActivity) releaseActivity(); releaseActivity = null;
-    if (bus) bus.close(); bus = null;
-  };
-  document.addEventListener('sudagureum:disconnected', pause);
-  document.addEventListener('sudagureum:transport', event => { if (event.detail.startsWith('Session expired')) stop(); });
-  window.addEventListener('pagehide', stop);
-  document.querySelectorAll('form[action="/logout"]').forEach(form => form.addEventListener('submit', stop));
-  for (const name of ['focus', 'blur']) window.addEventListener(name, updateFocus);
-  document.addEventListener('visibilitychange', updateFocus);
-  document.addEventListener('sudagureum:resume', () => {
-    disposed = false; initialized = false; scope = null; running = false;
-  });
-})();)JS";
 
         const std::string ChannelsScript = R"JS('use strict';
 (() => {
@@ -1352,8 +1104,7 @@ namespace SudaGureum
                 json.Key("rows_html"); json.String(rows);
                 json.Key("older"); json.String(older);
                 json.EndObject();
-                webResponse(response, 200, "");
-                response.headers_["Content-Type"] = "application/json; charset=UTF-8";
+                responseHeaders(response, 200, "application/json; charset=UTF-8");
                 response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
             }
             else
@@ -1864,6 +1615,7 @@ namespace SudaGureum
     int Application::run(int argc, native_char_t **argv)
     {
         UserEntry userEntry;
+        WebAssets webAssets;
         try // before logger setup
         {
             namespace boostpo = boost::program_options;
@@ -1921,6 +1673,7 @@ namespace SudaGureum
             if(vm.find("setup-account") != vm.end())
                 return setupAccount(userEntry.userId_);
 
+            webAssets = loadWebAssets();
             daemonized_ = (vm.find("daemon") != vm.end());
 
             setupLogger();
@@ -1939,7 +1692,7 @@ namespace SudaGureum
             UserSessions::instance().setLifetime(std::chrono::seconds(
                 Configure::instance().getAs<int64_t>("web_session_lifetime_sec", 86400)));
             HttpServer server(44444, true);
-            registerHttpResourceProcessors(server);
+            registerHttpResourceProcessors(server, webAssets);
 
             Users::instance().load(pool, userEntry);
 
@@ -1965,7 +1718,7 @@ namespace SudaGureum
         return EXIT_SUCCESS;
     }
 
-    void Application::registerHttpResourceProcessors(HttpServer &server)
+    void Application::registerHttpResourceProcessors(HttpServer &server, const WebAssets &webAssets)
     {
         server.registerResourceProcessor("/servers",
             [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
@@ -2270,8 +2023,7 @@ namespace SudaGureum
                     json.StartObject();
                     writeUnreadListSnapshot(json, *user, context, snapshot);
                     json.Key("error"); json.String(""); json.EndObject();
-                    webResponse(response, 200, "");
-                    response.headers_["Content-Type"] = "application/json; charset=UTF-8";
+                    responseHeaders(response, 200, "application/json; charset=UTF-8");
                     response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
                 }
                 catch(const std::exception &)
@@ -2283,17 +2035,16 @@ namespace SudaGureum
             {
                 if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
                 UserContext context;
-                webResponse(response, context.authorize(sessionKeyFromRequest(request)) ? 204 : 401, "");
-                response.body_.clear();
+                responseHeaders(response, context.authorize(sessionKeyFromRequest(request)) ? 204 : 401,
+                    "text/html; charset=UTF-8");
                 return true;
             });
         server.registerResourceProcessor("/live.js",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
+            [&script = webAssets.at("live.js")](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
                 if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
-                webResponse(response, 200, "");
-                response.headers_["Content-Type"] = "text/javascript; charset=UTF-8";
-                response.body_.assign(LiveScript.begin(), LiveScript.end());
+                responseHeaders(response, 200, "text/javascript; charset=UTF-8");
+                response.body_.assign(script.begin(), script.end());
                 return true;
             });
         server.registerResourceProcessor("/channels.js",
@@ -2339,8 +2090,7 @@ namespace SudaGureum
                     writeUnreadSnapshot(json, *user, context, snapshot, knownThrough);
                     writeServerNames(json, *user, context, knownServers, settings != request.queries_.end());
                     json.Key("error"); json.String(""); json.EndObject();
-                    webResponse(response, 200, "");
-                    response.headers_["Content-Type"] = "application/json; charset=UTF-8";
+                    responseHeaders(response, 200, "application/json; charset=UTF-8");
                     response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
                 }
                 catch(const std::exception &)
@@ -2537,8 +2287,7 @@ namespace SudaGureum
                     json.Key("unread"); json.String(std::to_string(channel.count_));
                     json.Key("unread_revision"); json.String(std::to_string(saved->revision_));
                     json.Key("error"); json.String(""); json.EndObject();
-                    webResponse(response, 200, "");
-                    response.headers_["Content-Type"] = "application/json; charset=UTF-8";
+                    responseHeaders(response, 200, "application/json; charset=UTF-8");
                     response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
                 }
                 catch(const std::exception &)
@@ -2641,8 +2390,7 @@ namespace SudaGureum
                     json.Key("collection_cursor"); json.String(std::to_string(collection.gaps_.empty() ? collectionAfter : collection.gaps_.back().id_));
                     json.Key("collection_more"); json.Bool(collection.more_);
                     json.Key("error"); json.String(""); json.EndObject();
-                    webResponse(response, 200, "");
-                    response.headers_["Content-Type"] = "application/json; charset=UTF-8";
+                    responseHeaders(response, 200, "application/json; charset=UTF-8");
                     response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
                 }
                 catch(const std::exception &)
@@ -2678,8 +2426,7 @@ namespace SudaGureum
                     if(!conversation) return true;
                     const auto &server = conversation->server_;
                     const auto &channel = conversation->channel_.channel_;
-                    webResponse(response, 200, "");
-                    response.headers_["Content-Type"] = "application/json; charset=UTF-8";
+                    responseHeaders(response, 200, "application/json; charset=UTF-8");
                     rapidjson::StringBuffer buffer;
                     rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
                     json.StartObject();

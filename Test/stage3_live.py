@@ -5,14 +5,81 @@ import argparse
 import json
 from pathlib import Path
 import re
+import shutil
+import socket
 import sqlite3
+import subprocess
 import tempfile
 
-from stage1_integration import check
+from stage1_integration import check, write_config
 from stage1_send import SendingIrc
 from stage2_integration import eventually, ping
 from stage3_auth import certificate, login, request, sign_out, web_server
 from stage3_history import MessageTable, prepare
+from stage3_setup import setup
+
+
+ASSETS = {"live.js": (False, "text/javascript; charset=UTF-8")}
+
+
+def check_assets(cookie, web_root):
+    for name, (protected, content_type) in ASSETS.items():
+        path = "/" + name
+        expected = (web_root / "static" / name).read_bytes().decode("utf-8")
+        for session in (None, cookie):
+            status, headers, body = request(path=path, cookie=session)
+            check(headers.get("Cache-Control") == "no-store" and
+                  headers.get("X-Content-Type-Options") == "nosniff", (path, headers))
+            if protected and session is None:
+                check(status == 401 and json.loads(body)["error"], (path, status, body))
+            else:
+                check(status == 200 and headers.get("Content-Type") == content_type and body == expected,
+                      (path, status, headers, "Response differs from the configured file"))
+            status, headers, _ = request("POST", path, cookie=session)
+            check(status == 405 and headers.get("Allow") == "GET", (path, status, headers))
+    for path in ("/static/live.js", "/live.js/extra", "/static/../live.js", "/test.conf"):
+        check(request(path=path, cookie=cookie)[0] == 404, (path, "Unregistered resource was accessible"))
+
+
+def web_startup_cases(executable, directory, irc, values, web_root):
+    missing = dict(values)
+    del missing["web_path"]
+    cases = [(missing, "web_path"), (dict(values, web_path=""), "web_path"),
+             (dict(values, web_path=str(directory / "absent-web")), "web_path"),
+             (dict(values, web_path=str(web_root / "static" / "live.js")), "web_path")]
+    incomplete_root = directory / "missing-assets"
+    shutil.copytree(web_root, incomplete_root)
+    for name in ASSETS:
+        asset = incomplete_root / "static" / name
+        saved = asset.with_suffix(asset.suffix + ".saved")
+        asset.rename(saved)
+        config = directory / "invalid-web.conf"
+        write_config(config, dict(values, web_path=str(incomplete_root)))
+        try:
+            assert_web_rejected(executable, directory, config, irc, name)
+        finally:
+            saved.rename(asset)
+    for settings, expected in cases:
+        config = directory / "invalid-web.conf"
+        write_config(config, settings)
+        assert_web_rejected(executable, directory, config, irc, expected)
+    # Local account setup must also work with no setting or with absent web files.
+    for settings in (missing, dict(values, web_path=str(incomplete_root / "absent"))):
+        write_config(directory / "test.conf", settings)
+        result = setup(executable, directory, "")
+        check(result.returncode == 0, result)
+
+
+def assert_web_rejected(executable, directory, config, irc, expected):
+    connections = len(irc.connections)
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 44444))
+        reserved.listen()
+        result = subprocess.run([str(executable), "--config", str(config)], cwd=directory,
+                                capture_output=True, timeout=8)
+    diagnostic = (result.stdout + result.stderr).decode(errors="replace")
+    check(result.returncode != 0 and expected in diagnostic, diagnostic)
+    check(len(irc.connections) == connections, "IRC started before resource validation")
 
 
 def updates(cookie, after="0", revision="0", pending=None, collection_after="0"):
@@ -35,11 +102,24 @@ def main():
         certificate(root, args.openssl)
         irc = SendingIrc()
         values = prepare(args.executable.resolve(), root, irc, root, "#live")
+        config_directory = root / "configuration"
+        config_directory.mkdir()
+        web_root = root / "web files \uad6c\ub984"
+        shutil.copytree(values["web_path"], web_root)
+        values["web_path"] = str(web_root)
+        web_startup_cases(args.executable.resolve(), root, irc, values, web_root)
         archive = Path(values["data_path"]) / "Archive.db"
         try:
-            with web_server(args.executable.resolve(), root, irc, values) as conn:
+            with web_server(args.executable.resolve(), root, irc, values,
+                            config_directory=config_directory) as conn:
                 ping(irc, conn, "Collector", "live-joined")
                 cookie = login(values)
+                check_assets(cookie, web_root)
+                live_script = web_root / "static" / "live.js"
+                loaded_script = live_script.read_bytes()
+                live_script.write_bytes(loaded_script + b"\n// Loaded after service restart.\n")
+                check(request(path="/live.js")[2].encode("utf-8") == loaded_script,
+                      "An asset changed without restarting the service")
                 empty = updates(cookie)
                 check(empty["messages"] == [] and empty["cursor"] == "0" and empty["available"], empty)
                 check("Collecting messages." in empty["collection_status"], empty)
@@ -152,8 +232,11 @@ def main():
                 check(request(path="/updates?after=0&revision=0", cookie=cookie)[0] == 401, "Signed-out updates leaked")
                 check(request("POST", "/send", {"id": "f" * 32, "text": "forbidden", "csrf": "0" * 64}, cookie)[0] == 401,
                       "Signed-out tab sent")
-            with web_server(args.executable.resolve(), root, irc, values):
+            values["web_path"] = web_root.name
+            with web_server(args.executable.resolve(), root, irc, values,
+                            config_directory=config_directory):
                 cookie = login(values)
+                check_assets(cookie, web_root)
                 persisted = updates(cookie, cursor, next_changes["revision"])
                 check(any(entry["id"] == f"{0:032x}" and entry["state"] == "failed" for entry in persisted["attempts"]),
                       "Outcome revision did not survive restart")
@@ -163,7 +246,7 @@ def main():
                     check(any("ChannelMessageId" in str(row) for row in plan), plan)
         finally:
             irc.close()
-    print("PASS: authenticated bounded live reads, sparse 64-bit IDs, filtering, replay/catch-up, escaping, snapshot cursors, durable outcome revisions, collection changes and sign-out")
+    print("PASS: configured static resources, startup rejection, absolute/working-directory paths and restart loading; authenticated bounded live reads, sparse 64-bit IDs, filtering, replay/catch-up, escaping, snapshot cursors, durable outcome revisions, collection changes and sign-out")
 
 
 if __name__ == "__main__":

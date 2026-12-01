@@ -18,7 +18,8 @@ namespace SudaGureum
         bool daemonized() const { return daemonized_; }
 
     private:
-        void registerHttpResourceProcessors(HttpServer &server);
+        void registerHttpResourceProcessors(HttpServer &server,
+            const std::map<std::string, std::vector<uint8_t>> &webAssets);
 
     private:
         bool daemonized_;
