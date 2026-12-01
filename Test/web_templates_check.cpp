@@ -14,7 +14,9 @@ int main(int argc, char **argv)
         TemplateData view("message", "구름 <em>& \"quoted\" 'single'</em>");
         TemplateData link("target", "/history?channel=1&before=2\" data-probe=\"unsafe");
         link.set("label", "Go <&> \"구름\"");
-        view.set("link", link);
+        TemplateData links(TemplateData::type::list);
+        links.push_back(link);
+        view.set("links", links);
         view.set("page_open", "<script>untrusted view field</script>");
         const auto page = templates.render("feedback", view);
         check(page.find("<p>구름 &lt;em&gt;&amp; &quot;quoted&quot; &apos;single&apos;&lt;/em&gt;</p>") != page.npos,

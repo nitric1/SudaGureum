@@ -42,11 +42,6 @@ namespace SudaGureum
             response.body_.assign(page.begin(), page.end());
         }
 
-        void webResponse(HttpResponse &response, const WebTemplates &templates, uint16_t status, const std::string &body)
-        {
-            htmlResponse(response, status, templates.render("page_open") + body + templates.render("page_close"));
-        }
-
         void templateResponse(HttpResponse &response, const WebTemplates &templates, uint16_t status,
             const std::string &name, const TemplateData &view = {})
         {
@@ -61,7 +56,9 @@ namespace SudaGureum
             {
                 TemplateData link("target", target);
                 link.set("label", label);
-                view.set("link", link);
+                TemplateData links(TemplateData::type::list);
+                links.push_back(link);
+                view.set("links", links);
             }
             templateResponse(response, templates, status, "feedback", view);
         }
@@ -140,24 +137,6 @@ namespace SudaGureum
             templateResponse(response, templates, 405, "method_error");
             response.headers_.emplace("Allow", method == HttpRequest::Method::GET ? "GET" : "POST");
             return false;
-        }
-
-        std::string htmlText(std::string_view text)
-        {
-            std::string escaped;
-            for(char character : text)
-            {
-                switch(character)
-                {
-                case '&': escaped += "&amp;"; break;
-                case '<': escaped += "&lt;"; break;
-                case '>': escaped += "&gt;"; break;
-                case '"': escaped += "&quot;"; break;
-                case '\'': escaped += "&#39;"; break;
-                default: escaped += character;
-                }
-            }
-            return escaped;
         }
 
         void writeSubmission(rapidjson::Writer<rapidjson::StringBuffer> &json, const Submission &value)
@@ -254,15 +233,6 @@ namespace SudaGureum
             return topic.current_ ? "Current topic." : topic.text_ ? "Last known topic." : "Waiting for topic from IRC.";
         }
 
-        std::string topicHtml(const User::TopicInfo &topic)
-        {
-            return "<section id=\"channel-topic\" aria-label=\"Channel topic\" data-state=\"" + std::string(topicState(topic)) +
-                "\" data-revision=\"" + std::to_string(topic.revision_) + "\"><h3>Topic</h3>"
-                "<p id=\"topic-status\" role=\"status\">" + topicStatusText(topic) + "</p>"
-                "<p id=\"topic-text\"" + (topic.text_ ? std::string{} : " hidden") + ">" +
-                (topic.text_ ? htmlText(topic.text_->empty() ? "No topic is set." : *topic.text_) : std::string{}) + "</p></section>";
-        }
-
         void writeTopic(rapidjson::Writer<rapidjson::StringBuffer> &json, const User::TopicInfo &topic)
         {
             json.StartObject();
@@ -336,18 +306,6 @@ namespace SudaGureum
             return view;
         }
 
-        std::string collectionHtml(const CollectionInfo &collection, const WebTemplates &templates,
-            std::optional<int64_t> channel = std::nullopt)
-        {
-            std::string body = "<section aria-label=\"Collection status\"><p id=\"collection-status\">" +
-                collectionStatusText(collection.state_) + "</p></section>";
-            body += "<section id=\"collection-interruptions\" aria-label=\"Collection interruptions\"" +
-                std::string(collection.gaps_.empty() ? " hidden" : "") + "><h3>Collection interruptions and absences (UTC)</h3>"
-                "<p>Messages sent while collection was stopped may be missing.</p><ol id=\"collection-gaps\">";
-            for(const auto &gap : collection.gaps_) body += templates.render("collection_gap", collectionGapData(gap, channel));
-            return body + "</ol></section>";
-        }
-
         std::string membershipStatusText(const User::MembershipInfo &info)
         {
             switch(info.state_)
@@ -365,30 +323,6 @@ namespace SudaGureum
         {
             return membership.state_ == User::MembershipInfo::Joined || membership.state_ == User::MembershipInfo::Joining ||
                 membership.state_ == User::MembershipInfo::Refused || membership.state_ == User::MembershipInfo::Stopped;
-        }
-
-        std::string partFormHtml(const UserContext &context, const ChannelRecord &channel, const User::MembershipInfo &membership)
-        {
-            return "<form id=\"leave-channel\" method=\"post\" action=\"/part\"" + std::string(canLeave(membership) ? "" : " hidden") +
-                "><input type=\"hidden\" name=\"channel\" value=\"" + std::to_string(channel.id_) + "\">"
-                "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
-                "<button type=\"submit\">" + (membership.state_ == User::MembershipInfo::Joined ||
-                    membership.state_ == User::MembershipInfo::Stopped ? "Leave channel" : "Cancel join") + "</button></form>";
-        }
-
-        std::string rejoinFormHtml(const UserContext &context, const ChannelRecord &channel, const User::MembershipInfo &membership)
-        {
-            return "<form id=\"rejoin-channel\" method=\"post\" action=\"/rejoin\"" +
-                std::string(membership.state_ == User::MembershipInfo::Archived ? "" : " hidden") +
-                "><input type=\"hidden\" name=\"channel\" value=\"" + std::to_string(channel.id_) + "\">"
-                "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
-                "<p><label>Channel key (optional) <input type=\"password\" name=\"key\" autocomplete=\"off\"></label></p>"
-                "<button type=\"submit\">Rejoin</button></form>";
-        }
-
-        std::string serverLabelHtml(const User::Server &server)
-        {
-            return "<span data-server-label=\"" + htmlText(server.name_) + "\">" + htmlText(server.label_) + "</span>";
         }
 
         void writeServerLabel(rapidjson::Writer<rapidjson::StringBuffer> &json, const User::Server &server)
@@ -758,8 +692,16 @@ namespace SudaGureum
             const auto conversation = resolveConversation(*user, request.queries_, response);
             if(!conversation)
             {
-                webResponse(response, templates, response.status_, "<p>This history link is invalid.</p>"
-                    "<p><a href=\"/history\">Refresh to latest</a></p><p><a href=\"/channels\">Channels</a></p>");
+                TemplateData view("message", "This history link is invalid.");
+                TemplateData links(TemplateData::type::list);
+                TemplateData latest("target", "/history");
+                latest.set("label", "Refresh to latest");
+                links.push_back(latest);
+                TemplateData channels("target", "/channels");
+                channels.set("label", "Channels");
+                links.push_back(channels);
+                view.set("links", links);
+                templateResponse(response, templates, response.status_, "feedback", view);
                 return;
             }
             const auto &server = conversation->server_;
@@ -772,8 +714,7 @@ namespace SudaGureum
                 !positiveBoundary(request.queries_, "before", beforeId) || !positiveBoundary(request.queries_, "message", messageId) ||
                 (messageId && (!selector || beforeId)))
             {
-                webResponse(response, templates, 400, "<p>This history link is invalid.</p><p><a href=\"" +
-                    htmlText(latestUrl) + "\">Refresh to latest</a></p>"); return;
+                feedbackResponse(response, templates, 400, "This history link is invalid.", latestUrl, "Refresh to latest"); return;
             }
             // Capture durable progress before rendering so WSS can continue from the HTTPS message boundary.
             const auto initialRevision = user->archive().submissionChanges(server.name_, channel, 0, 0).revision_;
@@ -788,8 +729,7 @@ namespace SudaGureum
                 auto passage = user->archive().readMessageContext(server.name_, channel, messageId, pageSize / 2, pageSize / 2);
                 if(!passage)
                 {
-                    webResponse(response, templates, 404, "<p>Message not found in this channel.</p><p><a href=\"" +
-                        htmlText(latestUrl) + "\">Refresh to latest</a></p>"); return;
+                    feedbackResponse(response, templates, 404, "Message not found in this channel.", latestUrl, "Refresh to latest"); return;
                 }
                 messages = std::move(*passage);
                 hasEarlier = messages.size() > pageSize / 2 && messages[pageSize / 2].id_ == messageId;
@@ -802,61 +742,58 @@ namespace SudaGureum
             }
             if(hasEarlier) messages.erase(messages.begin());
             const auto cursor = earlier ? (latest.empty() ? 0 : latest.back().id_) : (messages.empty() ? 0 : messages.back().id_);
-            std::string body = "<p>Signed in as " + htmlText(context.userId()) + "</p><h2>" +
-                serverLabelHtml(server) + " / " + htmlText(channel) + "</h2>"
-                "<p><a href=\"" + htmlText(latestUrl) + "\">Refresh to latest</a></p>"
-                "<form id=\"sign-out\" method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>";
-            body += templates.render("channel_list", channelListData(*user, context));
+            auto view = channelListData(*user, context);
+            // Keep selected-channel fields out of the navigation partial's parent scope.
+            auto selected = serverIdentityData(server, context);
+            selected.set("user_id", context.userId());
+            selected.set("channel_id", std::to_string(record.id_));
+            selected.set("channel_name", channel);
+            selected.set("latest_url", latestUrl);
+            selected.set("composer_scope", context.userId() + ":" + server.name_ + ":" + channel);
             const auto membership = user->membershipInfo(server.name_, channel);
-            body += "<p id=\"membership-status\" role=\"status\">" +
-                htmlText(membershipStatusText(membership)) + "</p>";
-            body += topicHtml(user->topicInfo(server.name_, channel));
-            body += partFormHtml(context, record, membership);
-            body += rejoinFormHtml(context, record, membership);
+            selected.set("membership_status", membershipStatusText(membership));
+            selected.set("can_leave", canLeave(membership));
+            selected.set("leave_label", membership.state_ == User::MembershipInfo::Joined ||
+                membership.state_ == User::MembershipInfo::Stopped ? "Leave channel" : "Cancel join");
+            selected.set("can_rejoin", membership.state_ == User::MembershipInfo::Archived);
+            const auto topic = user->topicInfo(server.name_, channel);
+            selected.set("topic_state", topicState(topic));
+            selected.set("topic_revision", std::to_string(topic.revision_));
+            selected.set("topic_status", topicStatusText(topic));
+            selected.set("has_topic", topic.text_.has_value());
+            if(topic.text_) selected.set("topic_text", topic.text_->empty() ? "No topic is set." : *topic.text_);
             const auto collection = user->collectionInfo(server.name_, channel);
-            body += "<div id=\"collection\" data-cursor=\"" + std::to_string(collection.gaps_.empty() ? 0 : collection.gaps_.back().id_) +
-                "\">" + collectionHtml(collection, templates, selector) + "</div>";
-            body += "<section aria-label=\"Send a message\"><h3>Send to " + htmlText(channel) + " on " + serverLabelHtml(server) + "</h3>"
-                "<form id=\"composer\" method=\"post\" action=\"/send\" data-server=\"" + htmlText(server.name_) + "\" data-scope=\"" +
-                htmlText(context.userId() + ":" + server.name_ + ":" + channel) + "\" data-latest=\"" + htmlText(latestUrl) + "\">"
-                "<input type=\"hidden\" name=\"channel\" value=\"" + std::to_string(record.id_) + "\">"
-                "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
-                "<p><label>Message <input id=\"draft\" name=\"text\" autocomplete=\"off\" required></label></p>"
-                "<button id=\"send\" type=\"submit\" disabled>Send</button>"
-                "<p id=\"send-availability\" role=\"status\">Checking channel availability…</p>"
-                "<p id=\"channel-feedback\" role=\"status\"></p>"
-                "<p id=\"send-status\" role=\"status\" aria-live=\"polite\"></p></form>"
-                "<button id=\"recover-attempt\" type=\"button\" hidden>Restore submitted text for editing</button>"
-                "<button id=\"check-submission\" type=\"button\" hidden>Check saved send result</button>"
-                "<div id=\"updated-attempts\" aria-live=\"polite\"></div>"
-                "<noscript><p>Enable JavaScript to send a message.</p></noscript></section>"
-                "<script src=\"/history.js\" defer></script>";
-            body += "<link rel=\"stylesheet\" href=\"/history.css\"><button id=\"new-messages\" type=\"button\" hidden>New messages (0)</button>";
-            body += "<p id=\"live-status\" role=\"status\">Connecting to live history…</p>";
-            if(messages.empty())
-                body += beforeId ? "<p id=\"history-empty\">No earlier messages.</p>" : "<p id=\"history-empty\">No messages have been received in this channel yet.</p>";
-            std::string historyTable = "<table id=\"history-messages\" data-cursor=\"" + std::to_string(cursor) +
-                "\" data-revision=\"" + std::to_string(initialRevision) + "\" data-earlier=\"" + (earlier ? "true" : "false") +
-                "\"><caption>" + (messageId ? "Message in context" : beforeId ? "Earlier messages" : "Recent messages") + " (up to 100 on initial load)</caption>"
-                "<thead><tr><th>Received (UTC)</th><th>Nickname</th><th>Message</th></tr></thead><tbody>";
-            for(const auto &message : messages) historyTable += templates.render("history_row", historyRowData(message));
-            historyTable += "</tbody></table>";
+            selected.set("collection_cursor", std::to_string(collection.gaps_.empty() ? 0 : collection.gaps_.back().id_));
+            selected.set("collection_status", collectionStatusText(collection.state_));
+            selected.set("has_gaps", !collection.gaps_.empty());
+            TemplateData gaps(TemplateData::type::list);
+            for(const auto &gap : collection.gaps_) gaps.push_back(collectionGapData(gap, selector));
+            selected.set("gaps", gaps);
+            selected.set("empty", messages.empty());
+            selected.set("empty_text", beforeId ? "No earlier messages." : "No messages have been received in this channel yet.");
+            selected.set("cursor", std::to_string(cursor));
+            selected.set("revision", std::to_string(initialRevision));
+            selected.set("earlier", earlier ? "true" : "false");
+            selected.set("caption", messageId ? "Message in context" : beforeId ? "Earlier messages" : "Recent messages");
+            TemplateData rows(TemplateData::type::list);
+            for(const auto &message : messages) rows.push_back(historyRowData(message));
+            selected.set("messages", rows);
             const auto attempts = user->recentSubmissions(server.name_, channel);
-            if(!attempts.empty())
+            selected.set("has_attempts", !attempts.empty());
+            TemplateData recoveries(TemplateData::type::list);
+            for(const auto &attempt : attempts)
             {
-                body += "<section aria-label=\"Send attempts\"><h3>Send attempts needing attention (up to 100)</h3><ul>";
-                for(const auto &attempt : attempts)
-                    body += "<li><p data-submission-id=\"" + htmlText(attempt.id_) + "\">" +
-                        htmlText(attempt.state_ == Submission::Unknown ? "Send outcome unknown" :
-                            attempt.state_ == Submission::Failed ? "Send failed: " + attempt.error_ :
-                            attempt.state_ == Submission::Pending ? "Sending…" : attempt.error_) + "</p><pre>" + htmlText(attempt.text_) +
-                        "</pre><button type=\"button\" data-recover-id=\"" + htmlText(attempt.id_) + "\">Use text as draft</button></li>";
-                body += "</ul></section>";
+                TemplateData recovery("submission_id", attempt.id_);
+                recovery.set("status", attempt.state_ == Submission::Unknown ? "Send outcome unknown" :
+                    attempt.state_ == Submission::Failed ? "Send failed: " + attempt.error_ :
+                    attempt.state_ == Submission::Pending ? "Sending…" : attempt.error_);
+                recovery.set("text", attempt.text_);
+                recoveries.push_back(recovery);
             }
-            if(hasEarlier)
-                body += "<p><a href=\"" + htmlText(historyUrl(selector, messages.front().id_)) + "\">Earlier messages</a></p>";
-            body += historyTable;
-            webResponse(response, templates, 200, body);
+            selected.set("attempts", recoveries);
+            if(hasEarlier) selected.set("earlier_url", historyUrl(selector, messages.front().id_));
+            view.set("conversation", selected);
+            templateResponse(response, templates, 200, "history", view);
             response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self';"
                 " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
         }

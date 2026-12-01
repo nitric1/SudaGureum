@@ -128,7 +128,7 @@ def mention_case(executable, directory, browser_channel):
                     check(label in listing, ("Missing disambiguated label", path, label))
             for cid, key in ((first, original), (second, other)):
                 label = f'<span data-server-label="{key}">{labels[cid]}</span>'
-                history = page(cookie, "/history?channel=" + cid)
+                history = re.sub(r"\s+", " ", page(cookie, "/history?channel=" + cid))
                 check(f"<h2>{label} / #dev" in history and f"Send to #dev on {label}" in history,
                       "History or composer lost the profile identity")
             same_endpoint = dict(csrf=token, server=other, host=values["irc_host"], port=str(a.port), nickname="OtherNick")

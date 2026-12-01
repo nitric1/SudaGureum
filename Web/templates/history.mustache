@@ -1,0 +1,73 @@
+{{> page_open}}
+{{#conversation}}
+  <p>Signed in as {{user_id}}</p>
+  <h2>{{> server_label}} / {{channel_name}}</h2>
+  <p><a href="{{latest_url}}">Refresh to latest</a></p>
+  <form id="sign-out" method="post" action="/logout"><button type="submit">Sign out</button></form>
+{{/conversation}}
+{{> channel_list}}
+{{#conversation}}
+  <p id="membership-status" role="status">{{membership_status}}</p>
+  <section id="channel-topic" aria-label="Channel topic" data-state="{{topic_state}}" data-revision="{{topic_revision}}">
+    <h3>Topic</h3>
+    <p id="topic-status" role="status">{{topic_status}}</p>
+    <p id="topic-text"{{^has_topic}} hidden{{/has_topic}}>{{topic_text}}</p>
+  </section>
+  <form id="leave-channel" method="post" action="/part"{{^can_leave}} hidden{{/can_leave}}>
+    <input type="hidden" name="channel" value="{{channel_id}}">
+    <input type="hidden" name="csrf" value="{{csrf}}">
+    <button type="submit">{{leave_label}}</button>
+  </form>
+  <form id="rejoin-channel" method="post" action="/rejoin"{{^can_rejoin}} hidden{{/can_rejoin}}>
+    <input type="hidden" name="channel" value="{{channel_id}}">
+    <input type="hidden" name="csrf" value="{{csrf}}">
+    <p><label>Channel key (optional) <input type="password" name="key" autocomplete="off"></label></p>
+    <button type="submit">Rejoin</button>
+  </form>
+  <div id="collection" data-cursor="{{collection_cursor}}">
+    <section aria-label="Collection status"><p id="collection-status">{{collection_status}}</p></section>
+    <section id="collection-interruptions" aria-label="Collection interruptions"{{^has_gaps}} hidden{{/has_gaps}}>
+      <h3>Collection interruptions and absences (UTC)</h3>
+      <p>Messages sent while collection was stopped may be missing.</p>
+      <ol id="collection-gaps">{{#gaps}}{{> collection_gap}}{{/gaps}}</ol>
+    </section>
+  </div>
+  <section aria-label="Send a message">
+    <h3>Send to {{channel_name}} on {{> server_label}}</h3>
+    <form id="composer" method="post" action="/send" data-server="{{server_key}}" data-scope="{{composer_scope}}" data-latest="{{latest_url}}">
+      <input type="hidden" name="channel" value="{{channel_id}}">
+      <input type="hidden" name="csrf" value="{{csrf}}">
+      <p><label>Message <input id="draft" name="text" autocomplete="off" required></label></p>
+      <button id="send" type="submit" disabled>Send</button>
+      <p id="send-availability" role="status">Checking channel availability…</p>
+      <p id="channel-feedback" role="status"></p>
+      <p id="send-status" role="status" aria-live="polite"></p>
+    </form>
+    <button id="recover-attempt" type="button" hidden>Restore submitted text for editing</button>
+    <button id="check-submission" type="button" hidden>Check saved send result</button>
+    <div id="updated-attempts" aria-live="polite"></div>
+    <noscript><p>Enable JavaScript to send a message.</p></noscript>
+  </section>
+  <script src="/history.js" defer></script>
+  <link rel="stylesheet" href="/history.css">
+  <button id="new-messages" type="button" hidden>New messages (0)</button>
+  <p id="live-status" role="status">Connecting to live history…</p>
+{{#empty}}
+  <p id="history-empty">{{empty_text}}</p>
+{{/empty}}
+{{#has_attempts}}
+  <section aria-label="Send attempts">
+    <h3>Send attempts needing attention (up to 100)</h3>
+    <ul>{{#attempts}}<li><p data-submission-id="{{submission_id}}">{{status}}</p><pre>{{text}}</pre><button type="button" data-recover-id="{{submission_id}}">Use text as draft</button></li>{{/attempts}}</ul>
+  </section>
+{{/has_attempts}}
+{{#earlier_url}}
+  <p><a href="{{earlier_url}}">Earlier messages</a></p>
+{{/earlier_url}}
+  <table id="history-messages" data-cursor="{{cursor}}" data-revision="{{revision}}" data-earlier="{{earlier}}">
+    <caption>{{caption}} (up to 100 on initial load)</caption>
+    <thead><tr><th>Received (UTC)</th><th>Nickname</th><th>Message</th></tr></thead>
+    <tbody>{{#messages}}{{> history_row}}{{/messages}}</tbody>
+  </table>
+{{/conversation}}
+{{> page_close}}

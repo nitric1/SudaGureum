@@ -2,9 +2,13 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from html import escape
+from html.parser import HTMLParser
 from pathlib import Path
 import shutil
 import socket
+import sqlite3
 import tempfile
 
 from channel_routing import response_json
@@ -12,10 +16,40 @@ from stage1_integration import check, config_text, write_config
 from stage2_integration import MappingIrc, ping
 from stage3_auth import certificate, login, request, sign_out, web_server
 from stage3_live import assert_web_rejected
+from stage3_history import MessageTable
 from stage3_setup import PASSWORD, setup
 
 
 LIST_PARTIALS = ("server_row", "server_join", "channel_row", "unread_row", "mention_row")
+HISTORY_TEMPLATES = ("history", "history_row", "collection_gap")
+
+
+class Elements(HTMLParser):
+    """Inspect decoded text and attributes, including the surrounding form context."""
+
+    def __init__(self, source):
+        super().__init__(convert_charrefs=True)
+        self.nodes, self.stack = [], []
+        self.feed(source)
+
+    def handle_starttag(self, tag, attributes):
+        node = dict(tag=tag, attributes=dict(attributes), text="", parents=list(self.stack))
+        self.nodes.append(node)
+        if tag not in ("input", "meta", "link", "br", "hr", "img"):
+            self.stack.append(node)
+
+    def handle_data(self, text):
+        for node in self.stack:
+            node["text"] += text
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index]["tag"] == tag:
+                del self.stack[index:]
+                break
+
+    def by_id(self, identifier):
+        return next(node for node in self.nodes if node["attributes"].get("id") == identifier)
 
 
 def startup_cases(executable, directory, irc, values, web_root):
@@ -68,7 +102,8 @@ def page_headers(headers):
 
 def private_sources(cookie=None):
     for path in ("/login.mustache", "/templates/login.mustache", "/templates/page_open.mustache",
-                 "/Web/templates/login.mustache", "/templates/../login.mustache"):
+                 "/Web/templates/login.mustache", "/templates/../login.mustache",
+                 "/templates/history.mustache", "/templates/history_row.mustache", "/templates/collection_gap.mustache"):
         status, _, body = request(path=path, cookie=cookie)
         check(status == 404 and "{{>" not in body, (path, status, body))
 
@@ -97,6 +132,75 @@ def check_list_partials(cookie):
         check(f"<!-- {name} -->" in fragment, f"Missing edited {name} in HTTPS update")
 
 
+def check_history_templates(cookie, values, irc, conn):
+    text = f"{values['irc_nickname']}: <script>구름 & \"quotes\" 'single'</script>"
+    topic = "주제 <b>& \"quotes\" 'single'</b>"
+    irc.send(conn, (f":Peer!user@localhost PRIVMSG {values['irc_channel']} :{text}\r\n"
+                    f":local 332 {values['irc_nickname']} {values['irc_channel']} :{topic}\r\n").encode())
+    ping(irc, conn, values["irc_nickname"], "history-templates-ready")
+    archive = Path(values["data_path"]) / "Archive.db"
+    with closing(sqlite3.connect(archive)) as db, db:
+        owner = (values["user_id"], values["irc_server_name"], values["irc_channel"])
+        message_id = db.execute("SELECT MAX(idx) FROM Log WHERE userId=? AND serverName=? AND channel=?", owner).fetchone()[0]
+        for boundary, uncertain, reason, left in ((0, 0, 0, None), (message_id, 1, 0, 1001),
+                                                 (9223372036854775807, 0, 1, 1000)):
+            db.execute("INSERT INTO CollectionGap(userId,serverName,channel,afterMessageId,stoppedAt,resumedAt,uncertainStart,reason,leftAt)"
+                       " VALUES(?,?,?,?,1000,1002,?,?,?)", (*owner, boundary, uncertain, reason, left))
+        db.execute("INSERT INTO OutgoingSubmission(userId,serverName,channel,submissionId,text,state,error) VALUES(?,?,?,?,?,2,?)",
+                   (*owner, "a" * 32, text, topic))
+
+    channel, = response_json(cookie, "/unread")["channels"]
+    channel_id = channel["channel"]
+    update = response_json(cookie, f"/updates?after=0&revision=0&channel={channel_id}")
+    for fragment in update["messages"]:
+        check("<!-- history_row -->" in fragment["html"], fragment)
+    check(MessageTable(update["messages"][-1]["html"]).rows[-1][2] == text, update["messages"][-1])
+    check(len(update["gaps"]) == 3 and all("<!-- collection_gap -->" in gap["html"] for gap in update["gaps"]), update["gaps"])
+    for fragment in update["messages"] + update["gaps"]:
+        check("<script>" not in fragment["html"], fragment)
+
+    for path in ("/", "/history", f"/history?channel={channel_id}",
+                 f"/history?channel={channel_id}&message={message_id}"):
+        status, headers, page = request(path=path, cookie=cookie)
+        check(status == 200 and all(f"<!-- {name} -->" in page for name in HISTORY_TEMPLATES), (path, status))
+        check(headers.get("Content-Security-Policy") == "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self';"
+              " form-action 'self'; frame-ancestors 'none'; base-uri 'none'", headers)
+        elements = Elements(page)
+        scripts = [node for node in elements.nodes if node["tag"] == "script"]
+        check([node["attributes"].get("src") for node in scripts] == ["/live.js", "/channels.js", "/history.js"] and
+              all("defer" in node["attributes"] for node in scripts), scripts)
+        composer = elements.by_id("composer")
+        check(composer["attributes"]["data-scope"] == ":".join(owner) and
+              composer["attributes"]["data-latest"] == (f"/history?channel={channel_id}" if "channel=" in path else "/history"), composer)
+        check(elements.by_id("topic-text")["text"] == topic, elements.by_id("topic-text"))
+        check(elements.by_id(f"message-{message_id}")["attributes"]["data-archive-id"] == str(message_id) and
+              MessageTable(page).rows[-1][2] == text, path)
+        check(escape(text, quote=True).replace("&#x27;", "&apos;") in page and "<script>" not in page, page)
+        check(any(node["tag"] == "p" and node["attributes"].get("data-submission-id") == "a" * 32 and
+                  node["text"] == "Send failed: " + topic for node in elements.nodes), "Saved recovery text changed")
+        # Selected conversation fields must not leak into navigation's server-wide Join form.
+        join = next(node for node in elements.nodes if node["tag"] == "form" and
+                    any("data-server-join" in parent["attributes"] for parent in node["parents"]))
+        check("data-join-channel" not in join["attributes"] and "hidden" not in join["attributes"] and
+              any(node["tag"] == "input" and node["attributes"].get("name") == "name" and
+                  node["attributes"].get("type") != "hidden" and join in node["parents"] for node in elements.nodes), join)
+        # Scoped gap links and HTML fragments must agree with the corresponding fresh page.
+        if "channel=" in path:
+            check(all(fragment["html"] in page for fragment in update["messages"] + update["gaps"]), path)
+        if "message=" in path:
+            check("Message in context" in page and elements.by_id("history-messages")["attributes"]["data-earlier"] == "true", path)
+
+    for path, status, channels in (("/history?channel=invalid", 400, True), ("/history?channel=9223372036854775807", 404, True),
+                                   (f"/history?channel={channel_id}&before=invalid", 400, False),
+                                   (f"/history?channel={channel_id}&message=9223372036854775807", 404, False)):
+        actual, headers, page = request(path=path, cookie=cookie)
+        page_headers(headers)
+        check(actual == status and "feedback-template-marker" in page and
+              ('href="/channels"' in page) == channels, (path, actual, page))
+    print("PASS: edited history page/row/gap templates, initial and decoded JSON escaping, navigation Join scope, "
+          "deferred script order, exact anchors, saved recovery and invalid-link feedback")
+
+
 def rendered_cases(executable, directory, irc, values, web_root):
     page = web_root / "templates" / "login.mustache"
     source = page.read_text(encoding="utf-8")
@@ -108,7 +212,7 @@ def rendered_cases(executable, directory, irc, values, web_root):
     page.write_text(source, encoding="utf-8")
     feedback = web_root / "templates" / "feedback.mustache"
     feedback.write_text(feedback.read_text(encoding="utf-8") + "<p>feedback-template-marker</p>", encoding="utf-8")
-    for name in LIST_PARTIALS:
+    for name in LIST_PARTIALS + HISTORY_TEMPLATES:
         with (web_root / "templates" / (name + ".mustache")).open("a", encoding="utf-8") as partial:
             partial.write(f"\n<!-- {name} -->\n")
     with web_server(executable, directory, irc, values) as conn:
@@ -150,6 +254,7 @@ def rendered_cases(executable, directory, irc, values, web_root):
         irc.send(conn, message.encode())
         ping(irc, conn, values["irc_nickname"], "list-rows-ready")
         check_list_partials(cookie)
+        check_history_templates(cookie, values, irc, conn)
         for path, target, label in (("/server/rename", "/servers", "Servers"),
                                     ("/server/add", "/servers", "Servers"),
                                     ("/server/edit", "/servers", "Servers"),
@@ -194,7 +299,7 @@ def main():
         web_root = directory / "web files \uad6c\ub984"
         shutil.copytree(Path(__file__).resolve().parents[1] / "Web", web_root)
         irc = MappingIrc()
-        values = config_text(directory, irc.port, False, "Templates", "#templates")
+        values = config_text(directory, irc.port, False, "Templates", "#templates<&\"'")
         values["web_path"] = str(web_root)
         write_config(directory / "test.conf", values)
         check(setup(executable, directory, PASSWORD + "\n" + PASSWORD + "\n").returncode == 0, "Setup failed")
