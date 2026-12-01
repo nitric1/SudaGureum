@@ -19,7 +19,8 @@ from stage3_history import MessageTable, prepare
 from stage3_setup import setup
 
 
-ASSETS = {"live.js": (False, "text/javascript; charset=UTF-8")}
+ASSETS = {"live.js": (False, "text/javascript; charset=UTF-8"),
+          "channels.js": (True, "text/javascript; charset=UTF-8")}
 
 
 def check_assets(cookie, web_root):
@@ -229,6 +230,9 @@ def main():
                       "Gap catch-up lost history or idle read scanned old gaps")
                 check(len(irc.wire_messages()) == 1, "Reading outcome updates replayed a write")
                 sign_out(cookie)
+                for name, (protected, _) in ASSETS.items():
+                    check(request(path="/" + name, cookie=cookie)[0] == (401 if protected else 200),
+                          (name, "Incorrect static resource access after sign-out"))
                 check(request(path="/updates?after=0&revision=0", cookie=cookie)[0] == 401, "Signed-out updates leaked")
                 check(request("POST", "/send", {"id": "f" * 32, "text": "forbidden", "csrf": "0" * 64}, cookie)[0] == 401,
                       "Signed-out tab sent")

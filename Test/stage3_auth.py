@@ -21,6 +21,7 @@ from stage3_setup import PASSWORD, accounts, setup
 
 
 COOKIE_NAME = "__Host-SudaGureumSession"
+PROTECTED_ASSETS = ("/channels.js", "/history.js", "/history.css")
 
 
 def request(method="GET", path="/", body=None, cookie=None, content_type=None):
@@ -186,6 +187,8 @@ def expiry_case(executable, directory, certificates):
         with web_server(executable, directory, irc, values) as conn:
             first = login(values)
             check(signed_in(first), "New session was unusable")
+            for path in PROTECTED_ASSETS:
+                check(request(path=path, cookie=first)[0] == 200, (path, "Valid session could not fetch asset"))
             check(request(path="/session", cookie=first)[0] == 204, "Session probe rejected a valid session")
             check(request(path="/session")[0] == 401, "Session probe accepted an anonymous request")
             with sender(irc, "Peer") as send:
@@ -197,6 +200,10 @@ def expiry_case(executable, directory, certificates):
                 check(request(path="/session", cookie=first)[0] == 401, "Session probe accepted an expired session")
                 check(request(path="/session", cookie=other)[0] == 204, "Session probe revoked another session")
                 check(request(path="/history", cookie=first)[0] == 303, "Expired session could read history")
+                for path in PROTECTED_ASSETS:
+                    check(request(path=path, cookie=first)[0] == 401 and
+                          request(path=path, cookie=other)[0] == 200, (path, "Asset session isolation failed"))
+                check(request(path="/live.js", cookie=first)[0] == 200, "Public live client required a session")
                 check(request("POST", "/read", {"csrf": "expired", "channel": "1", "displayed": "1"}, first)[0] == 401,
                       "Expired session retained mutation access")
                 send("#expiry", "after session expiry")
