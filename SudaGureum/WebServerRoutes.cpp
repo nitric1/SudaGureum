@@ -2,6 +2,7 @@
 
 #include "WebServerRoutes.h"
 #include "HttpServer.h"
+#include "WebRequests.h"
 #include "WebResponses.h"
 
 namespace SudaGureum
@@ -92,11 +93,168 @@ namespace SudaGureum
                 " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
             return true;
         }
+
+        bool renameServer(const WebTemplates &templates, HttpConnection &, const HttpRequest &request, HttpResponse &response)
+        {
+            if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
+            UserContext context;
+            if(!context.authorize(sessionKeyFromRequest(request)))
+            {
+                feedbackResponse(response, templates, 401, "Sign in to rename a server."); return true;
+            }
+            if(!request.queries_.empty() || !onlyParameters(request.form_, {"server", "display_name", "csrf"}) ||
+                request.form_.count("server") != 1 || request.form_.count("display_name") != 1 || request.form_.count("csrf") != 1)
+            {
+                feedbackResponse(response, templates, 400, "Provide one server and display name.", "/servers", "Servers"); return true;
+            }
+            if(request.form_.find("csrf")->second != context.csrfToken())
+            {
+                feedbackResponse(response, templates, 403, "The server form has expired. Refresh and try again."); return true;
+            }
+            try
+            {
+                const auto user = Users::instance().user(context.userId());
+                user->renameServer(request.form_.find("server")->second, request.form_.find("display_name")->second);
+                redirect(response, templates, "/servers");
+            }
+            catch(const std::out_of_range &)
+            { feedbackResponse(response, templates, 404, "Server not found.", "/servers", "Servers"); }
+            catch(const std::invalid_argument &)
+            { feedbackResponse(response, templates, 400, "Enter a nonempty UTF-8 display name without control characters.", "/servers", "Servers"); }
+            catch(const std::exception &)
+            { feedbackResponse(response, templates, 503, "The server name could not be saved. Try again.", "/servers", "Servers"); }
+            return true;
+        }
+
+        bool addServer(const WebTemplates &templates, HttpConnection &, const HttpRequest &request, HttpResponse &response)
+        {
+            if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
+            UserContext context;
+            if(!context.authorize(sessionKeyFromRequest(request)))
+            {
+                feedbackResponse(response, templates, 401, "Sign in to add a server."); return true;
+            }
+            if(!request.queries_.empty() || !onlyParameters(request.form_, {"display_name", "host", "port", "tls", "nickname", "server_password", "nickserv_account", "nickserv_password", "startup_commands", "csrf"}) ||
+                request.form_.count("display_name") != 1 || request.form_.count("host") != 1 ||
+                request.form_.count("port") != 1 || request.form_.count("nickname") != 1 || request.form_.count("csrf") != 1 ||
+                (request.form_.contains("tls") && request.form_.find("tls")->second != "1"))
+            {
+                feedbackResponse(response, templates, 400, "Provide one name, host, port, TLS choice and nickname.", "/servers", "Servers"); return true;
+            }
+            if(request.form_.find("csrf")->second != context.csrfToken())
+            {
+                feedbackResponse(response, templates, 403, "The server form has expired. Refresh and try again."); return true;
+            }
+            try
+            {
+                Users::instance().user(context.userId())->addServer(request.form_.find("display_name")->second,
+                    request.form_.find("host")->second, request.form_.find("port")->second,
+                    request.form_.contains("tls"), request.form_.find("nickname")->second,
+                    request.form_.contains("server_password") ? request.form_.find("server_password")->second : "",
+                    {request.form_.contains("nickserv_account") ? request.form_.find("nickserv_account")->second : "",
+                     request.form_.contains("nickserv_password") ? request.form_.find("nickserv_password")->second : ""},
+                    StartupCommands(request.form_.contains("startup_commands") ? request.form_.find("startup_commands")->second : ""));
+                redirect(response, templates, "/servers");
+            }
+            catch(const StartupCommandError &error)
+            { feedbackResponse(response, templates, 400, error.what(), "/servers", "Servers"); }
+            catch(const std::invalid_argument &)
+            { feedbackResponse(response, templates, 400, "Check the display name, host, port and nickname. A server password must be valid UTF-8, at most 504 bytes, without control characters. NickServ fields must be UTF-8 tokens without spaces or controls and fit one IRC line.", "/servers", "Servers"); }
+            catch(const std::exception &)
+            { feedbackResponse(response, templates, 503, "The server could not be added. Try again.", "/servers", "Servers"); }
+            return true;
+        }
+
+        bool editServer(const WebTemplates &templates, HttpConnection &, const HttpRequest &request, HttpResponse &response)
+        {
+            if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
+            UserContext context;
+            if(!context.authorize(sessionKeyFromRequest(request)))
+            {
+                feedbackResponse(response, templates, 401, "Sign in to edit a server."); return true;
+            }
+            const auto &form = request.form_;
+            const auto originals = form.count("original_host") + form.count("original_port") +
+                form.count("original_tls") + form.count("original_nickname");
+            const auto password = form.find("server_password");
+            const bool replace = password != form.end() && !password->second.empty();
+            const bool clear = form.contains("clear_password");
+            const auto account = form.find("nickserv_account"), originalAccount = form.find("original_nickserv_account");
+            const auto secret = form.find("nickserv_password");
+            const bool replaceNickServ = secret != form.end() && !secret->second.empty();
+            const bool clearNickServ = form.contains("clear_nickserv_password");
+            const bool editNickServ = replaceNickServ || clearNickServ ||
+                (account != form.end() && originalAccount != form.end() && account->second != originalAccount->second);
+            if(!request.queries_.empty() || !onlyParameters(form, {"server", "host", "port", "tls", "nickname", "csrf",
+                "original_host", "original_port", "original_tls", "original_nickname", "server_password", "clear_password", "password_revision",
+                "nickserv_account", "original_nickserv_account", "nickserv_password", "clear_nickserv_password", "nickserv_revision",
+                "startup_commands", "startup_revision"}) ||
+                (form.contains("startup_commands") != form.contains("startup_revision")) ||
+                ((account == form.end()) != (originalAccount == form.end())) ||
+                (clearNickServ && (replaceNickServ || form.find("clear_nickserv_password")->second != "1")) ||
+                (editNickServ && (account == form.end() || !form.contains("nickserv_revision"))) ||
+                (clear && (replace || form.find("clear_password")->second != "1")) ||
+                ((replace || clear) && !form.contains("password_revision")) ||
+                (originals != 0 && originals != 4) ||
+                (form.contains("original_tls") && form.find("original_tls")->second != "0" && form.find("original_tls")->second != "1") ||
+                request.form_.count("server") != 1 || request.form_.count("host") != 1 ||
+                request.form_.count("port") != 1 || request.form_.count("nickname") != 1 || request.form_.count("csrf") != 1 ||
+                (request.form_.contains("tls") && request.form_.find("tls")->second != "1"))
+            {
+                feedbackResponse(response, templates, 400, "Provide one server, host, port, TLS choice and nickname.", "/servers", "Servers"); return true;
+            }
+            if(request.form_.find("csrf")->second != context.csrfToken())
+            {
+                feedbackResponse(response, templates, 403, "The server form has expired. Refresh and try again."); return true;
+            }
+            try
+            {
+                std::optional<User::ConnectionSettings> original;
+                if(originals) original = User::ConnectionSettings{form.find("original_host")->second, form.find("original_port")->second,
+                    form.find("original_tls")->second == "1", form.find("original_nickname")->second};
+                std::optional<User::PasswordEdit> passwordEdit;
+                if(replace || clear) passwordEdit = User::PasswordEdit{replace ? password->second : "", form.find("password_revision")->second};
+                std::optional<User::NickServEdit> nickServ;
+                if(editNickServ)
+                {
+                    nickServ = User::NickServEdit{account->second, form.find("nickserv_revision")->second, std::nullopt};
+                    if(clearNickServ || replaceNickServ) nickServ->password = replaceNickServ ? secret->second : "";
+                }
+                std::optional<User::StartupCommandsEdit> startup;
+                if(form.contains("startup_commands"))
+                {
+                    StartupCommands commands(form.find("startup_commands")->second);
+                    const auto &originalRevision = form.find("startup_revision")->second;
+                    if(commands.revision() != originalRevision)
+                        startup = User::StartupCommandsEdit{std::move(commands), originalRevision};
+                }
+                if(!Users::instance().user(context.userId())->editServer(form.find("server")->second,
+                    {form.find("host")->second, form.find("port")->second, form.contains("tls"), form.find("nickname")->second},
+                    std::move(original), std::move(passwordEdit), std::move(nickServ), std::move(startup)))
+                {
+                    feedbackResponse(response, templates, 409, "Another edit changed the same connection setting. Open the current settings before applying your change.", "/servers", "Servers");
+                    return true;
+                }
+                redirect(response, templates, "/servers");
+            }
+            catch(const std::out_of_range &)
+            { feedbackResponse(response, templates, 404, "Server not found.", "/servers", "Servers"); }
+            catch(const StartupCommandError &error)
+            { feedbackResponse(response, templates, 400, error.what(), "/servers", "Servers"); }
+            catch(const std::invalid_argument &)
+            { feedbackResponse(response, templates, 400, "Check the host, port and nickname. A server password must be valid UTF-8, at most 504 bytes, without control characters. NickServ fields must be UTF-8 tokens without spaces or controls and fit one IRC line.", "/servers", "Servers"); }
+            catch(const std::exception &)
+            { feedbackResponse(response, templates, 503, "The connection settings could not be saved. Try again.", "/servers", "Servers"); }
+            return true;
+        }
     }
 
     void registerServerRoutes(HttpServer &server, const WebTemplates &templates)
     {
         server.registerResourceProcessor("/servers", std::bind_front(showServers, std::cref(templates)));
+        server.registerResourceProcessor("/server/rename", std::bind_front(renameServer, std::cref(templates)));
+        server.registerResourceProcessor("/server/add", std::bind_front(addServer, std::cref(templates)));
+        server.registerResourceProcessor("/server/edit", std::bind_front(editServer, std::cref(templates)));
     }
 
     void writeServerLabel(rapidjson::Writer<rapidjson::StringBuffer> &json, const User::Server &server)
