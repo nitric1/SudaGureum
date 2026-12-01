@@ -364,19 +364,6 @@ namespace SudaGureum
             }
         }
 
-        std::string joinFormHtml(const UserContext &context, const std::string &serverName,
-            const ChannelRecord *channel = nullptr, bool retry = false)
-        {
-            std::string form = "<form method=\"post\" action=\"/join\"";
-            if(channel) form += " data-join-channel=\"" + std::to_string(channel->id_) + "\"" + (retry ? "" : " hidden");
-            form += "><input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">";
-            form += "<input type=\"hidden\" name=\"server\" value=\"" + htmlText(serverName) + "\">";
-            if(channel) form += "<input type=\"hidden\" name=\"name\" value=\"" + htmlText(channel->channel_) + "\">";
-            else form += "<p><label>Channel <input name=\"name\" autocomplete=\"off\" required></label></p>";
-            form += "<p><label>Channel key (optional) <input type=\"password\" name=\"key\" autocomplete=\"off\"></label></p>";
-            return form + "<button type=\"submit\">" + (channel ? "Retry join" : "Join") + "</button></form>";
-        }
-
         bool canLeave(const User::MembershipInfo &membership)
         {
             return membership.state_ == User::MembershipInfo::Joined || membership.state_ == User::MembershipInfo::Joining ||
@@ -414,16 +401,31 @@ namespace SudaGureum
             if(server.label_ != server.displayName_) { json.Key("label"); json.String(server.label_); }
         }
 
-        std::string channelListRowHtml(const UserContext &context, const User::Server &server,
+        TemplateData serverIdentityData(const User::Server &server, const UserContext &context)
+        {
+            TemplateData view("server_key", server.name_);
+            view.set("server_label", server.label_);
+            view.set("csrf", context.csrfToken());
+            return view;
+        }
+
+        TemplateData channelRowData(const UserContext &context, const User::Server &server,
             const ChannelRecord &channel, int64_t unread, const User::MembershipInfo &membership)
         {
-            const auto id = std::to_string(channel.id_);
-            const auto count = std::to_string(unread);
-            return "<li data-channel-id=\"" + id + "\"><a href=\"" + historyUrl(channel.id_) + "\">" +
-                serverLabelHtml(server) + " / " + htmlText(channel.channel_) + "</a>"
-                " <span data-unread-channel=\"" + id + "\" data-count=\"" + count + "\">Unread: " + count + "</span>"
-                " <span data-membership-channel=\"" + id + "\">" + htmlText(membershipStatusText(membership)) + "</span>" +
-                joinFormHtml(context, server.name_, &channel, membership.state_ == User::MembershipInfo::Refused) + "</li>";
+            auto view = serverIdentityData(server, context);
+            view.set("channel_id", std::to_string(channel.id_));
+            view.set("channel_name", channel.channel_);
+            view.set("history_url", historyUrl(channel.id_));
+            view.set("unread", std::to_string(unread));
+            view.set("membership_status", membershipStatusText(membership));
+            view.set("join_retry", membership.state_ == User::MembershipInfo::Refused);
+            return view;
+        }
+
+        std::string channelListRowHtml(const UserContext &context, const User::Server &server,
+            const ChannelRecord &channel, int64_t unread, const User::MembershipInfo &membership, const WebTemplates &templates)
+        {
+            return templates.render("channel_row", channelRowData(context, server, channel, unread, membership));
         }
 
         std::string unreadListRowHtml(const User::Server &server, const ChannelRecord &channel, int64_t unread)
@@ -568,7 +570,7 @@ namespace SudaGureum
         }
 
         void writeUnreadSnapshot(rapidjson::Writer<rapidjson::StringBuffer> &json, User &user,
-            const UserContext &context, const UnreadSnapshot &snapshot, int64_t knownThrough)
+            const UserContext &context, const UnreadSnapshot &snapshot, int64_t knownThrough, const WebTemplates &templates)
         {
             const auto servers = user.servers();
             std::unordered_map<int64_t, std::pair<const User::Server *, const ChannelRecord *>> catalog;
@@ -592,20 +594,12 @@ namespace SudaGureum
                     json.Key("join_retry"); json.Bool(membership.state_ == User::MembershipInfo::Refused);
                     if(unread.channelId_ > knownThrough)
                     {
-                        json.Key("row_html"); json.String(channelListRowHtml(context, *server, *channel, unread.count_, membership));
+                        json.Key("row_html"); json.String(channelListRowHtml(context, *server, *channel, unread.count_, membership, templates));
                     }
                 }
                 json.EndObject();
             }
             json.EndArray();
-        }
-
-        TemplateData serverIdentityData(const User::Server &server, const UserContext &context)
-        {
-            TemplateData view("server_key", server.name_);
-            view.set("server_label", server.label_);
-            view.set("csrf", context.csrfToken());
-            return view;
         }
 
         std::string serverJoinHtml(const User::Server &server, const UserContext &context, const WebTemplates &templates)
@@ -680,26 +674,26 @@ namespace SudaGureum
             json.EndArray();
         }
 
-        std::string channelListHtml(User &user, const UserContext &context, const WebTemplates &templates)
+        TemplateData channelListData(User &user, const UserContext &context)
         {
-            std::string rows;
-            std::string joins;
+            TemplateData view("user_id", context.userId());
+            view.set("unread_scope", context.unreadScope());
+            TemplateData rows(TemplateData::type::list), joins(TemplateData::type::list);
             const auto snapshot = user.archive().unreadCounts();
+            view.set("unread_revision", std::to_string(snapshot.revision_));
             for(const auto &server : user.servers())
             {
                 for(const auto &channel : server.catalog_.channels_)
                 {
                     const auto unread = std::ranges::find(snapshot.channels_, channel.id_, &ChannelUnread::channelId_);
-                    rows += channelListRowHtml(context, server, channel, unread == snapshot.channels_.end() ? 0 : unread->count_,
-                        user.membershipInfo(server.name_, channel.channel_));
+                    rows.push_back(channelRowData(context, server, channel, unread == snapshot.channels_.end() ? 0 : unread->count_,
+                        user.membershipInfo(server.name_, channel.channel_)));
                 }
-                joins += serverJoinHtml(server, context, templates);
+                joins.push_back(serverIdentityData(server, context));
             }
-            return "<p><a href=\"/servers\">Servers</a> / <a href=\"/unread-channels\">Unread channels</a> / <a href=\"/mentions\">Unread mentions</a></p>"
-                "<section aria-label=\"Channels\"><h2>Channels</h2><ul id=\"channel-list\" data-unread-revision=\"" +
-                std::to_string(snapshot.revision_) + "\" data-unread-scope=\"" + htmlText(context.unreadScope()) + "\">" +
-                rows + "</ul><div id=\"server-joins\">" + joins + "</div>" +
-                "</section><script src=\"/live.js\" defer></script><script src=\"/channels.js\" defer></script>";
+            view.set("channels", rows);
+            view.set("server_joins", joins);
+            return view;
         }
 
         TemplateData serverRowData(const User::Server &server, const UserContext &context)
@@ -809,7 +803,7 @@ namespace SudaGureum
                 serverLabelHtml(server) + " / " + htmlText(channel) + "</h2>"
                 "<p><a href=\"" + htmlText(latestUrl) + "\">Refresh to latest</a></p>"
                 "<form id=\"sign-out\" method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>";
-            body += channelListHtml(*user, context, templates);
+            body += templates.render("channel_list", channelListData(*user, context));
             const auto membership = user->membershipInfo(server.name_, channel);
             body += "<p id=\"membership-status\" role=\"status\">" +
                 htmlText(membershipStatusText(membership)) + "</p>";
@@ -1399,11 +1393,10 @@ namespace SudaGureum
                 }
                 if(!request.queries_.empty())
                 {
-                    webResponse(response, templates, 400, "<p>This channel list link is invalid.</p>"); return true;
+                    feedbackResponse(response, templates, 400, "This channel list link is invalid."); return true;
                 }
                 auto user = Users::instance().user(context.userId());
-                webResponse(response, templates, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>" +
-                    channelListHtml(*user, context, templates) + "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>");
+                templateResponse(response, templates, 200, "channels", channelListData(*user, context));
                 response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self';"
                     " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
                 return true;
@@ -1495,7 +1488,7 @@ namespace SudaGureum
                     rapidjson::StringBuffer buffer;
                     rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
                     json.StartObject();
-                    writeUnreadSnapshot(json, *user, context, snapshot, knownThrough);
+                    writeUnreadSnapshot(json, *user, context, snapshot, knownThrough, templates);
                     writeServerNames(json, *user, context, templates, knownServers, settings != request.queries_.end());
                     json.Key("error"); json.String(""); json.EndObject();
                     responseHeaders(response, 200, "application/json; charset=UTF-8");
@@ -1752,7 +1745,7 @@ namespace SudaGureum
                     rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
                     json.StartObject();
                     json.Key("channel"); json.String(std::to_string(conversation->channel_.id_));
-                    writeUnreadSnapshot(json, *user, context, user->archive().unreadCounts(), knownThrough);
+                    writeUnreadSnapshot(json, *user, context, user->archive().unreadCounts(), knownThrough, templates);
                     writeServerNames(json, *user, context, templates, knownServers);
                     json.Key("topic"); writeTopic(json, user->topicInfo(server.name_, channel));
                     json.Key("messages"); json.StartArray();

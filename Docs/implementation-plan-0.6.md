@@ -46,7 +46,7 @@ Move each view with its form actions, empty and error states, and any HTML fragm
 
 Check full pages and direct HTTPS update responses, including cases where a known row is omitted. Run the relevant browser fixture with a live update while a form has focus. Keep structured WSS messages under the existing [conversation contract](conversation-api.md).
 
-**Status: In progress.** The Servers page, connection editor and join controls use deployed Mustache templates. Initial rows and HTTPS settings fragments share the same partials and raw view data; saved passwords remain outside template data. The Release build and profile, password, concurrent retry and connection-status fixtures passed with Chrome, including retained focus and unsaved form values during live updates. Channels, unread channels and mentions remain to be extracted.
+**Status: In progress.** Servers and Channels use deployed Mustache templates. Channel navigation in history shares the list and row partials with the Channels page; initial rows and HTTPS fragments use the same raw view data. Saved passwords remain outside template data. The Release build and profile, password, concurrent retry and connection-status fixtures passed with Chrome, including retained focus and unsaved form values during live updates. Channel routing, keyed joins and leave/rejoin fixtures also passed with Chrome, covering shared history navigation and known-row omission. Unread channels and mentions remain to be extracted.
 
 ## Stage 4. Extract history and verify the deployed application
 

@@ -5,6 +5,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import tempfile
@@ -82,6 +83,19 @@ def routing_case(executable, directory, certs):
             check(status == 200 and "#private" not in listing, "List leaked unrelated channel")
             for channel in (first, other, left):
                 check(f'href="/history?channel={channel}"' in listing, "Missing channel link")
+            snapshot = response_json(cookie, "/unread")
+            history = request(path=f"/history?channel={other}", cookie=cookie)[2]
+            compact = lambda text: re.sub(r">\s+<", "><", text).strip()
+            for row in snapshot["channels"]:
+                if int(row["channel"]) not in (first, other, left):
+                    check("row_html" not in row, "Unknown server received a rendered channel row")
+                    continue
+                fragment = row["row_html"]
+                check(compact(fragment) in compact(listing) and compact(fragment) in compact(history),
+                      "Channel update row differs from the list or history navigation")
+                check(f'name="csrf" value="{token}"' in fragment, "Channel fragment lost the session token")
+            known = response_json(cookie, f"/unread?known_through={left}")
+            check(all("row_html" not in row for row in known["channels"]), "Known channel rows were returned")
 
             def outcome(channel):
                 return response_json(cookie, f"/submission?id={identifier}&channel={channel}")
