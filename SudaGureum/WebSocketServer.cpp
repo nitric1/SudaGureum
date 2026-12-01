@@ -136,6 +136,7 @@ namespace SudaGureum
     {
         if(stopped_ || closing_) return;
         closing_ = true;
+        clearControl();
         std::vector<uint8_t> data = payload;
         if(data.empty()) data = {uint8_t(code >> 8), uint8_t(code)};
         queue(WebSocketFrameOpcode::Close, std::move(data));
@@ -657,10 +658,11 @@ namespace SudaGureum
         const auto servers = user_->servers();
         const auto found = servers.find(server_);
         const auto client = found == servers.end() ? nullptr : found->ircClient_.lock();
-        if(!client || client->connectionInfo().state_ != IrcClient::ConnectionInfo::Connected)
+        const auto connection = client ? client->connectionInfo() : IrcClient::ConnectionInfo{};
+        if(!client || connection.state_ != IrcClient::ConnectionInfo::Connected)
         { error(request, "unavailable"); return; }
         auto scope = std::make_shared<IrcClient::ControlScope>();
-        scope->attempt_ = client->connectionInfo().attempt_; scope->command_ = command; scope->argument_ = value(argument);
+        scope->attempt_ = connection.attempt_; scope->command_ = command; scope->argument_ = value(argument);
         scope->accepted_ = Whois::Clock::now();
         const auto weakScope = std::weak_ptr<IrcClient::ControlScope>(scope);
         const auto weakUser = std::weak_ptr<User>(user_);

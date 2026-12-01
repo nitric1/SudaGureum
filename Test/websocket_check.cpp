@@ -239,7 +239,7 @@ namespace SudaGureum
             }
             // Fixed control feedback must complete a live same-view request after
             // attempt loss, even when its result was queued behind a held frame.
-            for(int invalidation = 0; invalidation < 3; ++invalidation)
+            for(int invalidation = 0; invalidation < 4; ++invalidation)
             {
                 auto queued = connect();
                 auto control = std::make_shared<WebSocketConnection::ControlDelivery>();
@@ -253,6 +253,11 @@ namespace SudaGureum
                 attemptCurrent = false;
                 if(invalidation == 1) queued.connection->clearConversation();
                 else if(invalidation == 2) { UserSessions::instance().remove(queued.session.sessionKey_); poll(); }
+                else if(invalidation == 3)
+                {
+                    queued.connection->close(1000);
+                    check(!control->scope_->current_, "WebSocket Close left queued IRC control authorized");
+                }
                 while(queued.socket->write && !queued.socket->aborted) { queued.socket->release(); poll(); }
                 if(!invalidation)
                 {
@@ -261,7 +266,8 @@ namespace SudaGureum
                         std::string_view(result["data"]["state"].GetString()) == "unconfirmed",
                         "IRC attempt loss stranded a live control request or released false confirmation");
                 }
-                else check(queued.socket->frames.size() == 1, "Control result escaped view replacement or revocation");
+                else check(queued.socket->frames.size() == (invalidation == 3 ? 2 : 1),
+                    "Control result escaped view replacement, Close or revocation");
                 queued.connection->stop(); poll();
             }
             // A private result held behind an ordinary snapshot must be checked

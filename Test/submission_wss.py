@@ -128,15 +128,26 @@ def feedback(executable, directory, certs):
     print("PASS: WSS IRC refusal and indeterminate result preserve exact text without replay")
 
 
-def actions(executable, directory, certs, echo):
-    with closing(SendingIrc(echo=echo)) as irc:
+class ActionIrc(SendingIrc):
+    def __init__(self, echo, rewrite):
+        self.rewrite = rewrite
+        super().__init__(echo=echo)
+
+    def send(self, conn, data):
+        if self.rewrite and self.names.get(conn) == "Collector" and data.startswith(b":Collector!") and b" PRIVMSG " in data and data.endswith(b"\x01\r\n"):
+            data = data[:-3] + b"\r\n"  # Supported semantic equivalent, not a body rewrite.
+        super().send(conn, data)
+
+
+def actions(executable, directory, certs, echo, rewrite=False):
+    with closing(ActionIrc(echo, rewrite)) as irc:
         values = prepare(executable, directory, irc, certs, "#send")
         archive = Path(values["data_path"]) / "Archive.db"
         with web_server(executable, directory, irc, values) as conn, closing(Peer(irc, "#send")) as peer:
             cookie = login(values)
             client = Client(BASE, cookie, CONTEXT)
             server, channel = catalog(client)
-            identifier, body = uuid.uuid4().hex, "waves  hello 한별"
+            identifier, body = uuid.uuid4().hex, "  waves  hello 한별"
             canonical = "\x01ACTION " + body + "\x01"
             try:
                 client.send_request("lost-action", "submission.action", params=dict(server=server, channel=channel, id=identifier, text=body))
@@ -170,7 +181,11 @@ def actions(executable, directory, certs, echo):
                     check(db.execute("SELECT count(*) FROM OutgoingSubmission").fetchone() == (2,), "Invalid actions reserved rows")
                     check(db.execute("SELECT count(*) FROM Log WHERE message=?", (canonical,)).fetchone() == (1,), "Echo duplicated ACTION history")
                 status, _, page = request(path="/history?channel=" + channel, cookie=cookie)
-                check(status == 200 and "* Collector waves  hello" in page, "Reloaded ACTION not rendered")
+                check(status == 200 and "* Collector " + body in page, "Reloaded ACTION not rendered")
+                irc.send(conn, b":Collector!test@localhost PRIVMSG #send :\x01ACTION different body\r\n")
+                ping(irc, conn, "Collector", "different-action-body")
+                with closing(sqlite3.connect(archive)) as db:
+                    check(db.execute("SELECT count(*) FROM Log WHERE message=?", ("\x01ACTION different body",)).fetchone() == (1,), "Different action body was guessed as an echo")
             finally:
                 client.dispose()
         # A normal restart keeps the canonical reservation and does not send again.
@@ -178,7 +193,7 @@ def actions(executable, directory, certs, echo):
             with closing(Client(BASE, login(values), CONTEXT)) as current:
                 check(current.get_submission(server, channel, identifier)["data"]["text"] == canonical, "Restart lost ACTION payload")
                 check(not irc.wire_messages(), "Restart replayed an ACTION")
-    print("PASS: typed ACTION UTF-8 limits, raw delimiter rejection, lost-result lookup, one wire/history row and restart", echo)
+    print("PASS: typed ACTION UTF-8 limits, raw delimiter rejection, lost-result lookup, one wire/history row and restart", echo, rewrite)
 
 
 def main():
@@ -197,6 +212,9 @@ def main():
             directory = root / ("actions-" + str(echo))
             directory.mkdir()
             actions(args.executable.resolve(), directory, root, echo)
+        directory = root / "rewritten-action"
+        directory.mkdir()
+        actions(args.executable.resolve(), directory, root, True, True)
 
 
 if __name__ == "__main__":

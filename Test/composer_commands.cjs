@@ -30,7 +30,33 @@ const fixture = async (command, ...args) => {
       await expect(draft).toHaveValue(text);
     }
     assert.deepEqual(await fixture('frames'), initial, 'Invalid composer command reached IRC');
-    await submit('//nick Alice'); await expect(draft).toHaveValue('');
+    await submit('//nick Alice'); await expect(status).toContainText('Action refused');
+    await draft.fill('replacement'); await page.locator('#recover-attempt').click();
+    await expect(draft).toHaveValue('//nick Alice'); await send.click();
+    await expect(status).toContainText('Action refused');
+    await page.reload(); await expect(send).toBeEnabled();
+    await draft.fill('another replacement'); await page.locator('[data-recover-id]').first().click();
+    await expect(draft).toHaveValue('//nick Alice');
+    const apiId = await page.evaluate(async () => {
+      const form = document.getElementById('composer'), id = crypto.randomUUID().replaceAll('-', '');
+      await window.SudaLive.request('submission.send', {server: form.dataset.server, channel: form.elements.channel.value, id, text: '/nick APILiteral'});
+      return id;
+    });
+    const apiRecovery = page.locator('#updated-attempts > div').filter({hasText: '//nick APILiteral'});
+    await expect(apiRecovery).toBeVisible(); await apiRecovery.getByRole('button').click();
+    await expect(draft).toHaveValue('//nick APILiteral'); await send.click();
+    await expect(status).toContainText('Action refused');
+    // Older persisted pending attempts have no operation field and stay literal during lookup recovery.
+    await page.evaluate(id => {
+      const key = 'SudaGureumDraft:' + document.getElementById('composer').dataset.scope;
+      const saved = JSON.parse(sessionStorage.getItem(key));
+      saved.pending = {id, text: '/nick APILiteral', revision: saved.revision};
+      saved.draft = '/nick APILiteral'; sessionStorage.setItem(key, JSON.stringify(saved));
+    }, apiId);
+    await page.reload(); await expect(send).toBeEnabled();
+    await expect(draft).toHaveValue('//nick APILiteral');
+    await send.click(); await expect(status).toContainText('Action refused');
+    await page.locator('#recover-attempt').click(); await expect(draft).toHaveValue('//nick APILiteral');
     await submit('an embedded /nick stays text'); await expect(draft).toHaveValue('');
     await submit('/away Back after  lunch'); await expect(status).toHaveText('IRC confirmed away status.');
     await expect(draft).toHaveValue('');
@@ -52,19 +78,28 @@ const fixture = async (command, ...args) => {
     await fixture('reconnected');
     await draft.fill('after IRC recovery'); await expect(send).toBeEnabled(); await send.click();
     await expect(draft).toHaveValue('');
+    await submit('/nick Held'); await fixture('pending-control');
+    await page.evaluate(() => { window.socketProbe.outage = true; window.socketProbe.connections.at(-1).close(); });
+    await expect(status).toContainText(/command unconfirmed/i); await expect(draft).toHaveValue('/nick Held');
+    await fixture('release');
+    await page.evaluate(() => { window.socketProbe.outage = false; });
+    await expect(send).toBeEnabled(); await expect(draft).toHaveValue('/nick Held');
     const frames = await fixture('frames');
-    for (const line of ['PRIVMSG #send :/nick Alice', 'PRIVMSG #send :an embedded /nick stays text',
+    for (const line of ['PRIVMSG #send :an embedded /nick stays text',
                         'PRIVMSG #send :send under original', 'PRIVMSG #send :after IRC recovery'])
       assert.equal(frames.filter(value => value === line).length, 1, line);
-    assert.equal(frames.filter(value => value === 'NICK :Held').length, 2, 'Control replayed on reconnect');
+    assert.equal(frames.filter(value => value === 'NICK :Held').length, 3, 'Control replayed on reconnect');
+    assert.equal(frames.filter(line => line === 'PRIVMSG #send :/nick Alice').length, 2);
+    assert.equal(frames.filter(line => line === 'PRIVMSG #send :/nick APILiteral').length, 3);
+    assert.ok(!frames.includes('NICK :Alice') && !frames.includes('NICK :APILiteral'), 'Recovered chat became a command');
     const row = text => page.locator('#history-messages tbody tr').filter({hasText: text});
     for (const echo of [false, true]) {
       await fixture('echo', echo);
       const body = echo ? 'waves with echo' : 'waves without echo';
       await submit('/me ' + body); await expect(draft).toHaveValue('');
-      await expect(row('* Collector ' + body)).toHaveCount(1);
+      await expect(row('* Held ' + body)).toHaveCount(1);
       await page.reload(); await expect(send).toBeEnabled();
-      await expect(row('* Collector ' + body)).toHaveCount(1);
+      await expect(row('* Held ' + body)).toHaveCount(1);
     }
     await fixture('echo', true);
     const beforeInvalid = await fixture('frames');
@@ -83,7 +118,7 @@ const fixture = async (command, ...args) => {
     await page.evaluate(() => { window.socketProbe.outage = true; window.socketProbe.connections.at(-1).close(); });
     await expect(status).toContainText(/outcome unknown/i); await expect(draft).toHaveValue('/me lost reply');
     await page.reload(); await expect(send).toBeEnabled(); await expect(draft).toHaveValue('');
-    await expect(row('* Collector lost reply')).toHaveCount(1);
+    await expect(row('* Held lost reply')).toHaveCount(1);
     await submit('/me refused action'); await expect(status).toContainText('Action refused');
     await expect(draft).toHaveValue('/me refused action');
     await draft.fill('other draft'); await page.locator('#recover-attempt').click();
@@ -91,7 +126,22 @@ const fixture = async (command, ...args) => {
     await page.reload(); await expect(send).toBeEnabled();
     await expect(page.getByRole('region', {name: 'Send attempts', exact: true})).toContainText('/me refused action');
     await draft.fill('another draft');
+    const restoration = await holdSocketFrame(page, 'submission.get');
+    await page.locator('[data-recover-id]').first().click(); await restoration.ready();
+    await draft.fill('newer edit during recovery'); await restoration.release();
+    await expect(draft).toHaveValue('newer edit during recovery');
     await page.locator('[data-recover-id]').first().click(); await expect(draft).toHaveValue('/me refused action');
+    const leadingId = await page.evaluate(async () => {
+      const form = document.getElementById('composer'), id = crypto.randomUUID().replaceAll('-', '');
+      await window.SudaLive.request('submission.action', {server: form.dataset.server, channel: form.elements.channel.value, id, text: '  refused action'});
+      return id;
+    });
+    await page.reload(); await expect(send).toBeEnabled();
+    await page.locator('[data-recover-id="' + leadingId + '"]').first().click();
+    await expect(draft).toHaveValue('/me   refused action'); await send.click();
+    await expect(status).toContainText('Action refused');
+    const leadingFrames = await fixture('frames');
+    assert.equal(leadingFrames.filter(line => line === 'PRIVMSG #send :\x01ACTION   refused action\x01').length, 2, 'Recovery stripped ACTION leading spaces');
     const afterActions = await fixture('frames');
     for (const body of ['waves with echo', 'waves without echo', 'newer edit', 'lost reply'])
       assert.equal(afterActions.filter(line => line === 'PRIVMSG #send :\x01ACTION ' + body + '\x01').length, 1, 'ACTION replayed: ' + body);

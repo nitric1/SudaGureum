@@ -4,6 +4,7 @@
 
 #include "Configure.h"
 #include "DB.h"
+#include "IrcParser.h"
 #include "Default.h"
 #include "User.h"
 #include "Utility.h"
@@ -224,7 +225,11 @@ namespace SudaGureum
     EchoMatch Archive::reconcileEcho(const std::string &serverName, const std::string &channel,
         const std::string &attempt, const std::string &text)
     {
-        auto result = ArchiveDB::instance().reconcileEcho(userId_, serverName, channel, attempt, text);
+        // Treat only the already-supported ACTION spelling/framing variants as
+        // equivalent. The body, destination, attempt and reservation remain exact.
+        const auto action = ircActionText(text);
+        const auto canonical = action ? "\x01" "ACTION" + std::string(*action) + "\x01" : text;
+        auto result = ArchiveDB::instance().reconcileEcho(userId_, serverName, channel, attempt, canonical);
         if(result.insertedId_) publish(serverName, channel);
         return result;
     }

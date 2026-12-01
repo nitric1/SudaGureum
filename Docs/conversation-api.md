@@ -513,3 +513,42 @@ as `/me body` for recovery display and never resubmits. Failed/unknown action re
 that editable input. Plain slash-prefixed recovery text is escaped for composer editing,
 while pending older plain attempts keep their original operation semantics. A successful
 result clears only the submitted draft revision; a newer edit remains untouched.
+
+### Retired controls and transport loss
+
+Closing a WebSocket invalidates queued controls immediately, including while its close
+frame waits behind another write. Readiness and the accepted IRC attempt come from one
+connection snapshot. Both IRC queue scans preserve a pending chat response barrier.
+
+Retain at most 32 retired control evidence records per attempt. An uncertain nickname
+request records its target and recipient; unrelated nickname targets remain usable. A
+matching startup target or indistinguishable retired retry returns `unconfirmed` without
+another IRC write. Capacity exhaustion also refuses before writing. A fresh connection
+starts with no retired evidence. AWAY set (`306`) and clear (`305`) have separate positive
+evidence, so an uncertain set still permits a confirmed clear. Shared `461 AWAY` or
+`FAIL AWAY` refusals require no competing startup or retired AWAY request unless an exact
+control label attributes them. A unique plain `FAIL AWAY` is an explicit refusal.
+
+On labeled connections, an exact labeled own NICK confirms directly. A separate matching
+ACK (or labeled batch terminator) can accompany an untagged authoritative own NICK; both
+pieces are required. ACK alone, a retired label or an unrelated event never confirms.
+The eight-second deadline applies before accepting either piece or completing a batch.
+
+If WSS disappears during a control, the browser immediately shows command uncertainty,
+keeps its draft, and reconnects without replaying the command. Recovery of slash-prefixed
+chat always restores literal composer intent through `//`, including failed escaped sends,
+plain API sends and older pending attempts without an operation field.
+
+### Exact ACTION and draft recovery
+
+ACTION body bytes after the single composer command separator are retained, including
+leading and internal spaces. A delayed recovery lookup applies only while the view and
+draft revision that requested it remain current. An untouched pending plain draft with
+no recorded operation is normalized to literal composer text when retained after lookup;
+newer edits are never changed. New attempts always save their operation explicitly.
+
+Own echoes may use a case-insensitive ACTION command or omit the final SOH, as supported
+by the existing ACTION parser. Only these valid spelling/framing variants normalize to
+the same canonical payload for echo reconciliation. The body remains byte-exact, and the
+account, server, destination, active attempt and reserved send order retain their existing
+guards. Different, malformed or rewritten bodies are not guessed as earlier submissions.

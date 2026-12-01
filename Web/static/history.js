@@ -49,7 +49,7 @@
   const parseComposer = text => {
     if (!text.startsWith('/')) return {operation: 'submission.send', payload: text};
     if (text.startsWith('//')) return {operation: 'submission.send', payload: text.slice(1)};
-    const match = /^\/([^ ]+)(?: +(.*))?$/.exec(text);
+    const match = /^\/([^ ]+)(?: (.*))?$/.exec(text);
     if (!match) throw new Error('Enter a supported command or use // for a literal slash.');
     const command = match[1].replace(/[A-Z]/g, c => c.toLowerCase()), argument = match[2] || '';
     if (command === 'me') return {operation: 'submission.action', payload: argument};
@@ -59,8 +59,9 @@
       return {operation: 'irc.away', reason: argument};
     }
     if (command !== 'nick') throw new Error('Unknown command. Use // to send a literal slash.');
-    if (!validNick(argument)) throw new Error('Enter one valid nickname within the IRC byte limit.');
-    return {operation: 'irc.nick', nickname: argument};
+    const nicknames = argument.split(' ').filter(Boolean);
+    if (nicknames.length !== 1 || !validNick(nicknames[0])) throw new Error('Enter one valid nickname within the IRC byte limit.');
+    return {operation: 'irc.nick', nickname: nicknames[0]};
   };
   const validSend = (text, action) => text && !/[\0\r\n\x01]/.test(text) &&
     new TextEncoder().encode('PRIVMSG ' + form.dataset.target + ' :' + text + '\r\n').length + (action ? 9 : 0) <= 512;
@@ -193,6 +194,10 @@
     registerOutcomes(item);
   };
   const retainAttempt = attempt => {
+    if (!attempt.operation && revision === attempt.revision && draft.value === attempt.text) {
+      const literal = recoverText(attempt.text);
+      if (literal !== draft.value) { draft.value = literal; ++revision; save(); }
+    }
     lastAttempt = attempt;
     const recover = document.getElementById('recover-attempt');
     recover.hidden = false;
@@ -218,9 +223,10 @@
   document.querySelectorAll('[data-recover-id]').forEach(button => {
     recoveries.add(button.dataset.recoverId);
     button.addEventListener('click', async () => {
+      const restoringRevision = revision, restoringSelection = selection;
       try {
         const result = await window.SudaLive.request('submission.get', {server: form.dataset.server, channel, id: button.dataset.recoverId});
-        if (stopped) return;
+        if (stopped || revision !== restoringRevision || selection !== restoringSelection) return;
         draft.value = recoverText(result.text); ++revision; save(); draft.focus();
       } catch (error) { show(error.message); }
     });
@@ -390,6 +396,7 @@
   });
   document.addEventListener('sudagureum:disconnected', () => {
     beginRecovery();
+    if (controlPosting) show('Command unconfirmed. Keep your draft; it will not be replayed.');
     available = false; serverReady = false; selection = null; updateSend(); liveCaughtUp = false;
     availability.textContent = 'Connection status unavailable. Your draft remains editable.';
     if (pending) show(unknown + '. The submitted text is retained.');

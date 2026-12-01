@@ -121,11 +121,87 @@ namespace SudaGureum
             std::cout << "PASS: queued interactive control scope revalidation and IRC-only attempt loss\n";
         }
 
+        static void controlBarrier(IrcClientPool &pool)
+        {
+            auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 997));
+            client->attempt_ = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");
+            auto socket = std::make_shared<ControlledSocket>(); client->attempt_->socket_ = socket;
+            client->attempt_->registered_ = true; client->closed_ = false; client->nickname_ = "Collector";
+            client->sendMessage(IrcMessage("PING", {"held"}));
+            auto stale = std::make_shared<IrcClient::PendingWrite>();
+            stale->whois_ = std::make_shared<IrcClient::WhoisScope>();
+            stale->whois_->current_ = false; client->bufferToWrite_.push_back(stale);
+            auto scope = std::make_shared<IrcClient::ControlScope>();
+            scope->attempt_ = client->attempt_->echoScope_; scope->command_ = "NICK"; scope->argument_ = "AfterBarrier";
+            scope->accepted_ = Whois::Clock::now(); scope->valid_ = [] { return true; };
+            client->requestControl(scope, [](const auto &) {});
+            client->awaitingResponse_ = std::make_shared<IrcClient::PendingWrite>();
+            client->awaitingResponse_->callback_ = [](auto, const auto &, const auto &) {};
+            socket->complete();
+            check(socket->writes_ == 1 && client->bufferToWrite_.size() == 1,
+                "Rescan dispatched control past stale WHOIS inside a send response barrier");
+            client->finishResponseWindow(false);
+            check(socket->writes_ == 2 && socket->write_ == "NICK :AfterBarrier\r\n", "Response barrier did not release control");
+            client->forceClose();
+            std::cout << "PASS: stale WHOIS rescan retains the interactive control response barrier\n";
+        }
+
+        static void controlAttribution(IrcClientPool &pool)
+        {
+            auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 996));
+            client->attempt_ = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");
+            auto socket = std::make_shared<ControlledSocket>(); client->attempt_->socket_ = socket;
+            auto attempt = client->attempt_;
+            attempt->registered_ = true; client->closed_ = false; client->nickname_ = "Collector";
+            std::string state;
+            auto request = [&](std::string command, std::string argument)
+            {
+                auto scope = std::make_shared<IrcClient::ControlScope>();
+                scope->attempt_ = attempt->echoScope_; scope->command_ = command; scope->argument_ = argument;
+                scope->accepted_ = Whois::Clock::now(); scope->valid_ = [] { return true; }; state.clear();
+                client->requestControl(scope, [&](std::string result) { state = result; });
+            };
+            attempt->startupCommands_ = StartupCommands("NICK Startup"); attempt->startupWritten_ = 1;
+            request("NICK", "Fresh"); socket->complete();
+            client->procMessage(IrcMessage("Collector!u@h", "NICK", {"Fresh"}));
+            check(state == "confirmed", "An unrelated startup NICK disabled live confirmation");
+            request("NICK", "Startup");
+            check(state == "unconfirmed" && !socket->writeCallback_, "Ambiguous startup nickname reached IRC");
+            attempt->startupCommands_ = StartupCommands(); attempt->startupWritten_ = 0;
+            request("AWAY", "lunch"); socket->complete(); client->finishControl("unconfirmed");
+            const auto writes = socket->writes_;
+            request("AWAY", "dinner");
+            check(state == "unconfirmed" && socket->writes_ == writes, "Indistinguishable away-set retry reached IRC");
+            request("AWAY", ""); socket->complete();
+            client->procMessage(IrcMessage("local", "301", {"Fresh", "Peer", "private-away-detail"}));
+            client->procMessage(IrcMessage("local", "306", {"Fresh", "late set"}));
+            client->procMessage(IrcMessage("local", "461", {"Fresh", "AWAY", "old shared error"}));
+            client->procMessage(IrcMessage("local", "FAIL", {"AWAY", "REFUSED", "old shared refusal"}));
+            check(state.empty(), "Private/late set/shared refusal completed the new away clear");
+            client->procMessage(IrcMessage("local", "305", {"Fresh", "clear"}));
+            check(state == "confirmed", "Timed-out away set disabled clear confirmation");
+            client->procMessage(IrcMessage("Fresh!u@h", "NICK", {"Renamed"}));
+            request("AWAY", "still ambiguous");
+            check(state == "unconfirmed" && !socket->writeCallback_, "Own rename lost retired AWAY recipient evidence");
+            attempt->retiredControls_.clear();
+            request("AWAY", "again"); socket->complete();
+            client->procMessage(IrcMessage("local", "FAIL", {"AWAY", "REFUSED", "explicit refusal"}));
+            check(state == "refused", "Unique plain FAIL AWAY was not attributed");
+            attempt->startupCommands_ = StartupCommands("AWAY startup"); attempt->startupWritten_ = 1;
+            request("AWAY", ""); socket->complete();
+            client->procMessage(IrcMessage("local", "305", {"Renamed", "clear"}));
+            check(state == "confirmed", "Opposite startup AWAY disabled clear confirmation");
+            client->forceClose();
+            std::cout << "PASS: targeted startup/retired control evidence, opposite away forms and unique/shared refusals\n";
+        }
+
         static int run()
         {
             IrcClientPool pool;
             stopDuringResolve(pool);
             queuedControl(pool);
+            controlBarrier(pool);
+            controlAttribution(pool);
             check(!Submission::validText("#send", "\x01" "ACTION body\x01") &&
                 Submission::validAction("#send", std::string(486, 'a')) &&
                 !Submission::validAction("#send", std::string(487, 'a')) &&

@@ -28,6 +28,7 @@ class CommandIrc(SendingIrc):
         self.held = []
         self.control_frames = []
         self.away = {}
+        self.silent_away = set()
         super().__init__(echo=True)
 
     def confirm(self, conn, channel):
@@ -79,15 +80,30 @@ class CommandIrc(SendingIrc):
                             self.send(conn, f"{tag}:local 433 {nick} {target} :Already in use\r\n".encode())
                         elif target in ("Held", "Silent"):
                             self.held.append((conn, target, label))
+                        elif self.labels and target in ("SplitAckFirst", "SplitEventFirst"):
+                            if target == "SplitAckFirst":
+                                self.send(conn, f"{tag}:local ACK\r\n".encode())
+                                self.rename_reply(conn, target)
+                            else:
+                                self.rename_reply(conn, target)
+                                self.send(conn, f"{tag}:local ACK\r\n".encode())
                         else:
                             self.rename_reply(conn, target, label)
                     if command == "AWAY":
                         self.control_frames.append((line, label))
                         reason = value[1:] if value.startswith(":") else value
                         self.away[conn] = reason
-                        if reason == "Refused":
+                        if reason == "SilentAway":
+                            self.silent_away.add(conn)
+                            continue
+                        if reason == "FailRefused":
+                            self.send(conn, f"{tag}:local FAIL AWAY REFUSED :Explicit refusal\r\n".encode())
+                        elif reason == "Refused":
                             self.send(conn, f"{tag}:local 461 {nick} AWAY :Refused\r\n".encode())
                         else:
+                            if not reason and conn in self.silent_away:
+                                self.send(conn, f":local 301 {nick} Peer :private WHOIS away\r\n:local 306 {nick} :late set\r\n:local 461 {nick} AWAY :old shared error\r\n:local FAIL AWAY REFUSED :old shared refusal\r\n".encode())
+                                self.silent_away.remove(conn)
                             numeric = "306" if reason else "305"
                             self.send(conn, f"{tag}:local {numeric} {nick} :Away status changed\r\n".encode())
                     if command == "JOIN":
@@ -99,7 +115,7 @@ class CommandIrc(SendingIrc):
                     elif command == "PING":
                         self.send(conn, f":local PONG local :{value.lstrip(':')}\r\n".encode())
                     elif command == "PRIVMSG":
-                        if value.endswith(" :\x01ACTION refused action\x01"):
+                        if value.endswith((" :\x01ACTION refused action\x01", " :\x01ACTION   refused action\x01", " :/nick Alice", " :/nick APILiteral")):
                             self.send(conn, f"{tag}:local 404 {nick} #send :Action refused\r\n".encode())
                             continue
                         for other in list(self.connections):
@@ -163,6 +179,19 @@ def api_case(executable, directory, labels):
                     check(other.command("irc.nick", server=server, generation="other", nickname="Overlap")["data"]["state"] == "busy", "Connection slot not shared")
                 irc.rename_reply(*irc.held.pop(0))
                 check(client.result("held")["data"]["state"] == "confirmed", "Held nickname not confirmed")
+                if labels:
+                    for target in ("SplitAckFirst", "SplitEventFirst"):
+                        check(client.command("irc.nick", **scope, nickname=target)["data"]["state"] == "confirmed", "Separate ACK/own NICK did not confirm")
+                    # A retired label cannot satisfy a new held request.
+                    old_label = irc.control_frames[-1][1]
+                    client.send_request("delayed-label", "irc.nick", params=dict(scope, nickname="Held"))
+                    eventually(lambda: bool(irc.held), "Delayed-label request absent")
+                    irc.send(conn, f"@label={old_label} :local ACK\r\n".encode())
+                    ping(irc, conn, irc.names[conn], "old-label-ignored")
+                    client.command("catalog.list")
+                    check("delayed-label" not in client.results, "Old ACK completed a newer request")
+                    irc.rename_reply(*irc.held.pop(0))
+                    check(client.result("delayed-label")["data"]["state"] == "confirmed", "New label/own event did not settle")
                 # HTTP remains literal too.
                 token = csrf(cookie)
                 _, _, plain = submit(cookie, token, "/away HTTP literal")
@@ -173,12 +202,11 @@ def api_case(executable, directory, labels):
                 server, channel = open_view(client, "timeout")
                 scope = dict(server=server, generation="timeout")
                 check(client.command("irc.nick", **scope, nickname="Silent")["data"]["state"] == "unconfirmed", "Write or silence confirmed a control")
-                # On plain IRC a later same-type response cannot settle a newer request after timeout.
-                if not labels:
-                    client.send_request("later", "irc.nick", params=dict(scope, nickname="Silent"))
-                    eventually(lambda: len(irc.held) == 2, "Later request absent")
-                    irc.rename_reply(*irc.held[0])
-                    check(client.result("later")["data"]["state"] == "unconfirmed", "Late reply attributed to newer control")
+                # Refuse indistinguishable retries before IRC, but keep fresh targets usable.
+                before = len(irc.control_frames)
+                check(client.command("irc.nick", **scope, nickname="Silent")["data"]["state"] == "unconfirmed", "Ambiguous retry accepted")
+                check(len(irc.control_frames) == before, "Ambiguous retry reached IRC")
+                check(client.command("irc.nick", **scope, nickname="Fresh")["data"]["state"] == "confirmed", "Timeout disabled an unrelated nickname")
             irc.send(conn, b"ERROR :reconnect\r\n")
             eventually(lambda: len(irc.connections) >= 2, "Reconnect absent")
             irc.wait("Collector", "JOIN :#send")
@@ -206,13 +234,17 @@ def away_case(executable, directory, labels):
                 check(client.command("irc.away", **scope, reason="")["data"]["state"] == "confirmed", "Return not confirmed")
                 check(a.control_frames[-1][0] == "AWAY", "Away clear was not parameterless")
                 check(client.command("irc.away", **scope, reason="Refused")["data"]["state"] == "refused", "Away refusal not attributed")
+                check(client.command("irc.away", **scope, reason="FailRefused")["data"]["state"] == "refused", "Explicit FAIL AWAY not attributed")
+                client.socket.settimeout(12)
+                check(client.command("irc.away", **scope, reason="SilentAway")["data"]["state"] == "unconfirmed", "Silent AWAY incorrectly confirmed")
+                check(client.command("irc.away", **scope, reason="")["data"]["state"] == "confirmed", "Late set/WHOIS/shared errors defeated a clear")
                 check(client.command("irc.away", server=second, generation="away", reason="wrong server")["error"]["code"] == "stale_scope", "Cross-server control accepted")
                 check(not b.control_frames, "Away affected the other server")
                 # Server-level controls still work from a left channel's selected history.
                 check(request("POST", "/part", dict(channel=channel, csrf=token), cookie)[0] == 303, "Leave failed")
                 a.wait("Collector", "PART #send :Leaving")
                 ping(a, conn, "Collector", "after-part")
-                check(client.command("irc.away", **scope, reason="Away after leave")["data"]["state"] == "confirmed", "Left channel disabled server command")
+                check(client.command("irc.away", **scope, reason="")["data"]["state"] == "confirmed", "Left channel disabled server command")
                 client.command("irc.away", **scope, reason="")
                 before = len(a.connections)
                 a.send(conn, b"ERROR :new away lifetime\r\n")
@@ -242,9 +274,13 @@ def browser_case(executable, directory, channel):
                         elif command == "disconnect":
                             eventually(lambda: bool(irc.held), "Control absent before disconnect")
                             irc.send(conn, b"ERROR :controlled IRC loss\r\n")
+                            irc.held.clear()
                             result = None
                         elif command == "reconnected":
                             eventually(lambda: len(irc.connections) >= 2 and irc.names.get(irc.connections[-1]) == "Collector", "IRC did not recover")
+                            result = None
+                        elif command == "pending-control":
+                            eventually(lambda: bool(irc.held), "Browser control not dispatched")
                             result = None
                         elif command == "release":
                             eventually(lambda: bool(irc.held), "Browser control not on wire")
