@@ -53,6 +53,27 @@ int main(int argc, char **argv)
         check(row.find("<em>* 닉&lt;&amp;&quot;&apos;</em>") != row.npos &&
             row.find("unsafe\" hidden></p>") != row.npos, "Empty action or successful outcome visibility changed");
 
+        TemplateData gap("gap_id", "42");
+        gap.set("stopped_at", "2026-12-01 00:00:00 UTC");
+        auto interval = templates.render("collection_gap", gap);
+        check(interval.find("Collection stopped: 2026-12-01 00:00:00 UTC. Not yet resumed. Before the first archived message.") != interval.npos,
+            "Open gap before the first message changed");
+        gap.set("uncertain", true);
+        gap.set("left_at", "2026-12-01 00:01:00 UTC");
+        gap.set("resumed_at", "2026-12-01 00:02:00 UTC");
+        TemplateData boundary("target", "/history?before=9007199254741001&channel=2\" data-probe=\"unsafe");
+        boundary.set("kind", "interruption");
+        gap.set("earlier_messages", boundary);
+        interval = templates.render("collection_gap", gap);
+        check(interval.find("The interruption time is unknown. Deliberate absence requested:") != interval.npos &&
+            interval.find("Resumed: 2026-12-01 00:02:00 UTC.") != interval.npos &&
+            interval.find("href=\"/history?before=9007199254741001&amp;channel=2&quot; data-probe=&quot;unsafe\"") != interval.npos,
+            "Uncertain gap, later absence, resumed time or scoped boundary changed");
+        gap.set("planned", true);
+        interval = templates.render("collection_gap", gap);
+        check(interval.find("Planned absence began:") != interval.npos && interval.find("Last confirmed activity:") == interval.npos,
+            "Planned absence was described as an uncertain outage");
+
         std::vector<std::future<void>> requests;
         for(int index = 0; index < 32; ++index)
             requests.push_back(std::async(std::launch::async, [&, index]
