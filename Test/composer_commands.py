@@ -99,8 +99,11 @@ class CommandIrc(SendingIrc):
                     elif command == "PING":
                         self.send(conn, f":local PONG local :{value.lstrip(':')}\r\n".encode())
                     elif command == "PRIVMSG":
+                        if value.endswith(" :\x01ACTION refused action\x01"):
+                            self.send(conn, f"{tag}:local 404 {nick} #send :Action refused\r\n".encode())
+                            continue
                         for other in list(self.connections):
-                            if other not in self.closed:
+                            if other not in self.closed and (other is not conn or self.echo):
                                 self.send(other, f":{nick}!test@localhost {line}\r\n".encode())
                     elif command == "QUIT":
                         self.send(conn, b"ERROR :Closing\r\n")
@@ -233,6 +236,9 @@ def browser_case(executable, directory, channel):
                         command, *args = json.loads(line)
                         if command == "frames":
                             result = [line for nick, line in irc.frames if line.startswith(("NICK ", "PRIVMSG "))]
+                        elif command == "echo":
+                            irc.echo = args[0]
+                            result = None
                         elif command == "disconnect":
                             eventually(lambda: bool(irc.held), "Control absent before disconnect")
                             irc.send(conn, b"ERROR :controlled IRC loss\r\n")

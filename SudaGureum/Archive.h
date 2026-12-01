@@ -66,6 +66,7 @@ namespace SudaGureum
     {
         static bool validId(const std::string &id);
         static bool validText(const std::string &channel, const std::string &text);
+        static bool validAction(const std::string &channel, const std::string &body);
         void writeResult(rapidjson::Writer<rapidjson::StringBuffer> &json) const;
         enum State { Pending, Sent, Failed, Unknown, AwaitingFeedback };
         std::string id_;

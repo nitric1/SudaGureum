@@ -126,6 +126,10 @@ namespace SudaGureum
             IrcClientPool pool;
             stopDuringResolve(pool);
             queuedControl(pool);
+            check(!Submission::validText("#send", "\x01" "ACTION body\x01") &&
+                Submission::validAction("#send", std::string(486, 'a')) &&
+                !Submission::validAction("#send", std::string(487, 'a')) &&
+                !Submission::validAction("#send", "bad\x01"), "Typed ACTION validation or byte boundary changed");
             {
                 auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 999));
                 client->attempt_ = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");

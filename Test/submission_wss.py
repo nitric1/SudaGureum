@@ -13,7 +13,7 @@ from stage1_integration import check
 from stage1_send import Peer, SendingIrc
 from stage2_integration import eventually, ping
 from stage2_outcomes import FeedbackIrc
-from stage3_auth import certificate, login, sign_out, web_server
+from stage3_auth import certificate, login, request, sign_out, web_server
 from stage3_history import prepare
 from wss_client import Client
 
@@ -128,6 +128,59 @@ def feedback(executable, directory, certs):
     print("PASS: WSS IRC refusal and indeterminate result preserve exact text without replay")
 
 
+def actions(executable, directory, certs, echo):
+    with closing(SendingIrc(echo=echo)) as irc:
+        values = prepare(executable, directory, irc, certs, "#send")
+        archive = Path(values["data_path"]) / "Archive.db"
+        with web_server(executable, directory, irc, values) as conn, closing(Peer(irc, "#send")) as peer:
+            cookie = login(values)
+            client = Client(BASE, cookie, CONTEXT)
+            server, channel = catalog(client)
+            identifier, body = uuid.uuid4().hex, "waves  hello 한별"
+            canonical = "\x01ACTION " + body + "\x01"
+            try:
+                client.send_request("lost-action", "submission.action", params=dict(server=server, channel=channel, id=identifier, text=body))
+                eventually(lambda: any(line.endswith(" :" + canonical) for line in peer.transcript), "Peer missed ACTION")
+                client.dispose()  # Lose the reply; recovery is lookup only on a new WSS.
+                client = Client(BASE, cookie, CONTEXT)
+                recovered = settled(client, server, channel, identifier, "sent")
+                check(recovered["text"] == canonical and recovered["archive_id"], recovered)
+                repeated = client.command("submission.action", server=server, channel=channel, id=identifier, text=body)
+                check(repeated["data"]["archive_id"] == recovered["archive_id"], repeated)
+                conflict = client.send_submission(server, channel, identifier, body)
+                check(conflict["error"]["code"] == "submission_conflict", "Plain text claimed an action ID")
+                for operation in ("submission.send", "submission.action"):
+                    for text in ("\x01ACTION raw\x01", "bad\r\n", "bad\0"):
+                        invalid = client.command(operation, server=server, channel=channel, id=uuid.uuid4().hex, text=text)
+                        check(invalid["error"]["code"] == "invalid_content", invalid)
+                maximum = 512 - len("PRIVMSG #send :\r\n".encode()) - 9
+                boundary = "한" * (maximum // 3) + "a" * (maximum % 3)
+                for text, expected in (("", "invalid_content"), (boundary + "a", "invalid_content")):
+                    rejected = client.command("submission.action", server=server, channel=channel, id=uuid.uuid4().hex, text=text)
+                    check(rejected["error"]["code"] == expected, rejected)
+                limit_id = uuid.uuid4().hex
+                check(client.command("submission.action", server=server, channel=channel, id=limit_id, text=boundary)["type"] == "result", "Boundary ACTION refused")
+                settled(client, server, channel, limit_id, "sent")
+                ping(irc, conn, "Collector", "actions-complete")
+                check(len(peer.transcript) == 2, "Action recovery/rejection retransmitted")
+                action_line = "PRIVMSG #send :" + canonical
+                check(sum(line == action_line for nick, line in irc.wire_messages()) == 1, "ACTION duplicated on wire")
+                check(len(irc.wire_messages()[-1][1].encode()) + 2 == 512, "UTF-8 ACTION boundary not exact")
+                with closing(sqlite3.connect(archive)) as db:
+                    check(db.execute("SELECT count(*) FROM OutgoingSubmission").fetchone() == (2,), "Invalid actions reserved rows")
+                    check(db.execute("SELECT count(*) FROM Log WHERE message=?", (canonical,)).fetchone() == (1,), "Echo duplicated ACTION history")
+                status, _, page = request(path="/history?channel=" + channel, cookie=cookie)
+                check(status == 200 and "* Collector waves  hello" in page, "Reloaded ACTION not rendered")
+            finally:
+                client.dispose()
+        # A normal restart keeps the canonical reservation and does not send again.
+        with web_server(executable, directory, irc, values):
+            with closing(Client(BASE, login(values), CONTEXT)) as current:
+                check(current.get_submission(server, channel, identifier)["data"]["text"] == canonical, "Restart lost ACTION payload")
+                check(not irc.wire_messages(), "Restart replayed an ACTION")
+    print("PASS: typed ACTION UTF-8 limits, raw delimiter rejection, lost-result lookup, one wire/history row and restart", echo)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -140,6 +193,10 @@ def main():
             directory = root / name
             directory.mkdir()
             run(args.executable.resolve(), directory, root)
+        for echo in (False, True):
+            directory = root / ("actions-" + str(echo))
+            directory.mkdir()
+            actions(args.executable.resolve(), directory, root, echo)
 
 
 if __name__ == "__main__":

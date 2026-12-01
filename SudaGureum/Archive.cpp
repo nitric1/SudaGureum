@@ -24,6 +24,12 @@ namespace SudaGureum
         return true;
     }
 
+    bool Submission::validAction(const std::string &channel, const std::string &body)
+    {
+        // Only a typed action can introduce CTCP; user text is validated before wrapping.
+        return validText(channel, body) && 8 + channel.size() + 2 + body.size() + 9 + 2 <= 512;
+    }
+
     void Submission::writeResult(rapidjson::Writer<rapidjson::StringBuffer> &json) const
     {
         json.Key("id"); json.String(id_);

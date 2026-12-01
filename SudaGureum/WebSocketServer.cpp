@@ -281,7 +281,7 @@ namespace SudaGureum
             catch(const std::exception &) { error(request, "unavailable"); }
             return;
         }
-        if(request.valid_ && (request.operation_ == "submission.send" || request.operation_ == "submission.get"))
+        if(request.valid_ && (request.operation_ == "submission.send" || request.operation_ == "submission.action" || request.operation_ == "submission.get"))
         {
             try { submissionRequest(request); }
             catch(const std::exception &) { error(request, "unavailable"); }
@@ -700,7 +700,8 @@ namespace SudaGureum
         if(request.parameters_.empty() || envelope.Parse<rapidjson::kParseIterativeFlag>(request.parameters_.c_str()).HasParseError())
         { error(request, "invalid_request"); return; }
         const auto &params = envelope["params"];
-        const bool sending = request.operation_ == "submission.send";
+        const bool action = request.operation_ == "submission.action";
+        const bool sending = request.operation_ != "submission.get";
         std::set<std::string> fields;
         for(auto member = params.MemberBegin(); member != params.MemberEnd(); ++member)
             if(!fields.emplace(member->name.GetString(), member->name.GetStringLength()).second || !member->value.IsString())
@@ -722,11 +723,12 @@ namespace SudaGureum
         std::optional<Submission> submission;
         if(sending)
         {
-            const auto text = value("text");
-            if(!Submission::validText(channel->channel_, text))
+            auto text = value("text");
+            if(!(action ? Submission::validAction(channel->channel_, text) : Submission::validText(channel->channel_, text)))
             { error(request, "invalid_content"); return; }
             // The transport validates UTF-8. Resolve ownership and recheck revocation before reserving any send.
             if(!validSession()) return;
+            if(action) text = "\x01" "ACTION " + text + "\x01";
             const auto reserved = user->submit(*server, *channel, id, text);
             if(reserved.conflict_) { error(request, "submission_conflict"); return; }
             submission = reserved.submission_;

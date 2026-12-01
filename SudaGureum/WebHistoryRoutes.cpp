@@ -229,7 +229,8 @@ namespace SudaGureum
                 recovery.set("status", attempt.state_ == Submission::Unknown ? "Send outcome unknown" :
                     attempt.state_ == Submission::Failed ? "Send failed: " + attempt.error_ :
                     attempt.state_ == Submission::Pending ? "Sending…" : attempt.error_);
-                recovery.set("text", attempt.text_);
+                const auto action = ircActionText(attempt.text_);
+                recovery.set("text", action ? "/me" + std::string(*action) : attempt.text_);
                 recoveries.push_back(recovery);
             }
             selected.set("attempts", recoveries);

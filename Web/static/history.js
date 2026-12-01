@@ -52,6 +52,7 @@
     const match = /^\/([^ ]+)(?: +(.*))?$/.exec(text);
     if (!match) throw new Error('Enter a supported command or use // for a literal slash.');
     const command = match[1].replace(/[A-Z]/g, c => c.toLowerCase()), argument = match[2] || '';
+    if (command === 'me') return {operation: 'submission.action', payload: argument};
     if (command === 'away') {
       if (/[\0\r\n\x01]/.test(argument) || new TextEncoder().encode(argument).length > 504)
         throw new Error('Enter an away reason within the IRC byte limit, without protocol or CTCP delimiters.');
@@ -61,6 +62,10 @@
     if (!validNick(argument)) throw new Error('Enter one valid nickname within the IRC byte limit.');
     return {operation: 'irc.nick', nickname: argument};
   };
+  const validSend = (text, action) => text && !/[\0\r\n\x01]/.test(text) &&
+    new TextEncoder().encode('PRIVMSG ' + form.dataset.target + ' :' + text + '\r\n').length + (action ? 9 : 0) <= 512;
+  const recoverText = text => text.startsWith('\x01ACTION ') && text.endsWith('\x01') ? '/me ' + text.slice(8, -1) :
+    text.startsWith('/') ? '/' + text : text;
   const validNick = text => {
     if (!text || new TextEncoder().encode(text).length > 504 || /[\u0000-\u0020\u007f-\u009f]/u.test(text)) return false;
     return Array.from(text).every((c, i) => c.codePointAt(0) >= 128 || /[A-Za-z\[\]\\`_^{|}]/.test(c) || i > 0 && /[0-9-]/.test(c));
@@ -180,10 +185,10 @@
     const item = document.createElement('div');
     const status = document.createElement('p'); status.dataset.submissionId = result.id;
     status.textContent = result.state === 'unknown' ? unknown : result.detail || 'Send failed';
-    const text = document.createElement('pre'); text.textContent = result.text;
+    const text = document.createElement('pre'); text.textContent = recoverText(result.text);
     const button = document.createElement('button'); button.type = 'button'; button.dataset.recoverId = result.id;
     button.textContent = 'Use text as draft';
-    button.onclick = () => { draft.value = result.text; ++revision; save(); draft.focus(); };
+    button.onclick = () => { draft.value = recoverText(result.text); ++revision; save(); draft.focus(); };
     item.append(status, text, button); document.getElementById('updated-attempts').prepend(item);
     registerOutcomes(item);
   };
@@ -191,7 +196,7 @@
     lastAttempt = attempt;
     const recover = document.getElementById('recover-attempt');
     recover.hidden = false;
-    recover.onclick = () => { draft.value = attempt.text; ++revision; save(); draft.focus(); };
+    recover.onclick = () => { draft.value = attempt.operation ? attempt.text : recoverText(attempt.text); ++revision; save(); draft.focus(); };
   };
   const settle = result => {
     showAttempt(result);
@@ -216,7 +221,7 @@
       try {
         const result = await window.SudaLive.request('submission.get', {server: form.dataset.server, channel, id: button.dataset.recoverId});
         if (stopped) return;
-        draft.value = result.text; ++revision; save(); draft.focus();
+        draft.value = recoverText(result.text); ++revision; save(); draft.focus();
       } catch (error) { show(error.message); }
     });
   });
@@ -264,6 +269,9 @@
       return;
     }
     if (!available) return;
+    if (!validSend(parsed.payload, parsed.operation === 'submission.action')) {
+      show('Enter one nonempty line within the IRC byte limit, without protocol or CTCP delimiters.'); return;
+    }
     const bytes = crypto.getRandomValues(new Uint8Array(16));
     pending = {id: Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''), text: draft.value, payload: parsed.payload, operation: parsed.operation, revision};
     if (!save()) { pending = null; show('The attempt could not be saved in this tab. Keep your draft and retry.'); return; }

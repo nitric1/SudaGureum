@@ -1,6 +1,6 @@
 # Conversation API
 
-This reference covers SudaGureum 0.8. Discovery, account status/unread/mentions, conversation history and recovery, submission send/lookup, read acknowledgements, bounded mention recovery, live channel members with role prefixes and private member WHOIS are available.
+This reference includes the SudaGureum 0.9 composer operations alongside the existing conversation API. Discovery, account status/unread/mentions, conversation history and recovery, submission send/lookup, read acknowledgements, bounded mention recovery, live channel members with role prefixes and private member WHOIS are available.
 
 ## Supported operations
 
@@ -10,7 +10,8 @@ This reference covers SudaGureum 0.8. Discovery, account status/unread/mentions,
 | account.open | Follow account catalog, connection state, unread and mention updates. |
 | conversation.open | Open or resume one selected conversation. |
 | conversation.read | Acknowledge its displayed read position. |
-| submission.send / submission.get | Send or recover a durable submission. |
+| submission.send / submission.action / submission.get | Send plain text or an action, or recover a durable submission. |
+| irc.nick / irc.away | Change the selected server connection's nickname or away status. |
 | mentions.since | Read bounded mention recovery pages. |
 | members.open / members.page | Read one consistent live roster, including member tokens and optional role prefixes. |
 | members.whois | Explicitly request private structured identity for one current member token. |
@@ -489,3 +490,26 @@ and `305` replies confirm set and clear respectively. An attributable refusal re
 write nor an unrelated numeric establishes away state. The requester sees fixed set/clear
 feedback. No away reason is stored in chat history. State affects only that IRC connection:
 it does not edit saved settings or replay on reconnect, and other servers remain independent.
+
+## Action submissions and composer recovery
+
+`submission.action` takes exactly the same four string parameters as `submission.send`:
+`server`, `channel`, `id` and `text`. Its text is the nonempty plain ACTION body, without
+CTCP framing. Validate UTF-8 and reject NUL, CR, LF and SOH before adding one canonical
+SOH + `ACTION ` + body + SOH wrapper. The resulting PRIVMSG including channel, protocol
+framing and CRLF must fit 512 bytes. For `#send` the maximum body is 486 UTF-8 bytes.
+
+Only this typed operation introduces the wrapper. Plain WSS and HTTPS sends still reject
+raw SOH. The canonical payload is the durable submission text, conflict identity, archive
+text and exact echo key. Sending plain text and an action with the same ID and body
+therefore conflicts. Results and conversation changes expose the canonical text through
+the existing fields. No schema or selector change is needed. Existing ACTION presentation
+renders both live and reloaded history.
+
+A composer interprets `/me waves hello` as an action body `waves hello`, preserving its
+internal spaces. It saves the original input, operation and submission ID before sending.
+On lost replies or reconnection it calls `submission.get` only, decodes a canonical ACTION
+as `/me body` for recovery display and never resubmits. Failed/unknown action recovery keeps
+that editable input. Plain slash-prefixed recovery text is escaped for composer editing,
+while pending older plain attempts keep their original operation semantics. A successful
+result clears only the submitted draft revision; a newer edit remains untouched.
