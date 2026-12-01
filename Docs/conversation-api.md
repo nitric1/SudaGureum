@@ -474,3 +474,18 @@ View replacement and revocation retire queued commands before dispatch and disca
 private results. Results never enter chat history. Retain drafts on refusal or uncertainty,
 never replay controls after reconnect, and clear only the confirmed submitted draft revision.
 A runtime rename does not edit the saved profile nickname used on the next connection.
+
+## Away control
+
+`irc.away` uses the same selection, readiness, request correlation, single connection slot,
+deadline, privacy and recovery rules as `irc.nick`. Supply exactly the string fields
+`server`, `generation` and `reason`. A nonempty UTF-8 reason is one trailing IRC parameter;
+internal spaces are preserved. An empty reason emits parameterless `AWAY`. Reject NUL,
+CR, LF, raw CTCP delimiters and a line exceeding 512 bytes including CRLF.
+
+The composer accepts `/away Back after lunch` and bare `/away` to return. Matching `306`
+and `305` replies confirm set and clear respectively. An attributable refusal returns
+`refused`; silence or ambiguous late replies produce `unconfirmed`. Neither a successful
+write nor an unrelated numeric establishes away state. The requester sees fixed set/clear
+feedback. No away reason is stored in chat history. State affects only that IRC connection:
+it does not edit saved settings or replay on reconnect, and other servers remain independent.

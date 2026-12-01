@@ -823,7 +823,10 @@ namespace SudaGureum
 
     bool IrcClient::validControl(const std::string &command, const std::string &argument)
     {
-        return command == "NICK" && Whois::validNickname(argument);
+        if(command == "NICK") return Whois::validNickname(argument);
+        if(command != "AWAY" || argument.find_first_of(std::string("\0\r\n\x01", 4)) != std::string::npos) return false;
+        try { decodeUtf8(argument); } catch(const std::exception &) { return false; }
+        return encodeMessage(IrcMessage("AWAY", argument.empty() ? std::vector<std::string>{} : std::vector<std::string>{argument})).size() + 2 <= 512;
     }
 
     bool IrcClient::validControlScope(const std::shared_ptr<ControlScope> &scope) const
@@ -867,7 +870,8 @@ namespace SudaGureum
         auto write = std::make_shared<PendingWrite>();
         write->attempt_ = attempt; write->control_ = scope;
         write->line_ = (attempt->controlLabel_.empty() ? "" : "@label=" + attempt->controlLabel_ + " ") +
-            encodeMessage(IrcMessage(scope->command_, {scope->argument_})) + "\r\n";
+            encodeMessage(IrcMessage(scope->command_, scope->command_ == "AWAY" && scope->argument_.empty() ?
+                std::vector<std::string>{} : std::vector<std::string>{scope->argument_})) + "\r\n";
         {
             std::lock_guard<std::mutex> lock(bufferWriteLock_);
             bufferToWrite_.push_back(std::move(write));
@@ -901,6 +905,15 @@ namespace SudaGureum
                 args.size() >= 3 && recipient && args[1] == scope->argument_)
             { finishControl("refused"); return true; }
         }
+        if(scope->command_ == "AWAY" && recipient)
+        {
+            if(message.command_ == (scope->argument_.empty() ? "305" : "306"))
+            { finishControl("confirmed"); return true; }
+            if(message.command_ == "461" && args.size() >= 3 && args[1] == "AWAY")
+            { finishControl("refused"); return true; }
+        }
+        if(labeled && recipient && message.command_.size() == 3 && message.command_[0] >= '4' && message.command_[0] <= '5')
+        { finishControl("refused"); return true; }
         if(message.command_ == "FAIL" && args.size() >= 3 && args[0] == scope->command_ && labeled)
         { finishControl("refused"); return true; }
         return privateLabel && message.command_ != "NICK";
@@ -1303,7 +1316,7 @@ namespace SudaGureum
             std::lock_guard<std::mutex> bufferLock(bufferWriteLock_);
             message.reset();
             const auto next = std::ranges::find_if(bufferToWrite_, [this](const auto &entry)
-                { return !awaitingResponse_ || !entry->callback_; });
+                { return !awaitingResponse_ || (!entry->callback_ && !entry->control_); });
             if(next != bufferToWrite_.end())
             {
                 message = std::move(*next);

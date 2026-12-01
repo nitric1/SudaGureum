@@ -52,6 +52,11 @@
     const match = /^\/([^ ]+)(?: +(.*))?$/.exec(text);
     if (!match) throw new Error('Enter a supported command or use // for a literal slash.');
     const command = match[1].replace(/[A-Z]/g, c => c.toLowerCase()), argument = match[2] || '';
+    if (command === 'away') {
+      if (/[\0\r\n\x01]/.test(argument) || new TextEncoder().encode(argument).length > 504)
+        throw new Error('Enter an away reason within the IRC byte limit, without protocol or CTCP delimiters.');
+      return {operation: 'irc.away', reason: argument};
+    }
     if (command !== 'nick') throw new Error('Unknown command. Use // to send a literal slash.');
     if (!validNick(argument)) throw new Error('Enter one valid nickname within the IRC byte limit.');
     return {operation: 'irc.nick', nickname: argument};
@@ -94,7 +99,7 @@
     }
   } catch (_) {}
   const updateSend = () => {
-    const control = /^\/nick(?: |$)/i.test(draft.value);
+    const control = /^\/(?:nick|away)(?: |$)/i.test(draft.value);
     send.disabled = stopped || controlPosting || !!pending || (control ? !serverReady || !selection : !available);
   };
   document.addEventListener('sudagureum:account', event => {
@@ -245,11 +250,11 @@
       const attempt = {text: draft.value, revision}, generation = selection;
       controlPosting = true; updateSend(); show('Waiting for IRC confirmation…');
       try {
-        const result = await window.SudaLive.request(parsed.operation, {server: form.dataset.server, generation, nickname: parsed.nickname});
+        const result = await window.SudaLive.request(parsed.operation, {server: form.dataset.server, generation, ...(parsed.operation === 'irc.nick' ? {nickname: parsed.nickname} : {reason: parsed.reason})});
         if (stopped || selection !== generation || result.generation !== generation || result.server !== form.dataset.server) return;
         if (result.state === 'confirmed') {
           if (revision === attempt.revision && draft.value === attempt.text) draft.value = '';
-          show('IRC confirmed the command.');
+          show(parsed.operation === 'irc.away' ? parsed.reason ? 'IRC confirmed away status.' : 'IRC confirmed return from away.' : 'IRC confirmed the command.');
         } else show({refused: 'IRC refused the command.', busy: 'Another IRC command is pending.',
           stale: 'The command scope changed. Keep your draft.', unavailable: 'IRC is unavailable. Keep your draft.',
           unconfirmed: 'Command unconfirmed. Keep your draft; it will not be replayed.'}[result.state] || 'Command unconfirmed.');

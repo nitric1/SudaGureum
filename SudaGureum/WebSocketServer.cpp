@@ -251,7 +251,7 @@ namespace SudaGureum
     void WebSocketConnection::dispatch(const SudaGureumRequest &request)
     {
         if(closing_ || !validSession()) return;
-        if(request.valid_ && request.operation_ == "irc.nick")
+        if(request.valid_ && (request.operation_ == "irc.nick" || request.operation_ == "irc.away"))
         {
             try { interactiveControl(request); }
             catch(const std::exception &) { error(request, "unavailable"); }
@@ -644,12 +644,15 @@ namespace SudaGureum
         for(auto it = params.MemberBegin(); it != params.MemberEnd(); ++it)
             if(!fields.emplace(it->name.GetString(), it->name.GetStringLength()).second || !it->value.IsString())
             { error(request, "invalid_request"); return; }
-        if(fields != std::set<std::string>{"server", "generation", "nickname"})
+        const bool away = request.operation_ == "irc.away";
+        const auto argument = away ? "reason" : "nickname";
+        const std::string command = away ? "AWAY" : "NICK";
+        if(fields != std::set<std::string>{"server", "generation", argument})
         { error(request, "invalid_request"); return; }
         auto value = [&](const char *key) { return std::string(params[key].GetString(), params[key].GetStringLength()); };
         if(!conversationObserver_ || value("server") != server_ || value("generation") != generation_)
         { error(request, "stale_scope"); return; }
-        if(!IrcClient::validControl("NICK", value("nickname"))) { error(request, "invalid_content"); return; }
+        if(!IrcClient::validControl(command, value(argument))) { error(request, "invalid_content"); return; }
         if(interactiveControl_) { error(request, "control_busy"); return; }
         const auto servers = user_->servers();
         const auto found = servers.find(server_);
@@ -657,7 +660,7 @@ namespace SudaGureum
         if(!client || client->connectionInfo().state_ != IrcClient::ConnectionInfo::Connected)
         { error(request, "unavailable"); return; }
         auto scope = std::make_shared<IrcClient::ControlScope>();
-        scope->attempt_ = client->connectionInfo().attempt_; scope->command_ = "NICK"; scope->argument_ = value("nickname");
+        scope->attempt_ = client->connectionInfo().attempt_; scope->command_ = command; scope->argument_ = value(argument);
         scope->accepted_ = Whois::Clock::now();
         const auto weakScope = std::weak_ptr<IrcClient::ControlScope>(scope);
         const auto weakUser = std::weak_ptr<User>(user_);

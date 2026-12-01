@@ -30,6 +30,10 @@ const fixture = async (command, ...args) => {
     assert.deepEqual(await fixture('frames'), initial, 'Invalid composer command reached IRC');
     await submit('//nick Alice'); await expect(draft).toHaveValue('');
     await submit('an embedded /nick stays text'); await expect(draft).toHaveValue('');
+    await submit('/away Back after  lunch'); await expect(status).toHaveText('IRC confirmed away status.');
+    await expect(draft).toHaveValue('');
+    await submit('/AWAY'); await expect(status).toHaveText('IRC confirmed return from away.');
+    await expect(draft).toHaveValue('');
     await submit('/NiCk Taken'); await expect(status).toHaveText('IRC refused the command.');
     await expect(draft).toHaveValue('/NiCk Taken');
     await submit('send under original'); await expect(draft).toHaveValue('');

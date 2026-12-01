@@ -13,7 +13,9 @@ import uuid
 from stage1_integration import check, certificate
 from stage1_send import SendingIrc, Peer, csrf, submit, completed
 from stage2_integration import eventually, ping, rows
-from stage3_auth import login, web_server
+from stage3_auth import login, request, web_server
+from multiple_servers import add_profile
+from server_connections import checked_control
 from stage3_history import prepare
 from stage3_setup import PASSWORD
 from submission_wss import BASE, CONTEXT, catalog, settled
@@ -25,6 +27,7 @@ class CommandIrc(SendingIrc):
         self.labels = labels
         self.held = []
         self.control_frames = []
+        self.away = {}
         super().__init__(echo=True)
 
     def confirm(self, conn, channel):
@@ -78,6 +81,15 @@ class CommandIrc(SendingIrc):
                             self.held.append((conn, target, label))
                         else:
                             self.rename_reply(conn, target, label)
+                    if command == "AWAY":
+                        self.control_frames.append((line, label))
+                        reason = value[1:] if value.startswith(":") else value
+                        self.away[conn] = reason
+                        if reason == "Refused":
+                            self.send(conn, f"{tag}:local 461 {nick} AWAY :Refused\r\n".encode())
+                        else:
+                            numeric = "306" if reason else "305"
+                            self.send(conn, f"{tag}:local {numeric} {nick} :Away status changed\r\n".encode())
                     if command == "JOIN":
                         self.confirm(conn, value.lstrip(":"))
                     elif command == "PART":
@@ -103,7 +115,9 @@ class CommandIrc(SendingIrc):
 
 
 def open_view(client, generation="commands"):
-    server, channel = catalog(client)
+    servers = client.command("catalog.list")["data"]["servers"]
+    selected = next(server for server in servers if server["channels"])
+    server, channel = selected["key"], selected["channels"][0]["id"]
     result = client.command("conversation.open", server=server, channel=channel, generation=generation)
     check(result["type"] == "result", result)
     return server, channel
@@ -169,6 +183,44 @@ def api_case(executable, directory, labels):
     print("PASS: nickname wire, refusal/send, mentions/roster, literal legacy API, busy, timeout and saved-profile reconnect", labels)
 
 
+def away_case(executable, directory, labels):
+    with closing(CommandIrc(labels)) as a, closing(CommandIrc(labels)) as b:
+        values = prepare(executable, directory, a, directory, "#send")
+        archive = Path(values["data_path"]) / "Archive.db"
+        with web_server(executable, directory, a, values) as conn:
+            cookie = login(values)
+            token = csrf(cookie)
+            second = add_profile(cookie, token, b.port, archive)
+            checked_control(cookie, token, second, "connect")
+            b.wait("OtherNick", "NICK :OtherNick")
+            with closing(Client(BASE, cookie, CONTEXT)) as client:
+                server, channel = open_view(client, "away")
+                scope = dict(server=server, generation="away")
+                for reason in ("bad\0", "bad\r", "bad\n", "bad\x01", "x" * 505):
+                    check(client.command("irc.away", **scope, reason=reason)["error"]["code"] == "invalid_content", "Bad away reason accepted")
+                check(client.command("irc.away", **scope, reason="Back after  lunch")["data"]["state"] == "confirmed", "Away not confirmed")
+                check(a.away.get(conn) == "Back after  lunch", "Away reason lost internal spaces")
+                check(client.command("irc.away", **scope, reason="")["data"]["state"] == "confirmed", "Return not confirmed")
+                check(a.control_frames[-1][0] == "AWAY", "Away clear was not parameterless")
+                check(client.command("irc.away", **scope, reason="Refused")["data"]["state"] == "refused", "Away refusal not attributed")
+                check(client.command("irc.away", server=second, generation="away", reason="wrong server")["error"]["code"] == "stale_scope", "Cross-server control accepted")
+                check(not b.control_frames, "Away affected the other server")
+                # Server-level controls still work from a left channel's selected history.
+                check(request("POST", "/part", dict(channel=channel, csrf=token), cookie)[0] == 303, "Leave failed")
+                a.wait("Collector", "PART #send :Leaving")
+                ping(a, conn, "Collector", "after-part")
+                check(client.command("irc.away", **scope, reason="Away after leave")["data"]["state"] == "confirmed", "Left channel disabled server command")
+                client.command("irc.away", **scope, reason="")
+                before = len(a.connections)
+                a.send(conn, b"ERROR :new away lifetime\r\n")
+                eventually(lambda: len(a.connections) > before, "Away reconnect missing")
+                ping(a, a.connections[-1], "Collector", "away-reconnect")
+                check(a.connections[-1] not in a.away, "Away replayed on the next connection")
+                with closing(sqlite3.connect(archive)) as db:
+                    check(db.execute("SELECT count(*) FROM OutgoingSubmission").fetchone()[0] == 0, "Control became a chat submission")
+    print("PASS: away full reason, parameterless clear, refusal, selected-server isolation, left channel and reconnect lifetime", labels)
+
+
 def browser_case(executable, directory, channel):
     with closing(CommandIrc()) as irc:
         values = prepare(executable, directory, irc, directory, "#send")
@@ -220,6 +272,11 @@ if __name__ == "__main__":
             for name in ("cert.pem", "key.pem"):
                 (directory / name).write_bytes((root / name).read_bytes())
             api_case(args.executable.resolve(), directory, labels)
+            away = root / ("away-" + str(labels))
+            away.mkdir()
+            for name in ("cert.pem", "key.pem"):
+                (away / name).write_bytes((root / name).read_bytes())
+            away_case(args.executable.resolve(), away, labels)
         browser = root / "browser"
         browser.mkdir()
         for name in ("cert.pem", "key.pem"):
