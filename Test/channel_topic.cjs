@@ -82,6 +82,7 @@ async function run() {
             if(value.done) throw new Error('Fixture bridge ended');
             return JSON.parse(value.value);
         };
+        const beforeInterleaved = await topic.textContent();
         await control('controls hold');
         await page.getByRole('button', {name: 'Edit topic', exact: true}).click();
         await page.getByLabel('Topic text', {exact: true}).fill('held topic and chat');
@@ -97,7 +98,8 @@ async function run() {
         });
         require('node:assert/strict').ok(!['failed', 'unknown'].includes(chat.state), JSON.stringify(chat));
         await control('controls release');
-        await expect(topic).toHaveText('held topic and chat');
+        await expect(topic).toHaveText(beforeInterleaved);
+        await expect(page.locator('#topic-feedback')).toContainText('IRC refused the topic');
         await expect(other.locator('#draft')).toHaveValue('');
 
         await page.getByRole('button', {name: 'Edit topic', exact: true}).click();

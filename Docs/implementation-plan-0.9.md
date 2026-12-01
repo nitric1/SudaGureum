@@ -61,6 +61,20 @@ preservation. Refusal and stale-token cases passed. Native transport checks held
 a queued role across rename and nickname reuse and observed no write. Existing
 roster, topic, bounded paging and plain/labeled WHOIS regressions also passed.
 
+### Control outcome corrections
+
+Plain same-channel control and chat writes are serialized. A unique privilege
+refusal belongs to the control; shared absence feedback remains uncertain after
+a retired or overlapping control, including after PONG. Two-socket and two-tab
+checks distinguish definite control refusal from uncertain chat delivery.
+
+Known role no-ops use authoritative per-mode knowledge, including complete
+multi-prefix NAMES and explicit role changes, without inferring lower-role
+absence from a single highest prefix. They do not write or retire a control.
+MODE 441 matches nickname and channel and remains deliverable after a real PART.
+Release/native checks, role WSS/Chrome, topic controls and send-outcome regressions
+passed for these corrections.
+
 ## S3. Durable one-to-one conversations (R8-R12)
 
 ### Archive model and ownership

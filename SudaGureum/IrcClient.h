@@ -44,7 +44,7 @@ namespace SudaGureum
 
         struct Participant
         {
-            std::bitset<256> roleModes_; // Keyed by the advertised mode byte.
+            std::bitset<256> roleModes_, knownRoles_; // Values and authoritative knowledge, keyed by mode byte.
             char prefix_ = 0; // Highest known role, projected when publishing a snapshot.
             std::string nickname_, token_;
             bool away_;
@@ -247,7 +247,7 @@ namespace SudaGureum
             std::string attempt_, command_, argument_;
             std::string channel_, joinToken_, detail_, nickname_, memberToken_;
             uint64_t membership_ = 0, rosterMembership_ = 0, mappingGeneration_ = 0, availabilityGeneration_ = 0;
-            std::atomic<bool> confirmed_{false};
+            std::atomic<bool> terminal_{false};
             Whois::Clock::time_point accepted_;
             std::atomic<bool> current_{true};
             std::function<bool()> valid_;

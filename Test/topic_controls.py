@@ -96,29 +96,47 @@ def run(executable, directory, certificates, labels=False, auto_names=True):
 
 def chat_isolation_case(executable, directory, certificates):
     from submission_wss import settled
-    with closing(ControlledChannelIrc(echo=False)) as irc:
-        irc.hold_ping = True
-        values = prepare(executable, directory, irc, certificates, "#send")
-        with web_server(executable, directory, irc, values) as connection:
-            cookie = login(values)
-            context = ssl._create_unverified_context()
-            with closing(Client("https://localhost:44444", cookie, context)) as topic, closing(Client("https://localhost:44444", cookie, context)) as chat:
-                selected = topic.command("catalog.list")["data"]["servers"][0]
-                scope = dict(server=selected["key"], channel=selected["channels"][0]["id"], generation="topic-tab")
-                controls = topic.command("conversation.open", **scope)["data"]["state"]["controls"]
-                chat.command("conversation.open", **dict(scope, generation="chat-tab"))
-                topic.send_request("held-topic", "channel.topic", params=dict(scope, join=controls["join"], text="held topic"))
-                record = irc.wait_control(0)
-                identifier = "c" * 32
-                chat.send_submission(scope["server"], scope["channel"], identifier, "chat remains sent")
-                eventually(lambda: any(item.command == "PING" for item in irc.commands), "Chat feedback barrier absent")
-                irc.send(connection, b":local 482 Collector #send :ambiguous topic refusal\r\n:local 442 Collector #send :ambiguous channel refusal\r\n")
-                ping(irc, connection, "Collector", "interleaved-feedback")
-                value = chat.get_submission(scope["server"], scope["channel"], identifier)
-                check(value["data"]["state"] not in ("failed", "unknown"), ("Control feedback corrupted chat", value))
-                barrier = next(item for item in reversed(irc.commands) if item.command == "PING")
-                irc.send(connection, f":local PONG local :{barrier.params[-1]}\r\n".encode())
-                settled(chat, scope["server"], scope["channel"], identifier, "sent")
-                irc.confirm(record)
-                check(topic.result("held-topic")["data"]["state"] == "confirmed", "Authoritative topic evidence was lost")
-    print("PASS: interleaved two-socket TOPIC 482/442 never settles unrelated chat")
+    for scenario in ("plain-482", "labelled-442", "retired-442"):
+        case = directory / scenario
+        case.mkdir()
+        labels = scenario == "labelled-442"
+        with closing(ControlledChannelIrc(labels=labels, echo=False)) as irc:
+            irc.hold_ping = True
+            values = prepare(executable, case, irc, certificates, "#send")
+            with web_server(executable, case, irc, values) as connection:
+                cookie = login(values)
+                context = ssl._create_unverified_context()
+                with closing(Client("https://localhost:44444", cookie, context)) as topic, closing(Client("https://localhost:44444", cookie, context)) as chat:
+                    topic.socket.settimeout(12); chat.socket.settimeout(12)
+                    selected = topic.command("catalog.list")["data"]["servers"][0]
+                    scope = dict(server=selected["key"], channel=selected["channels"][0]["id"], generation="topic-tab")
+                    controls = topic.command("conversation.open", **scope)["data"]["state"]["controls"]
+                    chat.command("conversation.open", **dict(scope, generation="chat-tab"))
+                    topic.send_request("held-topic", "channel.topic", params=dict(scope, join=controls["join"], text="held topic"))
+                    record = irc.wait_control(0)
+                    identifier = "c" * 32
+                    chat.send_submission(scope["server"], scope["channel"], identifier, "chat outcome evidence")
+                    if not labels:
+                        ping(irc, connection, "Collector", "queued-chat")
+                        check(not any(item.command == "PRIVMSG" for item in irc.commands), "Plain chat crossed an unresolved channel control")
+                    if scenario == "plain-482":
+                        irc.reply(record, [":local 482 Collector #send :Topic privilege refusal"])
+                        check(topic.result("held-topic")["data"]["state"] == "refused", "482 was withheld from its unique control")
+                    elif scenario == "retired-442":
+                        check(topic.result("held-topic")["data"]["state"] == "unconfirmed", "Silent control did not retire")
+                    eventually(lambda: any(item.command == "PING" for item in irc.commands), "Chat feedback barrier absent")
+                    if scenario != "plain-482":
+                        irc.reply(record, [":local 442 Collector #send :Shared absence refusal"], label="")
+                    ping(irc, connection, "Collector", "interleaved-feedback")
+                    value = chat.get_submission(scope["server"], scope["channel"], identifier)
+                    if scenario == "plain-482":
+                        check(value["data"]["state"] not in ("failed", "unknown"), ("Control 482 corrupted chat", value))
+                    else:
+                        check(value["data"]["state"] == "unknown", ("Shared 442 fabricated a definite chat outcome", value))
+                    barrier = next(item for item in reversed(irc.commands) if item.command == "PING")
+                    irc.send(connection, f":local PONG local :{barrier.params[-1]}\r\n".encode())
+                    settled(chat, scope["server"], scope["channel"], identifier, "sent" if scenario == "plain-482" else "unknown")
+                    if labels:
+                        irc.confirm(record, batch=True)
+                        check(topic.result("held-topic")["data"]["state"] == "confirmed", "Labeled topic evidence was lost")
+        print("PASS: two-socket control/chat serialization and evidence", scenario)

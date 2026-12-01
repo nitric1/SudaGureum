@@ -65,7 +65,7 @@ async function roleUI({first, fixture, expect}) {
   const checkpoint = await fixture('checkpoint');
   const opener = row(first, 'Peer').getByRole('button', {name: 'Actions for Peer', exact: true});
   await opener.focus(); await opener.press('ArrowUp');
-  const last = first.getByRole('menuitem', {name: 'Revoke operator', exact: true});
+  const last = first.locator('.member-menu[open] [role=menuitem]:enabled').last();
   await expect(last).toBeFocused(); await last.press('Escape');
   await expect(opener).toBeFocused(); await fixture('assert-no-actions', checkpoint);
   // Seed @+Peer. All four actions must be available independently of highest role.
@@ -84,7 +84,7 @@ async function roleUI({first, fixture, expect}) {
     await expect(row(first, 'Peer').locator('.member-prefix')).toHaveText(prefix);
     await expect(row(first, 'Peer').locator('.member-nickname')).toHaveText('Peer');
   }
-  for (const mode of ['+o', '-o', '+v', '-v']) {
+  for (const mode of ['+o', '-v', '+v', '-o']) {
     await submit(first, '/mode ' + mode + ' Peer');
     const held = await fixture('expect-control', 'MODE #send ' + mode + ' Peer');
     await first.locator('#draft').fill('newer role draft');
@@ -92,6 +92,11 @@ async function roleUI({first, fixture, expect}) {
     await expect(first.locator('#draft')).toHaveValue('newer role draft');
     await expect(first.locator('#send-status')).toHaveText('IRC confirmed the channel command.');
   }
+  const beforeNoop = await fixture('checkpoint');
+  await submit(first, '/mode +v Peer');
+  await expect(first.locator('#send-status')).toHaveText('The member already has that role state.');
+  await expect(first.locator('#draft')).toHaveValue('');
+  await fixture('assert-no-actions', beforeNoop);
 }
 
 async function inviteUI({first, fixture, expect}) {
@@ -99,6 +104,7 @@ async function inviteUI({first, fixture, expect}) {
   await first.getByLabel('Invite nickname', {exact: true}).fill('Visitor');
   await first.getByRole('button', {name: 'Invite', exact: true}).click();
   await release(fixture, 'INVITE Visitor #send');
+  await expect(first.getByLabel('Invite nickname', {exact: true})).toHaveValue('');
   await expect(first.locator('.member-row')).toHaveCount(count);
   await expect(row(first, 'Visitor')).toHaveCount(0);
 
@@ -106,8 +112,16 @@ async function inviteUI({first, fixture, expect}) {
   await first.getByRole('button', {name: 'Invite', exact: true}).click();
   const denied = await fixture('expect-control', 'INVITE Denied #send');
   await fixture('refuse-control', denied, '482');
+  await expect(first.locator('#channel-control-status')).toHaveText('IRC refused the invite. Your nickname remains editable.');
   await expect(first.getByLabel('Invite nickname', {exact: true})).toHaveValue('Denied');
   await expect(first.locator('.member-row')).toHaveCount(count);
+  await first.locator('#draft').fill('/invite   TypedVisitor');
+  await first.locator('#draft').press('Enter');
+  const typed = await fixture('expect-control', 'INVITE TypedVisitor #send');
+  await first.locator('#draft').fill('newer invite draft');
+  await fixture('confirm-control', typed);
+  await expect(first.locator('#send-status')).toHaveText('IRC confirmed the channel command.');
+  await expect(first.locator('#draft')).toHaveValue('newer invite draft');
 }
 
 async function kickUI({first, fixture, expect}) {

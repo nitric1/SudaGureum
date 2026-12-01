@@ -129,7 +129,35 @@ def role_flow(client, binding, irc):
     check(roster(client, binding.scope)["members"] == before["members"], "Refusal fabricated a role change")
 
 
+    # Known +o is a no-op; a later -o/+o pair must still reach the server.
+    ident, native = pending(client, irc, "channel.role", binding.member(client, "Peer", mode="+o"), "MODE #send +o Peer")
+    irc.confirm(native, batch=irc.labels); outcome(client, ident, "confirmed")
+    count = len(irc.controls)
+    result = client.command("channel.role", **binding.member(client, "Peer", mode="+o"))
+    check(result["data"]["state"] == "unchanged" and len(irc.controls) == count, "Known role no-op wrote or retired a request")
+    for mode in ("-o", "+o"):
+        ident, native = pending(client, irc, "channel.role", binding.member(client, "Peer", mode=mode), f"MODE #send {mode} Peer")
+        irc.confirm(native, batch=irc.labels); outcome(client, ident, "confirmed")
+    before = roster(client, binding.scope)["members"]
+    ident, native = pending(client, irc, "channel.role", binding.member(client, "Peer", mode="-o"), "MODE #send -o Peer")
+    irc.reply(native, [":local 441 Collector Peer #other :Wrong channel"])
+    no_terminal(client, ident)
+    irc.reply(native, [":local 441 Collector Peer #send :No longer in channel"], batch=irc.labels)
+    outcome(client, ident, "refused")
+    check(roster(client, binding.scope)["members"] == before, "441 fabricated a role or membership change")
+    ident, native = pending(client, irc, "channel.role", binding.member(client, "Peer", mode="-o"), "MODE #send -o Peer")
+    irc.send(native.connection, b":Peer!u@h PART #send\r\n")
+    irc.reply(native, [":local 441 Collector Peer #send :Already departed"], batch=irc.labels)
+    outcome(client, ident, "refused")
+    check(not any(m["nickname"] == "Peer" for m in roster(client, binding.scope)["members"]), "Real PART was lost")
+
+
 def invite_flow(client, binding, irc):
+    before_count = len(irc.controls)
+    for nickname in ("", "A,B", "A B", "A*", "#other", "bad\r\n", "v" * 510):
+        result = client.command("channel.invite", **binding.channel(nickname=nickname))
+        check(result["type"] == "error" and result["error"]["code"] == "invalid_content", result)
+    check(len(irc.controls) == before_count, "Invalid invite target reached IRC")
     before = roster(client, binding.scope)
     for nickname, accepted in (("Visitor", True), ("Denied", False)):
         ident, native = pending(client, irc, "channel.invite",

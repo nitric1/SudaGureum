@@ -600,9 +600,11 @@ IRCv3 label tag bytes use their separate allowance: client tag data is at most
 [Message tag limits](https://ircv3.net/specs/extensions/message-tags#size-limit),
 [TOPICLEN](https://modern.ircdocs.horse/#topiclen-parameter).
 
-Plain channel-only refusals that could belong to an outstanding or retired
-channel control never settle a chat submission. Its own echo, labeled feedback
-or normal response barrier retains the existing send outcome rules.
+On plain IRC, a same-channel chat write waits for the active channel control to
+settle. A uniquely owned `482` settles the control even if chat is queued.
+`403`/`442` shared with unresolved or retired control evidence leave chat
+uncertain; a following PONG cannot turn that uncertainty into `sent`. Exact
+labeled feedback and positive echo evidence retain their existing meanings.
 
 Composer command bodies preserve valid Unicode line and paragraph separators
 (U+2028 and U+2029), including when restoring an ACTION as editable `/me` input.
@@ -625,3 +627,10 @@ old member. The request emits one `MODE #channel +o nickname` in that order.
 Only matching authoritative MODE evidence confirms the action and changes the
 roster. A refusal leaves the roster intact. Results also echo `membership`,
 `member` and the resolved `nickname`; WHOIS retains its independent state.
+
+A role already known to have the requested state returns `unchanged` locally
+without a MODE write or retired request. Positive NAMES/MODE evidence establishes
+presence; absence needs authoritative role knowledge, including complete
+multi-prefix NAMES or an explicit removal. An omitted lower prefix alone is not
+negative evidence. Standard `441` refusals match both target nick and channel,
+for plain replies and exact labels. [MODE replies](https://www.rfc-editor.org/rfc/rfc2812.html#section-3.2.3).

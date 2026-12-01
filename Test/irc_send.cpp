@@ -322,6 +322,47 @@ namespace SudaGureum
             client->forceClose();
         }
 
+        static void controlRoleKnowledge(IrcClientPool &pool)
+        {
+            auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 993));
+            client->attempt_ = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");
+            auto socket = std::make_shared<ControlledSocket>(); client->attempt_->socket_ = socket;
+            client->attempt_->registered_ = true; client->closed_ = false; client->nickname_ = "Collector";
+            auto member = client->parseParticipant("@Peer");
+            check(member.roleModes_.test('o') && !member.knownRoles_.test('v'),
+                "Highest prefix invented knowledge of a lower absent role");
+            client->attempt_->multiPrefixEnabled_ = true;
+            check(client->parseParticipant("@Peer").knownRoles_.test('v'), "Complete NAMES omitted negative role knowledge");
+            client->attempt_->multiPrefixEnabled_ = false;
+            auto &channel = client->channels_["#send"]; channel.topicMembership_ = 1; channel.rosterState_ = "ready";
+            member.token_ = "role-knowledge"; channel.participants_.emplace(client->nicknameKey("Peer"), std::move(member));
+            std::string state;
+            auto request = [&](const std::string &mode)
+            {
+                auto scope = std::make_shared<IrcClient::ControlScope>();
+                scope->attempt_ = client->attempt_->echoScope_; scope->command_ = "MODE"; scope->argument_ = mode;
+                scope->channel_ = "#send"; scope->membership_ = 1; scope->nickname_ = "Peer"; scope->memberToken_ = "role-knowledge";
+                scope->mappingGeneration_ = client->mappingGeneration_; scope->accepted_ = Whois::Clock::now(); scope->valid_ = [] { return true; };
+                state.clear(); client->requestControl(scope, [&](std::string result) { state = result; });
+            };
+            request("+o");
+            check(state == "unchanged" && socket->writes_ == 0 && client->attempt_->retiredControls_.empty(),
+                "Known operator no-op wrote or retired a control");
+            request("-v"); check(state.empty() && socket->writes_ == 1, "Unknown lower absence was treated as a no-op");
+            socket->complete();
+            auto chat = std::make_shared<IrcClient::PendingWrite>();
+            chat->attempt_ = client->attempt_; chat->line_ = "PRIVMSG #send :queued\r\n"; chat->target_ = "#send";
+            chat->callback_ = [](auto, const auto &, const auto &) {};
+            chat->started_ = [](const auto &, auto, const auto &) { return true; };
+            client->bufferToWrite_.push_back(chat); client->write();
+            check(socket->writes_ == 1, "Plain chat crossed an unresolved channel control");
+            client->procMessage(IrcMessage("Collector!u@h", "MODE", {"#send", "-v", "Peer"}));
+            check(state == "confirmed", "Explicit MODE did not confirm negative role knowledge");
+            client->ioc_.restart(); client->ioc_.poll();
+            check(socket->writes_ == 2 && socket->write_ == "PRIVMSG #send :queued\r\n", "Completed control did not release queued chat");
+            client->forceClose();
+        }
+
         static int run()
         {
             IrcClientPool pool;
@@ -332,6 +373,7 @@ namespace SudaGureum
             queuedChannelControl(pool);
             channelControlFeedback(pool);
             queuedRoleControl(pool);
+            controlRoleKnowledge(pool);
             check(!Submission::validText("#send", "\x01" "ACTION body\x01") &&
                 Submission::validAction("#send", std::string(486, 'a')) &&
                 !Submission::validAction("#send", std::string(487, 'a')) &&

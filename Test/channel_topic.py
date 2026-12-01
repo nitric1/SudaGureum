@@ -187,15 +187,17 @@ def browser_case(executable, directory, certs, browser_channel):
                         elif command.strip() == "clear topic":
                             set_topic(peer, "#two", "")
                         elif command.strip() == "controls hold":
+                            irc.review_saved_topics = dict(irc.topics)
                             irc.review_hold = True
                             browser.stdin.write("true\n"); browser.stdin.flush()
                         elif command.strip() == "controls holding":
                             eventually(lambda: any(b" TOPIC " in packet for _, packet in irc.review_packets), "Topic was not held")
                             browser.stdin.write("true\n"); browser.stdin.flush()
                         elif command.strip() == "controls inject":
-                            eventually(lambda: any(packet.startswith(b":local PONG ") for _, packet in irc.review_packets), "Chat response was not held")
-                            frame(irc, conn, ":local 482 Collector #two :ambiguous topic refusal", "review-482")
-                            frame(irc, conn, ":local 442 Collector #two :ambiguous channel refusal", "review-442")
+                            irc.review_packets = [(connection, packet) for connection, packet in irc.review_packets if b" TOPIC " not in packet]
+                            irc.topics = irc.review_saved_topics
+                            frame(irc, conn, ":local 482 Collector #two :Topic privilege refusal", "review-482")
+                            eventually(lambda: any(packet.startswith(b":local PONG ") for _, packet in irc.review_packets), "Serialized chat was not released")
                             browser.stdin.write("true\n"); browser.stdin.flush()
                         elif command.strip() == "controls release":
                             irc.review_hold = False

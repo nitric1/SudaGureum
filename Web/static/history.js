@@ -318,7 +318,7 @@
         if (!result) return;
         if (result.state === 'confirmed' || result.state === 'unchanged') {
           if (revision === attempt.revision && draft.value === attempt.text) draft.value = '';
-          show(result.state === 'unchanged' ? 'The topic is already current.' : 'IRC confirmed the channel command.');
+          show(result.state === 'unchanged' ? parsed.operation === 'channel.topic' ? 'The topic is already current.' : 'The member already has that role state.' : 'IRC confirmed the channel command.');
         } else show(result.detail || (result.state === 'refused' ? 'IRC refused the channel command. Keep your draft.' :
           result.state === 'busy' ? 'Another IRC command is pending. Keep your draft.' :
           'Channel command unconfirmed. Keep your draft; it will not be replayed.'));
@@ -942,7 +942,7 @@
       const result = await window.SudaChannelControls.request('channel.role',
         {membership: selected.membership, member: selected.member, mode: button.dataset.channelAction});
       if (!result || !window.SudaChannelControls.binding || binding.join !== window.SudaChannelControls.binding.join) return;
-      status.textContent = result.state === 'confirmed' ? 'IRC confirmed ' + button.dataset.channelAction + ' for ' + selected.nickname + '.' :
+      status.textContent = result.state === 'unchanged' ? 'The member already has that role state.' : result.state === 'confirmed' ? 'IRC confirmed ' + button.dataset.channelAction + ' for ' + selected.nickname + '.' :
         result.state === 'refused' ? 'IRC refused the role change.' : 'Role change unconfirmed. It will not be replayed.';
     } catch (error) { status.textContent = error.code ? error.message : 'Role change unconfirmed. It will not be replayed.'; }
   });

@@ -709,9 +709,9 @@ namespace SudaGureum
             const auto scope = weakScope.lock(); const auto user = weakUser.lock(); const auto client = weakClient.lock();
             const auto authorized = UserSessions::instance().get(session.sessionKey_);
             if(!scope || !scope->current_ || !user || !authorized || authorized->userId_ != session.userId_) return false;
-            // A confirmed KICK can remove its own dispatch member or join. The
+            // A terminal reply can outlive its dispatch member or join. The
             // authorized view still receives the observed terminal result.
-            if(channel && scope->confirmed_) return true;
+            if(channel && scope->terminal_) return true;
             if(!client) return false;
             const auto current = user->serverInfo(client.get());
             return current && current->name_ == server && current->desiredConnection_ &&

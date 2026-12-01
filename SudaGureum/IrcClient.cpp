@@ -166,7 +166,7 @@ namespace SudaGureum
         int64_t sendOrder_ = 0;
         std::optional<size_t> deferredRead_;
         bool writeFailed_ = false;
-        bool labelsEnabled_ = false, multiPrefixOffered_ = false;
+        bool labelsEnabled_ = false, multiPrefixOffered_ = false, multiPrefixEnabled_ = false;
         enum class CapabilityRequest { None, Labels, MultiPrefix };
         CapabilityRequest capabilityRequest_ = CapabilityRequest::None;
         std::string capabilities_;
@@ -440,11 +440,13 @@ namespace SudaGureum
                 if(participant)
                 {
                     previous->second.roleModes_ |= participant->roleModes_;
+                    previous->second.knownRoles_ |= participant->knownRoles_;
                 }
                 return;
             }
             if(participant && previous->second.nickname_ == participant->nickname_ &&
-                previous->second.roleModes_ == participant->roleModes_) return;
+                previous->second.roleModes_ == participant->roleModes_)
+            { previous->second.knownRoles_ |= participant->knownRoles_; return; }
             if(participant && participant->nickname_ == previous->second.nickname_)
                 participant->token_ = previous->second.token_;
             state.rosterBytes_ -= RosterParticipantBytes + key.size() + previous->second.nickname_.size();
@@ -481,8 +483,9 @@ namespace SudaGureum
             return false;
         }
         const auto member = state.participants_.find(nicknameKey(nickname));
-        if(member == state.participants_.end() ||
-            member->second.roleModes_.test(static_cast<unsigned char>(mode)) == adding) return false;
+        if(member == state.participants_.end()) return false;
+        member->second.knownRoles_.set(static_cast<unsigned char>(mode));
+        if(member->second.roleModes_.test(static_cast<unsigned char>(mode)) == adding) return false;
         member->second.roleModes_.set(static_cast<unsigned char>(mode), adding);
         return true;
     }
@@ -527,9 +530,9 @@ namespace SudaGureum
             // Roles no longer advertised must not reappear if the mode is reused.
             for(auto &[key, member] : state.participants_)
                 for(size_t mode = 0; mode < member.roleModes_.size(); ++mode)
-                    if(member.roleModes_.test(mode) &&
+                    if((member.roleModes_.test(mode) || member.knownRoles_.test(mode)) &&
                         nicknamePrefixMap_.get<1>().find(static_cast<char>(mode)) == nicknamePrefixMap_.get<1>().end())
-                        member.roleModes_.reset(mode);
+                    { member.roleModes_.reset(mode); member.knownRoles_.reset(mode); }
             for(auto &change : state.rosterChanges_)
             {
                 if(change.role_ && nicknamePrefixMap_.get<1>().find(change.role_) == nicknamePrefixMap_.get<1>().end())
@@ -870,7 +873,7 @@ namespace SudaGureum
             attempt_->retiredControls_.push_back({scope.command_, target, attempt_->controlRecipient_, scope.channel_});
         }
         const auto retired = attempt_->control_;
-        retired->confirmed_ = state == "confirmed";
+        retired->terminal_ = attempt_->controlDispatched_ && (state == "confirmed" || state == "refused");
         {
             std::lock_guard<std::mutex> lock(bufferWriteLock_);
             std::erase_if(bufferToWrite_, [&](const auto &entry) { return entry->control_ == retired; });
@@ -878,6 +881,7 @@ namespace SudaGureum
         auto callback = std::move(attempt_->controlCallback_);
         attempt_->control_.reset(); attempt_->controlTimer_.cancel();
         if(callback) callback(state);
+        asio::post(ioc_, [self = shared_from_this()] { self->write(); });
     }
 
     std::string IrcClient::controlTarget(const ControlScope &scope) const
@@ -935,6 +939,7 @@ namespace SudaGureum
             ((scope->command_ == "MODE" || scope->command_ == "KICK") && !Whois::validNickname(scope->nickname_)))
         { callback("refused"); return; }
         if(attempt_->control_) { callback("busy"); return; }
+        if(Whois::Clock::now() >= scope->accepted_ + std::chrono::seconds(8)) { callback("unconfirmed"); return; }
         if(scope->command_ == "TOPIC")
         {
             const auto channel = findChannel(scope->channel_);
@@ -950,8 +955,20 @@ namespace SudaGureum
             }
         }
 
+        if(scope->command_ == "MODE")
+        {
+            const auto channel = findChannel(scope->channel_);
+            if(channel != channels_.end())
+            {
+                const auto member = channel->second.participants_.find(nicknameKey(scope->nickname_));
+                const auto mode = static_cast<unsigned char>(scope->argument_[1]);
+                const bool adding = scope->argument_[0] == '+';
+                if(member != channel->second.participants_.end() && member->second.roleModes_.test(mode) == adding &&
+                    (adding || member->second.knownRoles_.test(mode)))
+                { callback("unchanged"); return; }
+            }
+        }
         if(ambiguousControl(*scope, nickname_)) { callback("unconfirmed"); return; }
-        if(Whois::Clock::now() >= scope->accepted_ + std::chrono::seconds(8)) { callback("unconfirmed"); return; }
         auto attempt = attempt_;
         attempt->control_ = scope; attempt->controlCallback_ = std::move(callback);
         attempt->controlDispatched_ = false; attempt->controlOwnEvent_ = false; attempt->controlAck_ = false;
@@ -993,6 +1010,23 @@ namespace SudaGureum
             message.command_ == "MODE" || message.command_ == "KICK";
         if(!scope || !attempt_->controlDispatched_)
             return privateLabel && !authoritativeEvent;
+        const auto &reply = message.params_;
+        const bool memberMissing = message.command_ == "441" && (scope->command_ == "MODE" || scope->command_ == "KICK") &&
+            scope->current_ && scope->attempt_ == attempt_->echoScope_ && reply.size() >= 4 &&
+            Whois::Clock::now() < scope->accepted_ + std::chrono::seconds(8) &&
+            sameChannel(reply[0], nickname_) && sameChannel(reply[1], scope->nickname_) && sameChannel(reply[2], scope->channel_);
+        if(memberMissing)
+        {
+            const bool labeled = !label.empty() && label == attempt_->controlLabel_;
+            const bool competing = attempt_->retiredControls_.size() >= 32 ||
+                std::ranges::any_of(attempt_->retiredControls_, [&](const auto &old) { return sameChannel(old.channel_, scope->channel_); }) ||
+                std::ranges::any_of(attempt_->startupCommands_.lines(), [&](const auto &line)
+                    { return std::ranges::any_of(line.message.params_, [&](const auto &p) { return sameChannel(p, scope->channel_); }); });
+            // The server can report the departure before its denial. A matching
+            // terminal reply does not need a still-present dispatch member.
+            if(labeled || (!attempt_->labelsEnabled_ && label.empty() && !competing))
+            { finishControl("refused"); return true; }
+        }
         if(!validControlScope(scope)) { finishControl("stale"); return privateLabel && !authoritativeEvent; }
         if(Whois::Clock::now() >= scope->accepted_ + std::chrono::seconds(8))
         { finishControl("unconfirmed"); return privateLabel && !authoritativeEvent; }
@@ -1057,8 +1091,26 @@ namespace SudaGureum
             { finishControl("confirmed"); return false; }
             // Channel-only numerics also answer startup commands and chat. A
             // label establishes ownership; plain evidence needs a unique owner.
-            const bool startupTarget = std::ranges::any_of(attempt_->startupCommands_.lines(), [&](const auto &line)
-                { return std::ranges::any_of(line.message.params_, [&](const auto &value) { return sameChannel(value, scope->channel_); }); });
+            const auto listsTarget = [this](std::string_view value, std::string_view target)
+            {
+                do
+                {
+                    const auto comma = value.find(',');
+                    if(sameChannel(value.substr(0, comma), target)) return true;
+                    if(comma == value.npos) break;
+                    value.remove_prefix(comma + 1);
+                } while(!value.empty());
+                return false;
+            };
+            const auto startupTargets = [&](const std::string &target)
+            {
+                return std::ranges::any_of(attempt_->startupCommands_.lines(), [&](const auto &line)
+                    { return std::ranges::any_of(line.message.params_, [&](const auto &value) { return listsTarget(value, target); }); });
+            };
+            const bool startupTarget = startupTargets(scope->channel_);
+            const bool ambiguousInviteNick = scope->command_ == "INVITE" && message.command_ == "401" &&
+                (startupTargets(scope->argument_) || std::ranges::any_of(attempt_->retiredControls_, [&](const auto &old)
+                    { return (old.command_ == "INVITE" || old.command_ == "KICK") && sameChannel(old.target_, scope->argument_); }));
             const bool sendOverlap = (awaitingResponse_ && sameChannel(awaitingResponse_->target_, scope->channel_)) ||
                 (activeWrite_ && activeWrite_->callback_ && sameChannel(activeWrite_->target_, scope->channel_));
             const bool retiredTarget = attempt_->retiredControls_.size() >= 32 ||
@@ -1068,10 +1120,10 @@ namespace SudaGureum
             const bool inviteRefusal = scope->command_ == "INVITE" && args.size() >= 3 &&
                 sameChannel(args[1], scope->argument_) && (message.command_ == "401" ||
                     (message.command_ == "443" && args.size() >= 4 && sameChannel(args[2], scope->channel_)));
-            const bool kickRefusal = scope->command_ == "KICK" && message.command_ == "441" && args.size() >= 4 &&
+            const bool kickRefusal = (scope->command_ == "KICK" || scope->command_ == "MODE") && message.command_ == "441" && args.size() >= 4 &&
                 sameChannel(args[1], scope->nickname_) && sameChannel(args[2], scope->channel_);
             if(recipient && (sharedRefusal || inviteRefusal || kickRefusal) &&
-                (labeled || (!startupTarget && !sendOverlap && !retiredTarget)))
+                (labeled || (!startupTarget && (message.command_ == "482" || !sendOverlap) && !retiredTarget && !ambiguousInviteNick)))
             { finishControl("refused"); return true; }
         }
         const bool numericError = message.command_.size() == 3 && message.command_[0] >= '4' && message.command_[0] <= '5';
@@ -1079,7 +1131,7 @@ namespace SudaGureum
         if(!numericTarget && args.size() >= 3)
             numericTarget = sameChannel(args[1], scope->channel_) || args[1] == scope->command_ ||
                 (scope->command_ == "INVITE" && sameChannel(args[1], scope->argument_)) ||
-                (scope->command_ == "KICK" && sameChannel(args[1], scope->nickname_) && args.size() >= 4 &&
+                ((scope->command_ == "KICK" || scope->command_ == "MODE") && sameChannel(args[1], scope->nickname_) && args.size() >= 4 &&
                     sameChannel(args[2], scope->channel_));
         if(labeled && recipient && numericError && numericTarget)
         { finishControl("refused"); return true; }
@@ -1444,7 +1496,13 @@ namespace SudaGureum
         }
 
         const auto eligible = [this](const auto &entry)
-            { return !awaitingResponse_ || (!entry->callback_ && !entry->control_); };
+        {
+            if(awaitingResponse_ && (entry->callback_ || entry->control_)) return false;
+            // Plain channel controls and chat share absence numerics. Do not put
+            // both on the wire for the same channel without label attribution.
+            return !entry->callback_ || !attempt_->control_ || !attempt_->controlDispatched_ || attempt_->labelsEnabled_ ||
+                attempt_->control_->channel_.empty() || !sameChannel(entry->target_, attempt_->control_->channel_);
+        };
         std::shared_ptr<PendingWrite> message;
         {
             std::lock_guard<std::mutex> lock(bufferWriteLock_);
@@ -1626,6 +1684,14 @@ namespace SudaGureum
             if(it == nicknamePrefixMap_.end()) break;
             participant.roleModes_.set(static_cast<unsigned char>(it->second));
         }
+        bool lower = false;
+        for(char prefix : nicknamePrefixOrder_)
+        {
+            const auto mode = static_cast<unsigned char>(nicknamePrefixMap_.find(prefix)->second);
+            const bool present = participant.roleModes_.test(mode);
+            if(present || !lower || (attempt_ && attempt_->multiPrefixEnabled_)) participant.knownRoles_.set(mode);
+            lower |= present;
+        }
         participant.nickname_ = nicknameWithPrefix.substr(offset);
         return participant;
     }
@@ -1771,7 +1837,16 @@ namespace SudaGureum
             ((attempt_->control_ && attempt_->controlDispatched_ && !attempt_->control_->channel_.empty() &&
                 sameChannel(attempt_->control_->channel_, destination)) ||
                 std::ranges::any_of(attempt_->retiredControls_, [&](const auto &old) { return sameChannel(old.channel_, destination); })))
+        {
+            // 482 is a control/permission reply, not a PRIVMSG rejection.
+            // 403/442 can answer either command; a PONG cannot resolve that loss.
+            if(message.command_ != "482" && !current->echoConfirmed_)
+            {
+                current->uncertain_ = true;
+                current->callback_(WriteOutcome::Unknown, current->nickname_, "Send outcome unknown; channel control feedback is ambiguous.");
+            }
             return false;
+        }
         // Only explicit send rejections inside an uninterrupted plain-IRC window can be attributed.
         const bool explicitRejection = message.command_ == "404" || message.command_ == "442" ||
             message.command_ == "401" || message.command_ == "407" || message.command_ == "411" ||
@@ -2070,6 +2145,7 @@ namespace SudaGureum
                 }
                 else if(attempt_->capabilityRequest_ == Attempt::CapabilityRequest::MultiPrefix && has("multi-prefix"))
                 {
+                    attempt_->multiPrefixEnabled_ = message.params_[1] == "ACK";
                     attempt_->capabilityRequest_ = Attempt::CapabilityRequest::None;
                     sendMessage(IrcMessage("CAP", {"END"}));
                 }
