@@ -47,23 +47,6 @@ namespace SudaGureum
             return directory;
         }
 
-        void writeSubmission(rapidjson::Writer<rapidjson::StringBuffer> &json, const Submission &value)
-        {
-            value.writeResult(json);
-        }
-
-        void submissionResponse(HttpResponse &response, uint16_t status, const std::optional<Submission> &submission,
-            const std::string &error = "")
-        {
-            rapidjson::StringBuffer buffer;
-            rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
-            json.StartObject();
-            json.Key("error"); json.String(error);
-            if(submission) writeSubmission(json, *submission);
-            json.EndObject();
-            jsonResponse(response, status, {buffer.GetString(), buffer.GetSize()});
-        }
-
         const char *topicState(const User::TopicInfo &topic)
         {
             return topic.current_ ? "current" : topic.text_ ? "last_known" : "waiting";
@@ -622,7 +605,7 @@ namespace SudaGureum
                     json.Key("attempts_more"); json.Bool(changes.more_);
                     json.Key("attempts"); json.StartArray();
                     for(const auto &attempt : changes.submissions_)
-                    { json.StartObject(); writeSubmission(json, attempt); json.EndObject(); }
+                    { json.StartObject(); attempt.writeResult(json); json.EndObject(); }
                     json.EndArray();
                     json.Key("pending_missing"); json.Bool(!pending.empty() && !pendingResult);
                     json.Key("available"); json.Bool(user->sendAvailable(server.name_, channel));
@@ -652,72 +635,6 @@ namespace SudaGureum
                 }
                 catch(const std::exception &)
                 { jsonErrorResponse(response, 503, "Live history is temporarily unavailable."); }
-                return true;
-            });
-        server.registerResourceProcessor("/send",
-            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
-            {
-                if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
-                UserContext context;
-                if(!context.authorize(sessionKeyFromRequest(request)))
-                {
-                    jsonErrorResponse(response, 401, "Sign in to send."); return true;
-                }
-                if(!request.queries_.empty() || !onlyParameters(request.form_, {"channel", "id", "text", "csrf"}) ||
-                    request.form_.count("id") != 1 || request.form_.count("text") != 1 || request.form_.count("csrf") != 1)
-                {
-                    jsonErrorResponse(response, 400, "Provide one message and submission ID."); return true;
-                }
-                if(request.form_.find("csrf")->second != context.csrfToken())
-                {
-                    jsonErrorResponse(response, 403, "The send form has expired. Refresh and try again."); return true;
-                }
-                const auto &id = request.form_.find("id")->second;
-                const auto &text = request.form_.find("text")->second;
-                auto user = Users::instance().user(context.userId());
-                const auto conversation = resolveJsonConversation(*user, request.form_, response);
-                if(!conversation) return true;
-                const auto &channel = conversation->channel_.channel_;
-                if(!Submission::validId(id) || !Submission::validText(channel, text))
-                {
-                    jsonErrorResponse(response, 400,
-                        "Enter one nonempty UTF-8 line within the IRC byte limit, without protocol or CTCP delimiters."); return true;
-                }
-                try
-                {
-                    const auto result = user->submit(conversation->server_, conversation->channel_, id, text);
-                    submissionResponse(response, result.conflict_ ? 409 : result.submission_.state_ == Submission::Pending ? 202 : 200,
-                        result.submission_, result.conflict_ ? "This submission ID already belongs to different text." : "");
-                }
-                catch(const std::exception &)
-                {
-                    jsonErrorResponse(response, 503, "The submission could not be reserved. Keep the draft and try again.");
-                }
-                return true;
-            });
-        server.registerResourceProcessor("/submission",
-            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
-            {
-                if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
-                UserContext context;
-                if(!context.authorize(sessionKeyFromRequest(request)))
-                {
-                    jsonErrorResponse(response, 401, "Sign in to read a send result."); return true;
-                }
-                if(!onlyParameters(request.queries_, {"channel", "id"}) || request.queries_.count("id") != 1 ||
-                    !Submission::validId(request.queries_.find("id")->second))
-                {
-                    jsonErrorResponse(response, 400, "Provide one submission ID."); return true;
-                }
-                auto user = Users::instance().user(context.userId());
-                const auto conversation = resolveJsonConversation(*user, request.queries_, response);
-                if(!conversation) return true;
-                try
-                {
-                    auto result = user->submission(conversation->server_.name_, conversation->channel_.channel_, request.queries_.find("id")->second);
-                    submissionResponse(response, result ? 200 : 404, result, result ? "" : "Submission not found.");
-                }
-                catch(const std::exception &) { jsonErrorResponse(response, 503, "Send outcome unknown"); }
                 return true;
             });
         server.registerResourceProcessor("/",
