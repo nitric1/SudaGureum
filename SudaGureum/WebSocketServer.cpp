@@ -630,6 +630,7 @@ namespace SudaGureum
             json.Key("channel"); json.String(std::to_string(delivery.channelId_));
             json.Key("join"); json.String(delivery.scope_->joinToken_);
         }
+        if(!delivery.scope_->detail_.empty()) { json.Key("detail"); json.String(delivery.scope_->detail_); }
         json.Key("state"); json.String(state); json.EndObject();
         return {buffer.GetString(), buffer.GetSize()};
     }

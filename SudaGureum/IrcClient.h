@@ -245,7 +245,7 @@ namespace SudaGureum
         struct ControlScope
         {
             std::string attempt_, command_, argument_;
-            std::string channel_, joinToken_;
+            std::string channel_, joinToken_, detail_;
             uint64_t membership_ = 0;
             Whois::Clock::time_point accepted_;
             std::atomic<bool> current_{true};

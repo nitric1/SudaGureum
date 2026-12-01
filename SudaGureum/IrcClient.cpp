@@ -902,6 +902,21 @@ namespace SudaGureum
         if(!validControlScope(scope)) { callback("unavailable"); return; }
         if(!validControl(scope->command_, scope->argument_)) { callback("refused"); return; }
         if(attempt_->control_) { callback("busy"); return; }
+        if(scope->command_ == "TOPIC")
+        {
+            const auto channel = findChannel(scope->channel_);
+            if(channel != channels_.end() && channel->second.topicReceived_ && channel->second.topic_ == scope->argument_)
+            { callback("unchanged"); return; }
+            if(auto advertised = attempt_ ? serverOptions_.find("TOPICLEN") : serverOptions_.end(); advertised != serverOptions_.end())
+            {
+                size_t maximum = 0;
+                const auto &value = advertised->second;
+                const auto parsed = std::from_chars(value.data(), value.data() + value.size(), maximum);
+                if(parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size() && maximum && scope->argument_.size() > maximum)
+                { scope->detail_ = std::format("The server allows topics of at most {} UTF-8 bytes.", maximum); callback("refused"); return; }
+            }
+        }
+
         if(ambiguousControl(*scope, nickname_)) { callback("unconfirmed"); return; }
         if(Whois::Clock::now() >= scope->accepted_ + std::chrono::seconds(8)) { callback("unconfirmed"); return; }
         auto attempt = attempt_;
@@ -920,7 +935,8 @@ namespace SudaGureum
             scope->command_ == "AWAY" && scope->argument_.empty() ? std::vector<std::string>{} : std::vector<std::string>{scope->argument_};
         write->line_ = (attempt->controlLabel_.empty() ? "" : "@label=" + attempt->controlLabel_ + " ") +
             encodeMessage(IrcMessage(scope->command_, arguments)) + "\r\n";
-        if(write->line_.size() > 512) { finishControl("refused"); return; }
+        const auto tagBytes = attempt->controlLabel_.empty() ? size_t{0} : size_t{8} + attempt->controlLabel_.size();
+        if(tagBytes > 4096 || write->line_.size() - tagBytes > 512) { finishControl("refused"); return; }
         {
             std::lock_guard<std::mutex> lock(bufferWriteLock_);
             bufferToWrite_.push_back(std::move(write));
@@ -1681,6 +1697,13 @@ namespace SudaGureum
         const bool target = !destination.empty() && sameChannel(destination, current->target_);
         if(message.command_ == "FAIL" && (message.params_.empty() || message.params_[0] != "PRIVMSG")) return false;
         if(!target && !correlated) return false;
+        // A channel-only refusal may answer an interactive control rather than
+        // this chat. Preserve the chat outcome until its own evidence arrives.
+        if(label.empty() && (message.command_ == "403" || message.command_ == "442" || message.command_ == "482") &&
+            ((attempt_->control_ && attempt_->controlDispatched_ && !attempt_->control_->channel_.empty() &&
+                sameChannel(attempt_->control_->channel_, destination)) ||
+                std::ranges::any_of(attempt_->retiredControls_, [&](const auto &old) { return sameChannel(old.channel_, destination); })))
+            return false;
         // Only explicit send rejections inside an uninterrupted plain-IRC window can be attributed.
         const bool explicitRejection = message.command_ == "404" || message.command_ == "442" ||
             message.command_ == "401" || message.command_ == "407" || message.command_ == "411" ||

@@ -589,5 +589,20 @@ does not confirm a topic; display changes arrive on the normal authoritative
 topic stream. Stale join tokens cannot cross leave/rejoin even without a roster.
 No control becomes a chat submission, and reconnect never replays it.
 
+An unchanged topic already known on the current join returns `unchanged` without
+an IRC write; this reports a local no-op, not a new server confirmation. A topic
+exceeding a valid advertised `TOPICLEN` is refused before writing, with a fixed
+`detail` explaining the byte limit. The editor retains unsaved text across WSS
+replacement and requires a new Save under the current join/view binding.
+
+IRCv3 label tag bytes use their separate allowance: client tag data is at most
+4094 bytes, while the command including CRLF remains at most 512 bytes.
+[Message tag limits](https://ircv3.net/specs/extensions/message-tags#size-limit),
+[TOPICLEN](https://modern.ircdocs.horse/#topiclen-parameter).
+
+Plain channel-only refusals that could belong to an outstanding or retired
+channel control never settle a chat submission. Its own echo, labeled feedback
+or normal response barrier retains the existing send outcome rules.
+
 Composer command bodies preserve valid Unicode line and paragraph separators
 (U+2028 and U+2029), including when restoring an ACTION as editable `/me` input.

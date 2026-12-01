@@ -51,6 +51,36 @@ def run(executable, directory, certificates, labels=False, auto_names=True):
                 irc.refuse(record, batch=labels)
                 check(client.result("refused-topic")["data"]["state"] == "refused", "Topic refusal not attributed")
                 check(old_topic() == previous, "Refusal changed the topic")
+                before = len(irc.controls)
+                result = client.command("channel.topic", **params, text=previous)
+                check(result["data"]["state"] == "unchanged" and len(irc.controls) == before, "Current topic was not a local no-op")
+                irc.send(connection, b":local 005 Collector TOPICLEN=4 :supported\r\n")
+                ping(irc, connection, "Collector", "topic-limit")
+                result = client.command("channel.topic", **params, text="12345")
+                check(result["data"]["state"] == "refused" and "4" in result["data"]["detail"], result)
+                check(len(irc.controls) == before, "Oversized advertised topic reached IRC")
+                irc.send(connection, b":local 005 Collector -TOPICLEN :supported\r\n")
+                ping(irc, connection, "Collector", "topic-limit-removed")
+                for size in (433, 497, 498):
+                    ident = "topic-boundary-" + str(size)
+                    client.send_request(ident, "channel.topic", params=dict(params, text="x" * size))
+                    if size <= 497:
+                        record = irc.wait_control(before)
+                        raw = record.raw.split(" ", 1)[1] if record.label else record.raw
+                        check(len((raw + "\r\n").encode()) == size + 15, "Incorrect command byte boundary")
+                        if size == 433:
+                            irc.confirm(record, batch=labels)
+                        else:
+                            # The longest client frame leaves no room for a server
+                            # prefix. Prove dispatch with a valid scoped refusal,
+                            # rather than emitting an over-limit tagged echo.
+                            irc.refuse(record, batch=labels)
+                        result = client.result(ident)
+                        check(result["data"]["state"] == ("confirmed" if size == 433 else "refused"), result)
+                        before += 1
+                    else:
+                        check(client.result(ident)["data"]["state"] == "refused" and len(irc.controls) == before,
+                              "Over-limit command reached IRC")
                 # Keep the real old token; joining again must never revive it.
                 irc.send(connection, b":Collector!u@h PART #send\r\n:Collector!u@h JOIN #send\r\n")
                 ping(irc, connection, "Collector", "replacement-join")
@@ -62,3 +92,33 @@ def run(executable, directory, certificates, labels=False, auto_names=True):
                 ping(irc, connection, "Collector", "old-token-rejected")
                 check(len(irc.controls) == before, "Old join token crossed a rejoin")
     print("PASS: topic control framing, confirmation/refusal, validation and live-join token", labels, auto_names)
+
+
+def chat_isolation_case(executable, directory, certificates):
+    from submission_wss import settled
+    with closing(ControlledChannelIrc(echo=False)) as irc:
+        irc.hold_ping = True
+        values = prepare(executable, directory, irc, certificates, "#send")
+        with web_server(executable, directory, irc, values) as connection:
+            cookie = login(values)
+            context = ssl._create_unverified_context()
+            with closing(Client("https://localhost:44444", cookie, context)) as topic, closing(Client("https://localhost:44444", cookie, context)) as chat:
+                selected = topic.command("catalog.list")["data"]["servers"][0]
+                scope = dict(server=selected["key"], channel=selected["channels"][0]["id"], generation="topic-tab")
+                controls = topic.command("conversation.open", **scope)["data"]["state"]["controls"]
+                chat.command("conversation.open", **dict(scope, generation="chat-tab"))
+                topic.send_request("held-topic", "channel.topic", params=dict(scope, join=controls["join"], text="held topic"))
+                record = irc.wait_control(0)
+                identifier = "c" * 32
+                chat.send_submission(scope["server"], scope["channel"], identifier, "chat remains sent")
+                eventually(lambda: any(item.command == "PING" for item in irc.commands), "Chat feedback barrier absent")
+                irc.send(connection, b":local 482 Collector #send :ambiguous topic refusal\r\n:local 442 Collector #send :ambiguous channel refusal\r\n")
+                ping(irc, connection, "Collector", "interleaved-feedback")
+                value = chat.get_submission(scope["server"], scope["channel"], identifier)
+                check(value["data"]["state"] not in ("failed", "unknown"), ("Control feedback corrupted chat", value))
+                barrier = next(item for item in reversed(irc.commands) if item.command == "PING")
+                irc.send(connection, f":local PONG local :{barrier.params[-1]}\r\n".encode())
+                settled(chat, scope["server"], scope["channel"], identifier, "sent")
+                irc.confirm(record)
+                check(topic.result("held-topic")["data"]["state"] == "confirmed", "Authoritative topic evidence was lost")
+    print("PASS: interleaved two-socket TOPIC 482/442 never settles unrelated chat")

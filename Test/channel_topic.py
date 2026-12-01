@@ -150,8 +150,23 @@ def change_case(executable, directory, certs):
     print("PASS: independent peer sets and clears topics, same message cursor, refreshed topic after reconnect")
 
 
+class TopicReviewIrc(JoinIrc):
+    def __init__(self):
+        self.review_hold = False
+        self.review_packets = []
+        super().__init__()
+
+    def send(self, connection, data):
+        if self.review_hold and self.names.get(connection) == "Collector" and (
+                data.startswith(b":local PONG ") or data.startswith(b":Collector!test@localhost TOPIC ") or
+                data.startswith(b":Collector!test@localhost PRIVMSG #two :interleaved chat")):
+            self.review_packets.append((connection, data))
+            return
+        super().send(connection, data)
+
+
 def browser_case(executable, directory, certs, browser_channel):
-    irc = JoinIrc()
+    irc = TopicReviewIrc()
     try:
         values = prepare(executable, directory, irc, certs, "#send")
         with web_server(executable, directory, irc, values) as conn:
@@ -171,6 +186,23 @@ def browser_case(executable, directory, certs, browser_channel):
                             set_topic(peer, "#two", "<strong>live & literal</strong>")
                         elif command.strip() == "clear topic":
                             set_topic(peer, "#two", "")
+                        elif command.strip() == "controls hold":
+                            irc.review_hold = True
+                            browser.stdin.write("true\n"); browser.stdin.flush()
+                        elif command.strip() == "controls holding":
+                            eventually(lambda: any(b" TOPIC " in packet for _, packet in irc.review_packets), "Topic was not held")
+                            browser.stdin.write("true\n"); browser.stdin.flush()
+                        elif command.strip() == "controls inject":
+                            eventually(lambda: any(packet.startswith(b":local PONG ") for _, packet in irc.review_packets), "Chat response was not held")
+                            frame(irc, conn, ":local 482 Collector #two :ambiguous topic refusal", "review-482")
+                            frame(irc, conn, ":local 442 Collector #two :ambiguous channel refusal", "review-442")
+                            browser.stdin.write("true\n"); browser.stdin.flush()
+                        elif command.strip() == "controls release":
+                            irc.review_hold = False
+                            for connection, packet in irc.review_packets:
+                                irc.send(connection, packet)
+                            irc.review_packets.clear()
+                            browser.stdin.write("true\n"); browser.stdin.flush()
                         elif command.strip() == "controls frames":
                             import json
                             ping(irc, conn, "Collector", "browser-controls-fence")
@@ -207,6 +239,10 @@ if __name__ == "__main__":
             directory = root / ("controls-" + str(labels) + "-" + str(auto_names))
             directory.mkdir()
             control_case(args.executable.resolve(), directory, root, labels, auto_names)
+        from topic_controls import chat_isolation_case
+        directory = root / "interleaved-feedback"
+        directory.mkdir()
+        chat_isolation_case(args.executable.resolve(), directory, root)
         if args.browser_channel:
             directory = root / "browser"
             directory.mkdir()

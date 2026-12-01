@@ -43,10 +43,12 @@ class ControlledChannelIrc(LocalIrc):
     commands includes tags; frames retains the existing tag-free harness contract.
     queries holds WHOIS for independent completion/interleaving tests.
     """
-    def __init__(self, labels=False, members=("Collector", "@+Peer", "Alpha"), auto_names=True):
+    def __init__(self, labels=False, members=("Collector", "@+Peer", "Alpha"), auto_names=True, echo=True):
         self.labels = labels
         self.initial_members = tuple(members)
         self.auto_names = auto_names
+        self.echo = echo
+        self.hold_ping = False
         self.names, self.joined, self.topics = {}, {}, {}
         self.commands, self.controls, self.queries, self.errors = [], [], [], []
         super().__init__()
@@ -167,11 +169,11 @@ class ControlledChannelIrc(LocalIrc):
                         line = (f":local 332 {nick} {params[0]} :{text}" if text else
                                 f":local 331 {nick} {params[0]} :No topic")
                         self.reply(record, [line])
-                    elif command == "PING":
+                    elif command == "PING" and not self.hold_ping:
                         self.send(conn, f":local PONG local :{params[-1]}\r\n".encode())
                     elif command == "PRIVMSG":
                         for other, channels in list(self.joined.items()):
-                            if params[0] in channels and other not in self.closed:
+                            if params[0] in channels and other not in self.closed and (other is not conn or self.echo):
                                 self.send(other, f":{nick}!test@localhost PRIVMSG {params[0]} :{params[1]}\r\n".encode())
                     elif command == "QUIT":
                         self.send(conn, b"ERROR :Closing\r\n")

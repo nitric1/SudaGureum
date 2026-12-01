@@ -295,9 +295,9 @@
       try {
         const result = await requestChannelControl(parsed.operation, {text: parsed.text});
         if (!result) return;
-        if (result.state === 'confirmed') {
+        if (result.state === 'confirmed' || result.state === 'unchanged') {
           if (revision === attempt.revision && draft.value === attempt.text) draft.value = '';
-          show('IRC confirmed the topic.');
+          show(result.state === 'unchanged' ? 'The topic is already current.' : 'IRC confirmed the topic.');
         } else show(result.state === 'refused' ? 'IRC refused the topic. Keep your draft.' : 'Topic unconfirmed. Keep your draft; it will not be replayed.');
       } catch (error) { if (!stopped) show(error.message); }
       finally { save(); updateSend(); }
@@ -826,23 +826,28 @@
   if (!edit || !form || !window.SudaChannelControls) return;
   const input = document.getElementById('topic-draft'), status = document.getElementById('topic-feedback');
   const save = document.getElementById('topic-save'), clear = document.getElementById('topic-clear'), cancel = document.getElementById('topic-cancel');
-  let binding = null, revision = 0;
+  let binding = null, revision = 0, dirty = false;
   const same = (a, b) => a && b && ['server', 'channel', 'generation', 'join'].every(key => a[key] === b[key]);
-  const close = () => { form.hidden = true; binding = null; };
+  const close = () => { form.hidden = true; binding = null; dirty = false; };
   const update = () => {
     const controls = window.SudaChannelControls, current = controls.binding;
     edit.disabled = !current || controls.busy;
-    save.disabled = clear.disabled = cancel.disabled = !current || controls.busy;
-    if (binding && !same(binding, current)) { close(); status.textContent = 'The live channel changed. Open the topic editor again.'; }
+    save.disabled = clear.disabled = !current || controls.busy;
+    cancel.disabled = controls.busy;
+    if (!form.hidden && !same(binding, current)) {
+      binding = current;
+      status.textContent = current ? 'The live channel changed. Review your text and save again.' :
+        'Live connection unavailable. Your topic text remains editable.';
+    }
   };
   edit.addEventListener('click', () => {
     const current = window.SudaChannelControls.binding;
     if (!current || window.SudaChannelControls.busy) return;
     binding = current; ++revision;
-    input.value = window.SudaChannelControls.topic ?? '';
+    if (form.hidden && !dirty) input.value = window.SudaChannelControls.topic ?? '';
     form.hidden = false; status.textContent = ''; input.focus(); update();
   });
-  input.addEventListener('input', () => { ++revision; });
+  input.addEventListener('input', () => { ++revision; dirty = true; });
   cancel.addEventListener('click', close);
   const submit = async text => {
     if (!same(binding, window.SudaChannelControls.binding) || window.SudaChannelControls.busy) return;
@@ -851,18 +856,18 @@
     try {
       const result = await window.SudaChannelControls.request('channel.topic', {text});
       if (!result || !same(selected, window.SudaChannelControls.binding)) return;
-      if (result.state === 'confirmed') {
-        status.textContent = 'IRC confirmed the topic.';
-        if (revision === submittedRevision) close();
-      } else status.textContent = result.state === 'refused' ? 'IRC refused the topic. Your text remains editable.' :
-        'Topic unconfirmed. Your text remains editable; it will not be replayed.';
+      if (result.state === 'confirmed' || result.state === 'unchanged') {
+        status.textContent = result.state === 'unchanged' ? 'The topic is already current.' : 'IRC confirmed the topic.';
+        if (revision === submittedRevision && input.value === text) close();
+      } else status.textContent = result.detail || (result.state === 'refused' ? 'IRC refused the topic. Your text remains editable.' :
+        'Topic unconfirmed. Your text remains editable; it will not be replayed.');
     } catch (error) {
       if (same(selected, window.SudaChannelControls.binding)) status.textContent = error.code ? error.message :
         'Topic unconfirmed. Your text remains editable; it will not be replayed.';
     } finally { update(); }
   };
   form.addEventListener('submit', event => { event.preventDefault(); submit(input.value); });
-  clear.addEventListener('click', () => { input.value = ''; ++revision; submit(''); });
+  clear.addEventListener('click', () => { input.value = ''; ++revision; dirty = true; submit(''); });
   for (const name of ['channel-controls', 'disconnected', 'conversation-scope'])
     document.addEventListener('sudagureum:' + name, update);
   window.addEventListener('pagehide', close);

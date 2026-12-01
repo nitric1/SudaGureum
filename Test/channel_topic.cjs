@@ -76,8 +76,52 @@ async function run() {
         require('node:assert/strict').ok(frames.includes('TOPIC #two :two  spaces <b>& 구름'));
         require('node:assert/strict').ok(frames.includes('TOPIC #two :'));
         require('node:assert/strict').ok(frames.includes('TOPIC #two :typed  topic'));
+        const control = async command => {
+            console.log(command);
+            const value = await input.next();
+            if(value.done) throw new Error('Fixture bridge ended');
+            return JSON.parse(value.value);
+        };
+        await control('controls hold');
+        await page.getByRole('button', {name: 'Edit topic', exact: true}).click();
+        await page.getByLabel('Topic text', {exact: true}).fill('held topic and chat');
+        await page.getByRole('button', {name: 'Save topic', exact: true}).click();
+        await control('controls holding');
+        await other.locator('#draft').fill('interleaved chat');
+        await other.locator('#send').click();
+        await control('controls inject');
+        const chat = await other.evaluate(async () => {
+            const form = document.getElementById('composer');
+            const saved = JSON.parse(sessionStorage.getItem('SudaGureumDraft:' + form.dataset.scope));
+            return window.SudaLive.request('submission.get', {server: form.dataset.server, channel: form.elements.channel.value, id: saved.pending.id});
+        });
+        require('node:assert/strict').ok(!['failed', 'unknown'].includes(chat.state), JSON.stringify(chat));
+        await control('controls release');
+        await expect(topic).toHaveText('held topic and chat');
+        await expect(other.locator('#draft')).toHaveValue('');
+
+        await page.getByRole('button', {name: 'Edit topic', exact: true}).click();
+        const topicInput = page.getByLabel('Topic text', {exact: true});
+        await topicInput.fill('unsaved through WSS outage');
+        const beforeOutage = await wire();
+        await page.evaluate(() => { window.socketProbe.outage = true; window.socketProbe.connections.at(-1).close(); });
+        await expect(page.locator('#topic-save')).toBeDisabled();
+        await expect(topicInput).toBeVisible();
+        await expect(topicInput).toHaveValue('unsaved through WSS outage');
+        await page.evaluate(() => { window.socketProbe.outage = false; });
+        await expect(page.locator('#topic-save')).toBeEnabled();
+        require('node:assert/strict').deepEqual(await wire(), beforeOutage, 'Topic replayed during WSS recovery');
+        await expect(topicInput).toHaveValue('unsaved through WSS outage');
+        await page.locator('#topic-save').click();
+        await expect(topic).toHaveText('unsaved through WSS outage');
+        const beforeNoop = await wire();
+        await page.getByRole('button', {name: 'Edit topic', exact: true}).click();
+        await page.locator('#topic-save').click();
+        await expect(page.locator('#topic-feedback')).toHaveText('The topic is already current.');
+        require('node:assert/strict').deepEqual(await wire(), beforeNoop, 'Unchanged topic wrote IRC');
         await other.close();
-        await expect(page.locator('tbody tr')).toHaveCount(0);
+        await expect(page.locator('tbody tr')).toHaveCount(1);
+        await expect(page.locator('tbody pre')).toHaveText('interleaved chat');
     } finally {
         bridge?.close();
         await browser.close();
