@@ -1,4 +1,4 @@
-#include "Common.h"
+﻿#include "Common.h"
 #include "WebSocketServer.h"
 #include "Configure.h"
 #include "Default.h"
@@ -385,7 +385,9 @@ namespace SudaGureum
             const auto &member = snapshot->members_[membersOffset_];
             rapidjson::StringBuffer item;
             rapidjson::Writer<rapidjson::StringBuffer> writer(item);
-            writer.StartObject(); writer.Key("nickname"); writer.String(member.nickname_); writer.EndObject();
+            writer.StartObject(); writer.Key("nickname"); writer.String(member.nickname_);
+            if(member.prefix_) { writer.Key("prefix"); writer.String(&member.prefix_, 1); }
+            writer.EndObject();
             // Leave space for the envelope, scope, counters and next cursor.
             if(entries.GetSize() + item.GetSize() + 1 > memberBudget) break;
             members.RawValue(item.GetString(), item.GetSize(), rapidjson::kObjectType);

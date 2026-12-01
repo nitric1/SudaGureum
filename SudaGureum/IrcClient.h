@@ -42,16 +42,8 @@ namespace SudaGureum
 
         struct Participant
         {
-            enum Modes : size_t
-            {
-                Voice = 0,
-                HalfOp,
-                Op,
-                Admin,
-                Owner
-            };
-
-            std::bitset<5> modes_;
+            std::bitset<256> roleModes_; // Keyed by the advertised mode byte.
+            char prefix_ = 0; // Highest known role, projected when publishing a snapshot.
             std::string nickname_;
             bool away_;
 
@@ -98,8 +90,15 @@ namespace SudaGureum
             std::string topicSetter_;
             std::chrono::system_clock::time_point topicSetTime_;
             ChannelParticipantSet participants_;
-            struct RosterChange { std::string nickname_; std::optional<Participant> participant_; };
+            struct RosterChange
+            {
+                std::string nickname_;
+                std::optional<Participant> participant_;
+                char role_ = 0;
+                bool adding_ = false;
+            };
             std::vector<RosterChange> rosterChanges_;
+            std::set<std::string> rosterDepartures_;
             size_t rosterBytes_ = 0;
             bool namesPending_ = false, resyncRoster_ = false, ambiguousRosterScope_ = false;
             std::string rosterState_ = "loading";
@@ -296,6 +295,9 @@ namespace SudaGureum
         void unavailableRoster(const std::string &channel, Channel &state);
         void changeParticipant(const std::string &channel, Channel &state, const std::string &nickname,
             std::optional<Participant> participant, bool names = false, bool publish = true);
+        bool changeParticipantRole(const std::string &channel, Channel &state,
+            const std::string &nickname, char mode, bool adding);
+        bool setNicknamePrefixes(const std::string &advertisement);
         void remapRosters();
         Participant parseParticipant(const std::string &nicknameWithPrefix) const;
 
@@ -339,6 +341,7 @@ namespace SudaGureum
         std::array<std::string, 4> channelModes_;
         std::string channelTypes_;
         NicknamePrefixMap nicknamePrefixMap_;
+        std::string nicknamePrefixOrder_ = "~&@%+";
 
         bool connectBeginning_; // TODO: rename (not cool)
         std::vector<std::string> nicknameCandidates_;

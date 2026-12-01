@@ -1,4 +1,4 @@
-#include "Common.h"
+﻿#include "Common.h"
 
 #include "Archive.h"
 #include "SudaGureum.h"
@@ -173,6 +173,33 @@ namespace SudaGureum
                 client->serverOptions_.insert_or_assign("CASEMAPPING", "ascii"); client->remapRosters();
                 check(client->channels_.at("#scope[").rosterState_ == "unavailable" &&
                     client->channels_.at("#scope{").rosterState_ == "unavailable", "Mapping restoration overlapped an unretired stream");
+                client->setNicknamePrefixes("(Yov)!@+");
+                auto &atomicRoles = client->channels_["#atomic-roles"];
+                atomicRoles.topicMembership_ = ++client->nextTopicMembership_;
+                client->beginRoster("#atomic-roles", atomicRoles);
+                client->procMessage(IrcMessage("local", "353", {"Collector", "=", "#atomic-roles", "@Role"}));
+                client->procMessage(IrcMessage("local", "366", {"Collector", "#atomic-roles", "end"}));
+                publications = 0;
+                client->procMessage(IrcMessage("op!u@h", "MODE", {"#atomic-roles", "-o+Y", "Role", "Role"}));
+                check(publications == 1 && atomicRoles.participants_.at("role").roleModes_.test('Y') &&
+                    !atomicRoles.participants_.at("role").roleModes_.test('o'),
+                    "One MODE exposed intermediate role snapshots");
+
+                // Role deltas and membership overrides share the byte budget even
+                // when almost all identities have not arrived in NAMES yet.
+                client->setNicknamePrefixes("(Y)!");
+                auto &roleBounds = client->channels_["#role-bounds"];
+                roleBounds.topicMembership_ = ++client->nextTopicMembership_;
+                client->beginRoster("#role-bounds", roleBounds);
+                const std::string bufferedNick = "Buffered" + std::string(240, 'x');
+                for(size_t i = 0; i < 20000; ++i)
+                    if(i % 2)
+                        client->changeParticipant("#role-bounds", roleBounds, bufferedNick, IrcClient::Participant(bufferedNick));
+                    else
+                        client->changeParticipantRole("#role-bounds", roleBounds, bufferedNick, 'Y', true);
+                check(roleBounds.rosterState_ == "unavailable" && roleBounds.participants_.empty() &&
+                    roleBounds.rosterChanges_.empty() && roleBounds.rosterBytes_ == 0,
+                    "Buffered roles and membership changes exceeded the roster byte bound");
                 client->forceClose();
                 client->ioc_.restart(); client->ioc_.poll();
                 std::cout << "PASS: worker-delayed NAMES deadlines, nickname reuse resync, atomic rename, no-op changes and sticky stream retirement\n";

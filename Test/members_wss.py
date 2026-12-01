@@ -235,9 +235,12 @@ def lifecycle_case(executable, directory, certs):
                 from server_connections import checked_control
                 checked_control(cookie, token, scope["server"], "stop")
                 connection_count = len(irc.connections)
+                join_count = sum(line == "JOIN :#send" for _, line in irc.frames)
                 checked_control(cookie, token, scope["server"], "connect")
                 eventually(lambda: len(irc.connections) > connection_count, "Logical client was not replaced", timeout=10)
                 conn = irc.connections[-1]
+                eventually(lambda: sum(line == "JOIN :#send" for _, line in irc.frames) > join_count,
+                           "Replacement client did not request channel membership")
                 ping(irc, conn, "Collector", "logical-client-registered")
                 names(irc, conn, "#send", ["Again"])
                 replacement = expect(client, scope, ["Collector", "Again"])

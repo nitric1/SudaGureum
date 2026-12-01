@@ -76,8 +76,13 @@ cursor. The local user is included once. `membership`, `revision`,
 `mapping_generation` and `availability_generation` are opaque decimal counters; compare them as integers or
 decimal strings without losing precision. `case_mapping` is `ascii`, `rfc1459`,
 `rfc1459-strict`, `strict-rfc1459` or `unknown`. Unknown mappings use exact
-nickname spelling. Display nicknames as text. Roles and WHOIS are not part of
-stage 1; member objects can gain optional fields in later stages.
+nickname spelling. Display nicknames as text.
+
+Members in `members.open` and `members.page` may include a `prefix` string with
+the highest known role symbol; the field is absent when no role is known.
+Keep `nickname` separate. Role changes advance the revision and emit
+`members.changed` without changing the count. Symbols and precedence follow
+the server's `PREFIX` advertisement, with conventional defaults when absent.
 
 If `cursor` is non-null, request `members.page` with exactly the same three scope
 fields and `cursor`. Each successful page consumes its cursor once and replaces
@@ -123,9 +128,9 @@ Treat `unknown_operation` from an older server as roster unavailable.
 
 The history view exposes `#channel-members` with `data-state`, `data-membership`
 and `data-revision`, plus `#members-count`, `#members-status` and `#members-list`.
-Each `.member-row[data-nickname]` contains `.member-nickname` and `.member-actions`.
-Later role rendering should keep the nickname separate; explicit WHOIS controls
-belong in the actions span.
+Each `.member-row[data-nickname]` contains a separate `.member-prefix`,
+`.member-nickname` and `.member-actions` span. Explicit WHOIS controls belong in
+the actions span.
 
 `window.SudaRoster.snapshot` is null or a complete immutable page-shaped object
 with all members and a null cursor. `window.SudaRoster.current` is true only for a

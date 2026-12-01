@@ -406,7 +406,9 @@
             const row = document.createElement('li'); row.className = 'member-row'; row.dataset.nickname = member.nickname;
             const nick = document.createElement('span'); nick.className = 'member-nickname'; nick.textContent = member.nickname;
             const actions = document.createElement('span'); actions.className = 'member-actions';
-            row.append(nick, actions); fragment.append(row);
+            const prefix = document.createElement('span'); prefix.className = 'member-prefix';
+            prefix.textContent = typeof member.prefix === 'string' ? member.prefix : '';
+            row.append(prefix, nick, actions); fragment.append(row);
           }
           await new Promise(resolve => setTimeout(resolve, 0));
         }

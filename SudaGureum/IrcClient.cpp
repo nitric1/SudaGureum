@@ -1,4 +1,4 @@
-#include "Common.h"
+﻿#include "Common.h"
 
 #include "IrcClient.h"
 
@@ -103,23 +103,12 @@ namespace SudaGureum
             return line;
         }
 
-        static size_t participantModeFromPermission(char permission)
-        {
-            switch(permission)
-            {
-            case 'q':
-                return IrcClient::Participant::Owner;
-            case 'a':
-                return IrcClient::Participant::Admin;
-            case 'o':
-                return IrcClient::Participant::Op;
-            case 'h':
-                return IrcClient::Participant::HalfOp;
-            case 'v':
-                return IrcClient::Participant::Voice;
-            }
-            return std::numeric_limits<size_t>::max();
-        }
+        // Include tree links and spare replay-vector capacity in the assembly budget.
+        constexpr size_t RosterParticipantBytes =
+            sizeof(IrcClient::ChannelParticipantSet::value_type) + 4 * sizeof(void *);
+        constexpr size_t RosterChangeBytes = 2 * sizeof(IrcClient::Channel::RosterChange);
+        constexpr size_t RosterDepartureBytes = sizeof(std::string) + 4 * sizeof(void *);
+
     }
 
     const IrcClient::NicknamePrefixMap IrcClient::DefaultNicknamePrefixMap =
@@ -163,7 +152,9 @@ namespace SudaGureum
         int64_t sendOrder_ = 0;
         std::optional<size_t> deferredRead_;
         bool writeFailed_ = false;
-        bool labelsEnabled_ = false;
+        bool labelsEnabled_ = false, multiPrefixOffered_ = false;
+        enum class CapabilityRequest { None, Labels, MultiPrefix };
+        CapabilityRequest capabilityRequest_ = CapabilityRequest::None;
         std::string capabilities_;
         std::map<std::string, std::string> responseBatches_;
 
@@ -340,21 +331,29 @@ namespace SudaGureum
         roster->state_ = state.rosterState_; roster->caseMapping_ = caseMapping();
         roster->membership_ = state.topicMembership_; roster->mappingGeneration_ = mappingGeneration_;
         if(roster->state_ == "ready")
-            for(const auto &[key, member] : state.participants_) roster->members_.push_back(member);
+            for(const auto &[key, member] : state.participants_)
+            {
+                auto projected = member;
+                projected.prefix_ = 0;
+                for(char prefix : nicknamePrefixOrder_)
+                    if(member.roleModes_.test(static_cast<unsigned char>(nicknamePrefixMap_.find(prefix)->second)))
+                    { projected.prefix_ = prefix; break; }
+                roster->members_.push_back(std::move(projected));
+            }
         onChannelRoster(ChannelRosterArgs{shared_from_this(), channel, attempt_->echoScope_, std::move(roster)});
     }
 
     void IrcClient::unavailableRoster(const std::string &channel, Channel &state)
     {
         state.rosterState_ = "unavailable";
-        state.participants_.clear(); state.rosterChanges_.clear(); state.rosterBytes_ = 0;
+        state.participants_.clear(); state.rosterChanges_.clear(); state.rosterDepartures_.clear(); state.rosterBytes_ = 0;
         if(state.rosterTimer_) state.rosterTimer_->cancel();
         publishRoster(channel, state);
     }
 
     void IrcClient::beginRoster(const std::string &channel, Channel &state, bool query)
     {
-        state.participants_.clear(); state.rosterChanges_.clear(); state.rosterBytes_ = 0;
+        state.participants_.clear(); state.rosterChanges_.clear(); state.rosterDepartures_.clear(); state.rosterBytes_ = 0;
         // An unlabelled retired stream cannot be attributed after a rejoin. Stay
         // unavailable until the next connection rather than mistake its end for ours.
         if(std::ranges::any_of(retiredNames_, [this, &channel](const auto &name) { return sameChannel(name, channel); }))
@@ -388,8 +387,17 @@ namespace SudaGureum
         const auto key = nicknameKey(nickname);
         if(!names && state.namesPending_)
         {
+            if(participant && state.rosterDepartures_.contains(key))
+            {
+                // A JOIN can reuse a departed nickname; chunks cannot identify its owner.
+                state.resyncRoster_ = true;
+                unavailableRoster(channel, state);
+                return;
+            }
+            if(!participant && state.rosterDepartures_.insert(key).second)
+                state.rosterBytes_ += RosterDepartureBytes + key.size();
             state.rosterChanges_.push_back({nickname, std::move(participant)});
-            state.rosterBytes_ += 256 + 2 * nickname.size();
+            state.rosterBytes_ += RosterChangeBytes + 2 * nickname.size();
             if(state.participants_.size() + state.rosterChanges_.size() > 50000 || state.rosterBytes_ > 8 * 1024 * 1024)
                 unavailableRoster(channel, state);
             return;
@@ -398,18 +406,100 @@ namespace SudaGureum
         if(previous == state.participants_.end() && !participant) return;
         if(previous != state.participants_.end())
         {
-            if(names || (participant && previous->second.nickname_ == participant->nickname_ && previous->second.modes_ == participant->modes_)) return;
-            state.rosterBytes_ -= 128 + key.size() + previous->second.nickname_.size();
+            if(names)
+            {
+                // Duplicate chunks can contribute lower roles omitted by earlier replies.
+                if(participant)
+                {
+                    previous->second.roleModes_ |= participant->roleModes_;
+                }
+                return;
+            }
+            if(participant && previous->second.nickname_ == participant->nickname_ &&
+                previous->second.roleModes_ == participant->roleModes_) return;
+            state.rosterBytes_ -= RosterParticipantBytes + key.size() + previous->second.nickname_.size();
             state.participants_.erase(previous);
         }
         if(participant)
         {
-            state.rosterBytes_ += 128 + key.size() + nickname.size();
+            state.rosterBytes_ += RosterParticipantBytes + key.size() + nickname.size();
             state.participants_.emplace(key, std::move(*participant));
         }
         if(state.participants_.size() + state.rosterChanges_.size() > 50000 || state.rosterBytes_ > 8 * 1024 * 1024)
         { unavailableRoster(channel, state); return; }
         if(publish && state.rosterState_ == "ready") publishRoster(channel, state);
+    }
+
+    bool IrcClient::changeParticipantRole(const std::string &channel, Channel &state,
+        const std::string &nickname, char mode, bool adding)
+    {
+        if(state.rosterState_ == "unavailable" || nickname.empty() || nickname.size() > 512) return false;
+        if(state.namesPending_)
+        {
+            // Replay deltas after all chunks, including for members not seen yet.
+            state.rosterChanges_.push_back({nickname, std::nullopt, mode, adding});
+            state.rosterBytes_ += RosterChangeBytes + 2 * nickname.size();
+            if(state.participants_.size() + state.rosterChanges_.size() > 50000 || state.rosterBytes_ > 8 * 1024 * 1024)
+                unavailableRoster(channel, state);
+            return false;
+        }
+        const auto member = state.participants_.find(nicknameKey(nickname));
+        if(member == state.participants_.end() ||
+            member->second.roleModes_.test(static_cast<unsigned char>(mode)) == adding) return false;
+        member->second.roleModes_.set(static_cast<unsigned char>(mode), adding);
+        return true;
+    }
+
+    bool IrcClient::setNicknamePrefixes(const std::string &advertisement)
+    {
+        NicknamePrefixMap prefixes;
+        std::string order;
+        // An explicitly empty advertisement disables role prefixes.
+        if(!advertisement.empty())
+        {
+            const auto close = advertisement.find(')');
+            if(advertisement.front() != '(' || close == std::string::npos) return false;
+            const auto modes = advertisement.substr(1, close - 1);
+            order = advertisement.substr(close + 1);
+            if(modes.size() != order.size()) return false;
+            for(size_t i = 0; i < modes.size(); ++i)
+            {
+                const auto mode = static_cast<unsigned char>(modes[i]);
+                const auto prefix = static_cast<unsigned char>(order[i]);
+                if(!((mode >= 'A' && mode <= 'Z') || (mode >= 'a' && mode <= 'z')) ||
+                    prefix <= ' ' || prefix >= 127 || (prefix >= 'A' && prefix <= 'Z') ||
+                    (prefix >= 'a' && prefix <= 'z') || (prefix >= '0' && prefix <= '9') ||
+                    std::string_view(",:()[]\\`_^{}|-").find(prefix) != std::string_view::npos ||
+                    !prefixes.insert(CcPair(order[i], modes[i])).second) return false;
+            }
+        }
+        const bool mappingChanged = prefixes != nicknamePrefixMap_;
+        if(order == nicknamePrefixOrder_ && !mappingChanged) return false;
+        nicknamePrefixMap_ = std::move(prefixes);
+        nicknamePrefixOrder_ = std::move(order);
+        // Rank-only changes preserve parsed modes. A new symbol/mode mapping
+        // cannot interpret an unfinished stream, so drain it before querying again.
+        for(auto &[channel, state] : channels_)
+        {
+            if(mappingChanged && state.namesPending_)
+            {
+                state.resyncRoster_ = true;
+                unavailableRoster(channel, state);
+                continue;
+            }
+            // Roles no longer advertised must not reappear if the mode is reused.
+            for(auto &[key, member] : state.participants_)
+                for(size_t mode = 0; mode < member.roleModes_.size(); ++mode)
+                    if(member.roleModes_.test(mode) &&
+                        nicknamePrefixMap_.get<1>().find(static_cast<char>(mode)) == nicknamePrefixMap_.get<1>().end())
+                        member.roleModes_.reset(mode);
+            for(auto &change : state.rosterChanges_)
+            {
+                if(change.role_ && nicknamePrefixMap_.get<1>().find(change.role_) == nicknamePrefixMap_.get<1>().end())
+                    change.nickname_.clear();
+            }
+        }
+        return true;
     }
 
     void IrcClient::remapRosters()
@@ -790,6 +880,7 @@ namespace SudaGureum
             channelModes_ = {};
             channelTypes_.clear();
             nicknamePrefixMap_ = DefaultNicknamePrefixMap;
+            nicknamePrefixOrder_ = "~&@%+";
             ambiguousFeedbackChannels_.clear();
             channels_.clear();
             retiredNames_.clear();
@@ -1129,8 +1220,7 @@ namespace SudaGureum
         {
             auto it = nicknamePrefixMap_.find(nicknameWithPrefix[offset]);
             if(it == nicknamePrefixMap_.end()) break;
-            size_t mode = participantModeFromPermission(it->second);
-            if(mode < participant.modes_.size()) participant.modes_.set(mode);
+            participant.roleModes_.set(static_cast<unsigned char>(it->second));
         }
         participant.nickname_ = nicknameWithPrefix.substr(offset);
         return participant;
@@ -1524,18 +1614,43 @@ namespace SudaGureum
                 std::vector<std::string> caps;
                 boost::split(caps, attempt_->capabilities_, boost::is_any_of(" "));
                 auto has = [&caps](const char *cap) { return std::ranges::find(caps, cap) != caps.end(); };
+                attempt_->multiPrefixOffered_ = has("multi-prefix");
                 if(has("labeled-response") && has("batch"))
+                {
+                    attempt_->capabilityRequest_ = Attempt::CapabilityRequest::Labels;
                     sendMessage(IrcMessage("CAP", {"REQ", "batch labeled-response"}));
+                }
+                else if(attempt_->multiPrefixOffered_)
+                {
+                    attempt_->capabilityRequest_ = Attempt::CapabilityRequest::MultiPrefix;
+                    sendMessage(IrcMessage("CAP", {"REQ", "multi-prefix"}));
+                }
                 else sendMessage(IrcMessage("CAP", {"END"}));
             }
             else if(message.params_[1] == "ACK" || message.params_[1] == "NAK")
             {
                 std::vector<std::string> caps;
                 boost::split(caps, message.params_.back(), boost::is_any_of(" "));
-                attempt_->labelsEnabled_ = message.params_[1] == "ACK" &&
-                    std::ranges::find(caps, "labeled-response") != caps.end() &&
-                    std::ranges::find(caps, "batch") != caps.end();
-                sendMessage(IrcMessage("CAP", {"END"}));
+                auto has = [&caps](const char *cap) { return std::ranges::find(caps, cap) != caps.end(); };
+                if(attempt_->capabilityRequest_ == Attempt::CapabilityRequest::Labels && has("batch") && has("labeled-response"))
+                {
+                    attempt_->labelsEnabled_ = message.params_[1] == "ACK";
+                    if(attempt_->multiPrefixOffered_)
+                    {
+                        attempt_->capabilityRequest_ = Attempt::CapabilityRequest::MultiPrefix;
+                        sendMessage(IrcMessage("CAP", {"REQ", "multi-prefix"}));
+                    }
+                    else
+                    {
+                        attempt_->capabilityRequest_ = Attempt::CapabilityRequest::None;
+                        sendMessage(IrcMessage("CAP", {"END"}));
+                    }
+                }
+                else if(attempt_->capabilityRequest_ == Attempt::CapabilityRequest::MultiPrefix && has("multi-prefix"))
+                {
+                    attempt_->capabilityRequest_ = Attempt::CapabilityRequest::None;
+                    sendMessage(IrcMessage("CAP", {"END"}));
+                }
             }
             return;
         }
@@ -1603,6 +1718,7 @@ namespace SudaGureum
             if(channel == channels_.end()) return;
 
             size_t nextParam = 2;
+            bool rolesChanged = false;
             std::optional<bool> adding;
             for(char mode : message.params_[1])
             {
@@ -1627,12 +1743,9 @@ namespace SudaGureum
                 // An incomplete mode update cannot be interpreted without shifting later arguments.
                 if(nextParam == message.params_.size()) break;
                 const auto &parameter = message.params_[nextParam ++];
-                size_t permission = participantModeFromPermission(mode);
-                if(!prefix || permission >= Participant().modes_.size()) continue;
-                auto participant = channel->second.participants_.find(nicknameKey(parameter));
-                if(participant != channel->second.participants_.end())
-                    participant->second.modes_.set(permission, *adding);
+                if(prefix) rolesChanged |= changeParticipantRole(channel->first, channel->second, parameter, mode, *adding);
             }
+            if(rolesChanged && channel->second.rosterState_ == "ready") publishRoster(channel->first, channel->second);
         }
         else if(message.command_ == "NICK")
         {
@@ -1735,6 +1848,7 @@ namespace SudaGureum
             if(message.params_.size() < 2) return;
             const auto previousOption = serverOptions_.find("CASEMAPPING");
             const auto previousMapping = previousOption == serverOptions_.end() ? std::string("rfc1459") : previousOption->second;
+            bool prefixesChanged = false;
             std::string name, value;
             for(auto it = ++ message.params_.begin(), end = -- message.params_.end(); it != end; ++ it)
             {
@@ -1743,6 +1857,7 @@ namespace SudaGureum
                 if(name.starts_with('-'))
                 {
                     serverOptions_.erase(name.substr(1));
+                    if(name == "-PREFIX") prefixesChanged |= setNicknamePrefixes("(qaohv)~&@%+");
                     continue;
                 }
                 if(equalPos != std::string::npos)
@@ -1775,26 +1890,14 @@ namespace SudaGureum
                 }
                 else if(name == "PREFIX")
                 {
-                    static const std::regex PrefixRegex("\\(([A-Za-z]+)\\)(.+)",
-                        std::regex::extended | std::regex::collate);
-                    std::smatch matched;
-                    if(std::regex_match(value, matched, PrefixRegex))
-                    {
-                        if(matched[1].length() == matched[2].length())
-                        {
-                            nicknamePrefixMap_.clear();
-                            for(auto valueIt = matched[1].first, keyIt = matched[2].first;
-                                valueIt != matched[1].second && keyIt != matched[2].second;
-                                ++ valueIt, ++ keyIt)
-                            {
-                                nicknamePrefixMap_.insert(CcPair(*keyIt, *valueIt));
-                            }
-                        }
-                    }
+                    prefixesChanged |= setNicknamePrefixes(value);
                 }
             }
             const auto currentOption = serverOptions_.find("CASEMAPPING");
             if(previousMapping != (currentOption == serverOptions_.end() ? "rfc1459" : currentOption->second)) remapRosters();
+            else if(prefixesChanged)
+                for(auto &[channel, state] : channels_)
+                    if(state.rosterState_ == "ready") publishRoster(channel, state);
         }
         else if(message.command_ == "331") // RPL_NOTOPIC
         {
@@ -1852,9 +1955,25 @@ namespace SudaGureum
                     unavailableRoster(joined->first, state);
                 state.namesPending_ = false;
                 auto changes = std::move(state.rosterChanges_);
+                state.rosterDepartures_.clear();
                 if(state.rosterState_ == "loading")
                     for(auto &change : changes)
-                        changeParticipant(joined->first, state, change.nickname_, std::move(change.participant_));
+                    {
+                        if(change.nickname_.empty()) continue;
+                        if(change.role_)
+                            changeParticipantRole(joined->first, state, change.nickname_, change.role_, change.adding_);
+                        else
+                        {
+                            // JOIN confirms presence; it does not erase roles learned by NAMES.
+                            if(change.participant_)
+                            {
+                                const auto known = state.participants_.find(nicknameKey(change.nickname_));
+                                if(known != state.participants_.end())
+                                    change.participant_->roleModes_ |= known->second.roleModes_;
+                            }
+                            changeParticipant(joined->first, state, change.nickname_, std::move(change.participant_));
+                        }
+                    }
                 if(state.rosterTimer_) state.rosterTimer_->cancel();
                 if(state.resyncRoster_ && !state.ambiguousRosterScope_)
                 {
@@ -1866,7 +1985,7 @@ namespace SudaGureum
                     state.rosterState_ = "ready";
                     // Recount after releasing the initial-assembly override records.
                     state.rosterBytes_ = 0;
-                    for(const auto &[key, member] : state.participants_) state.rosterBytes_ += 128 + key.size() + member.nickname_.size();
+                    for(const auto &[key, member] : state.participants_) state.rosterBytes_ += RosterParticipantBytes + key.size() + member.nickname_.size();
                     publishRoster(joined->first, state);
                 }
             }

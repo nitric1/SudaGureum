@@ -8,7 +8,7 @@ const fixtureInput = readline.createInterface({input: process.stdin});
 const input = fixtureInput[Symbol.asyncIterator]();
 const home = 'https://localhost:44444/history';
 const mode = process.argv[2];
-const peerReply = `B from peer 구름 "<markup>" & 'reply'`;
+const peerReply = `B from peer êµ¬ë¦„ "<markup>" & 'reply'`;
 
 async function fixture(command, ...args) {
     process.stdout.write(JSON.stringify([command, ...args]) + '\n');
@@ -402,10 +402,39 @@ async function rosterChecks(page) {
     assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(r => r.op === 'members.open').length), unsupportedRequests);
     await page.reload();
     await expect(count).toHaveText('(3)');
+    await rolePrefixes(page);
     await page.locator('#leave-channel button').click();
     await expect(page.locator('#members-count')).toHaveText('');
     await expect(page.locator('#members-list li')).toHaveCount(0);
     console.error('PASS Chromium scoped roster lifecycle, text rendering, paging under revisions, stale actions, reconnect and bounded retries');
+}
+
+async function rolePrefixes(page) {
+    await fixture('irc',
+        ':local 366 Collector #send :End',
+        ':Collector!u@h PART #send',
+        ':local 005 Collector PREFIX=(voY)+@! CHANMODES=beI,k,flj,imnt :supported',
+        ':Collector!u@h JOIN #send',
+        ':local 353 Collector = #send :Collector @!RolePeer Plain',
+        ':local 366 Collector #send :End');
+    await expect(page.locator('#members-count')).toHaveText('(3)');
+    const member = page.locator('.member-row[data-nickname="RolePeer"]');
+    await expect(member.locator('.member-nickname')).toHaveText('RolePeer');
+    await expect(member.locator('.member-prefix')).toHaveText('@');
+    const membership = await page.locator('#channel-members').getAttribute('data-membership');
+    // The advertised v role outranks o, and the custom Y role is the last fallback.
+    for (const [change, prefix] of [['+v', '+'], ['-v', '@'], ['-o', '!'], ['-Y', '']]) {
+        await fixture('irc', ':Oper!p@local MODE #send ' + change + ' RolePeer');
+        await expect(member.locator('.member-prefix')).toHaveText(prefix);
+        await expect(member.locator('.member-nickname')).toHaveText('RolePeer');
+        await expect(page.locator('#members-count')).toHaveText('(3)');
+        assert.equal(await page.locator('#channel-members').getAttribute('data-membership'), membership);
+    }
+    await page.reload();
+    await expect(member.locator('.member-prefix')).toHaveText('');
+    await expect(member.locator('.member-nickname')).toHaveText('RolePeer');
+    await expect(page.locator('#members-count')).toHaveText('(3)');
+    console.error('PASS Chromium role promotion, fallback and removal with stable nick/count');
 }
 
 async function main() {
@@ -453,6 +482,7 @@ async function main() {
                 await catchUp(page);
                 await restoreHistory(page);
             }
+            await rolePrefixes(page);
             await privacy(page, context);
         }
         assert.deepEqual(polls, [], 'Conversation page issued periodic HTTP update requests');
