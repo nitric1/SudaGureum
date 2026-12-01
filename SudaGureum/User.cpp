@@ -547,6 +547,44 @@ namespace SudaGureum
         return found == rosters_.end() ? std::make_shared<const Roster>() : found->second;
     }
 
+    std::optional<User::WhoisTarget> User::whoisTarget(const std::string &server, int64_t channelId,
+        uint64_t publicMembership, const std::string &token, Whois::Clock::time_point accepted)
+    {
+        std::scoped_lock lock(serversLock_, collectionStateLock_);
+        const auto profile = servers_.find(server);
+        if(profile == servers_.end() || profile->name_ != server || !profile->desiredConnection_) return std::nullopt;
+        const auto client = profile->ircClient_.lock();
+        const auto record = std::ranges::find(profile->catalog_.channels_, channelId, &ChannelRecord::id_);
+        if(!client || record == profile->catalog_.channels_.end() || !record->desiredMembership_) return std::nullopt;
+        const auto key = std::make_pair(server, record->channel_);
+        const auto state = memberships_.find(key);
+        const auto topic = topics_.find(key);
+        const auto roster = rosters_.find({server, channelId});
+        if(state == memberships_.end() || state->second.state_ != MembershipInfo::Joined || topic == topics_.end() ||
+            roster == rosters_.end() || roster->second->state_ != "ready" || !publicMembership ||
+            publicMembership != topic->second.rosterMembership_ || publicMembership != roster->second->membership_) return std::nullopt;
+        const auto &members = roster->second->members_;
+        const auto member = std::ranges::find(members, token, &IrcClient::Participant::token_);
+        if(token.empty() || member == members.end()) return std::nullopt;
+        auto scope = std::make_shared<IrcClient::WhoisScope>();
+        scope->channel_ = record->channel_; scope->attempt_ = topic->second.attempt_;
+        scope->nickname_ = member->nickname_; scope->memberToken_ = token;
+        scope->membership_ = topic->second.membership_; scope->rosterMembership_ = publicMembership;
+        scope->availabilityGeneration_ = roster->second->availabilityGeneration_;
+        scope->mappingGeneration_ = roster->second->mappingGeneration_; scope->client_ = client; scope->accepted_ = accepted;
+        return WhoisTarget{client, std::move(scope)};
+    }
+
+    bool User::currentWhois(const std::string &server, int64_t channelId, const IrcClient::WhoisScope &scope)
+    {
+        if(!scope.current_) return false;
+        const auto target = whoisTarget(server, channelId, scope.rosterMembership_, scope.memberToken_, scope.accepted_);
+        return target && target->client_ == scope.client_.lock() && target->scope_->attempt_ == scope.attempt_ &&
+            target->scope_->nickname_ == scope.nickname_ && target->scope_->membership_ == scope.membership_ &&
+            target->scope_->mappingGeneration_ == scope.mappingGeneration_ &&
+            target->scope_->availabilityGeneration_ == scope.availabilityGeneration_;
+    }
+
     uint64_t User::observeRoster(std::string server, int64_t channelId, std::function<void()> changed)
     {
         std::lock_guard<std::mutex> lock(rosterObserversLock_);

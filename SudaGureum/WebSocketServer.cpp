@@ -1,4 +1,4 @@
-﻿#include "Common.h"
+#include "Common.h"
 #include "WebSocketServer.h"
 #include "Configure.h"
 #include "Default.h"
@@ -61,7 +61,7 @@ namespace SudaGureum
 
     WebSocketConnection::WebSocketConnection(asio::strand<asio::io_context::executor_type> strand,
         std::shared_ptr<BufferedWriterSocketBase> socket, UserSession session)
-        : strand_(std::move(strand)), socket_(std::move(socket)), session_(std::move(session)), closeTimer_(strand_), membersCursorTimer_(strand_) {}
+        : strand_(std::move(strand)), socket_(std::move(socket)), session_(std::move(session)), closeTimer_(strand_), membersCursorTimer_(strand_), whoisTimer_(strand_) {}
 
     WebSocketConnection::~WebSocketConnection()
     {
@@ -144,13 +144,13 @@ namespace SudaGureum
         closeTimer_.async_wait([self = shared_from_this()](const auto &ec) { if(!ec) self->stop(); });
     }
 
-    void WebSocketConnection::queue(WebSocketFrameOpcode opcode, std::vector<uint8_t> payload, std::optional<MembersScope> members)
+    void WebSocketConnection::queue(WebSocketFrameOpcode opcode, std::vector<uint8_t> payload, std::optional<MembersScope> members, std::shared_ptr<WhoisDelivery> whois)
     {
         if(stopped_ || revoked_) return;
         auto frame = encodeFrame(opcode, payload);
         if(writing_ && (pendingBytes_ > MaxPendingBytes || frame.size() > MaxPendingBytes - pendingBytes_)) { stop(); return; }
         pendingBytes_ += frame.size();
-        output_.push_back({std::move(frame), std::move(members)});
+        output_.push_back({std::move(frame), std::move(members), std::move(whois)});
         writeNext();
     }
 
@@ -160,6 +160,20 @@ namespace SudaGureum
         if(!validSession()) { stop(); return; }
         // A queued roster response can outlive its selected conversation or IRC
         // membership while another write is held. Recheck immediately at dispatch.
+        if(output_.front().whois_ && whoisFailure(output_.front().whois_))
+        {
+            const auto delivery = output_.front().whois_;
+            const auto code = whoisFailure(delivery);
+            rapidjson::StringBuffer buffer;
+            rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+            json.StartObject(); json.Key("type"); json.String("error"); json.Key("id"); json.String(*delivery->request_.id_);
+            json.Key("error"); json.StartObject(); json.Key("code"); json.String(code); json.EndObject(); json.EndObject();
+            pendingBytes_ -= output_.front().frame_.size();
+            output_.front().frame_ = encodeFrame(WebSocketFrameOpcode::Text, {buffer.GetString(), buffer.GetString() + buffer.GetSize()});
+            output_.front().whois_.reset();
+            pendingBytes_ += output_.front().frame_.size();
+            clearWhois();
+        }
         if(output_.front().members_)
         {
             const auto &scope = *output_.front().members_;
@@ -182,9 +196,11 @@ namespace SudaGureum
             }
         }
         writing_ = true;
+        const bool privateWrite = bool(output_.front().whois_);
         auto frame = std::move(output_.front().frame_);
         output_.pop_front();
         pendingBytes_ -= frame.size();
+        if(privateWrite) clearWhois();
         socket_->asyncWrite(std::move(frame), [self = shared_from_this()](const auto &ec, size_t)
         {
             self->writing_ = false;
@@ -211,6 +227,12 @@ namespace SudaGureum
     void WebSocketConnection::dispatch(const SudaGureumRequest &request)
     {
         if(closing_ || !validSession()) return;
+        if(request.valid_ && request.operation_ == "members.whois")
+        {
+            try { whoisRequest(request); }
+            catch(const std::exception &) { clearWhois(); error(request, "whois_refused"); }
+            return;
+        }
         if(request.valid_ && (request.operation_ == "members.open" || request.operation_ == "members.page"))
         {
             try { membersRequest(request); }
@@ -301,6 +323,125 @@ namespace SudaGureum
         if(validSession()) queue(WebSocketFrameOpcode::Text, std::vector<uint8_t>(buffer.GetString(), buffer.GetString() + buffer.GetSize()));
     }
 
+    bool WebSocketConnection::currentWhois(const std::shared_ptr<WhoisDelivery> &delivery)
+    {
+        return delivery && whois_ == delivery && delivery->subscription_ == subscription_ &&
+            delivery->server_ == server_ && delivery->channelId_ == channelId_ && delivery->generation_ == generation_ &&
+            !revoked_ && !stopped_ && !closing_ && delivery->scope_->current_ &&
+            user_ && user_->currentWhois(server_, channelId_, *delivery->scope_);
+    }
+
+    const char *WebSocketConnection::whoisFailure(const std::shared_ptr<WhoisDelivery> &delivery)
+    {
+        if(!delivery) return "whois_stale";
+        return Whois::deliveryError(currentWhois(delivery), delivery->scope_->accepted_, Whois::Clock::now());
+    }
+
+    void WebSocketConnection::clearWhois()
+    {
+        const auto previous = std::move(whois_);
+        whoisTimer_.cancel();
+        if(!previous) return;
+        previous->scope_->current_ = false;
+        std::erase_if(output_, [&](const Output &item)
+        {
+            if(item.whois_ != previous) return false;
+            pendingBytes_ -= item.frame_.size(); return true;
+        });
+        if(auto client = previous->client_.lock())
+            client->dispatch([scope = previous->scope_](IrcClient &irc) { irc.cancelWhois(scope); });
+    }
+
+    void WebSocketConnection::checkWhois()
+    {
+        if(!whois_) return;
+        const auto code = whoisFailure(whois_);
+        if(!code) return;
+        const auto request = whois_->request_;
+        clearWhois();
+        if(validSession()) error(request, code);
+    }
+
+    void WebSocketConnection::whoisRequest(const SudaGureumRequest &request)
+    {
+        rapidjson::Document envelope;
+        if(request.parameters_.empty() || envelope.Parse<rapidjson::kParseIterativeFlag>(request.parameters_.c_str()).HasParseError())
+        { error(request, "invalid_request"); return; }
+        const auto &params = envelope["params"];
+        std::set<std::string> fields;
+        for(auto it = params.MemberBegin(); it != params.MemberEnd(); ++it)
+            if(!fields.emplace(it->name.GetString(), it->name.GetStringLength()).second || !it->value.IsString() || !it->value.GetStringLength())
+            { error(request, "invalid_request"); return; }
+        if(fields != std::set<std::string>{"server", "channel", "generation", "membership", "member"})
+        { error(request, "invalid_request"); return; }
+        auto value = [&](const char *key) { return std::string(params[key].GetString(), params[key].GetStringLength()); };
+        uint64_t membership = 0;
+        if(!counter(params["membership"], membership)) { error(request, "invalid_request"); return; }
+        if(!conversationObserver_ || !membersObserver_ || value("server") != server_ ||
+            value("channel") != std::to_string(channelId_) || value("generation") != generation_)
+        { error(request, "whois_stale"); return; }
+        checkWhois();
+        if(whois_) { error(request, "whois_busy"); return; }
+        const auto accepted = Whois::Clock::now();
+        const auto target = user_->whoisTarget(server_, channelId_, membership, value("member"), accepted);
+        if(!target) { error(request, "whois_stale"); return; }
+        if(lastWhois_ && accepted - *lastWhois_ < std::chrono::seconds(1)) { error(request, "whois_rate_limited"); return; }
+        auto delivery = std::make_shared<WhoisDelivery>();
+        delivery->request_ = request; delivery->request_.parameters_.clear();
+        delivery->scope_ = target->scope_; delivery->client_ = target->client_;
+        delivery->subscription_ = subscription_; delivery->server_ = server_; delivery->channelId_ = channelId_; delivery->generation_ = generation_;
+        const auto weakUser = std::weak_ptr<User>(user_);
+        const auto weakScope = std::weak_ptr<IrcClient::WhoisScope>(delivery->scope_);
+        const auto session = session_;
+        delivery->scope_->valid_ = [weakUser, weakScope, server = server_, channel = channelId_, session]
+        {
+            const auto user = weakUser.lock(); const auto scope = weakScope.lock();
+            const auto authorized = UserSessions::instance().get(session.sessionKey_);
+            return user && scope && scope->current_ && authorized && authorized->userId_ == session.userId_ &&
+                user->currentWhois(server, channel, *scope);
+        };
+        whois_ = delivery; lastWhois_ = accepted;
+        whoisTimer_.expires_at(accepted + std::chrono::seconds(8));
+        whoisTimer_.async_wait([self = shared_from_this(), delivery](const auto &ec)
+        {
+            if(ec || self->whois_ != delivery) return;
+            const auto request = delivery->request_;
+            const auto code = self->whoisFailure(delivery);
+            self->clearWhois();
+            if(self->validSession()) self->error(request, code ? code : "whois_timeout");
+        });
+        const std::weak_ptr<WebSocketConnection> weak = shared_from_this();
+        target->client_->dispatch([weak, delivery](IrcClient &irc)
+        {
+            irc.requestWhois(delivery->scope_, [weak, delivery](Whois::Result result)
+            {
+                if(auto self = weak.lock()) asio::post(self->strand_, [self, delivery, result = std::move(result)]() mutable
+                { self->deliverWhois(delivery, std::move(result)); });
+            });
+        });
+    }
+
+    void WebSocketConnection::deliverWhois(const std::shared_ptr<WhoisDelivery> &delivery, Whois::Result value)
+    {
+        if(whois_ != delivery || !validSession()) return;
+        if(const auto code = whoisFailure(delivery))
+        {
+            const auto request = delivery->request_; clearWhois(); error(request, code); return;
+        }
+        if(!value.error_.empty())
+        {
+            const auto request = delivery->request_; clearWhois(); error(request, value.error_.c_str()); return;
+        }
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+        json.StartObject(); json.Key("server"); json.String(server_); json.Key("channel"); json.String(std::to_string(channelId_));
+        json.Key("generation"); json.String(generation_); json.Key("membership"); json.String(std::to_string(delivery->scope_->rosterMembership_));
+        json.Key("member"); json.String(delivery->scope_->memberToken_);
+        const auto identity = value.json();
+        json.Key("whois"); json.RawValue(identity.data(), identity.size(), rapidjson::kObjectType); json.EndObject();
+        result(delivery->request_, {buffer.GetString(), buffer.GetSize()}, std::nullopt, delivery);
+    }
+
     void WebSocketConnection::releaseMembersCursor()
     {
         membersSnapshot_.reset(); membersCursor_.clear(); membersOffset_ = 0;
@@ -345,7 +486,7 @@ namespace SudaGureum
                     {
                         *pending = false;
                         if(subscription != self->subscription_ || !self->membersObserver_ || self->stopped_) return;
-                        self->membersDirty_ = true; self->pumpSubscriptions();
+                        self->membersDirty_ = true; self->checkWhois(); self->pumpSubscriptions();
                     });
             });
             // Register before taking the snapshot so no change can be missed.
@@ -386,6 +527,7 @@ namespace SudaGureum
             rapidjson::StringBuffer item;
             rapidjson::Writer<rapidjson::StringBuffer> writer(item);
             writer.StartObject(); writer.Key("nickname"); writer.String(member.nickname_);
+            writer.Key("member"); writer.String(member.token_);
             if(member.prefix_) { writer.Key("prefix"); writer.String(&member.prefix_, 1); }
             writer.EndObject();
             // Leave space for the envelope, scope, counters and next cursor.
@@ -546,20 +688,22 @@ namespace SudaGureum
     void WebSocketConnection::clearConversation()
     {
         ++subscription_;
+        clearWhois();
         clearMembers();
         if(user_) user_->archive().detach(conversationObserver_);
         conversationObserver_ = 0;
         dirty_ = false;
     }
 
-    void WebSocketConnection::result(const SudaGureumRequest &request, const std::string &data, std::optional<MembersScope> members)
+    void WebSocketConnection::result(const SudaGureumRequest &request, const std::string &data, std::optional<MembersScope> members, std::shared_ptr<WhoisDelivery> whois)
     {
         rapidjson::StringBuffer buffer;
         rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
         json.StartObject(); json.Key("type"); json.String("result"); json.Key("id"); json.String(*request.id_);
         json.Key("data"); json.RawValue(data.data(), data.size(), rapidjson::kObjectType); json.EndObject();
+        if(whois && buffer.GetSize() > Whois::MaxBytes) { clearWhois(); error(request, "whois_overflow"); return; }
         if(members && buffer.GetSize() > 16 * 1024) { releaseMembersCursor(); error(request, "unavailable"); return; }
-        if(validSession()) queue(WebSocketFrameOpcode::Text, {buffer.GetString(), buffer.GetString() + buffer.GetSize()}, std::move(members));
+        if(validSession()) queue(WebSocketFrameOpcode::Text, {buffer.GetString(), buffer.GetString() + buffer.GetSize()}, std::move(members), std::move(whois));
     }
 
     void WebSocketConnection::openConversation(const SudaGureumRequest &request)

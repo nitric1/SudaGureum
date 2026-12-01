@@ -111,6 +111,11 @@ Substitute `Release` for `Debug` when using a Release build.
 
 For deterministic session expiry checks with a controlled clock, build and run `Test/SessionCheck.vcxproj` using the same configuration. For WebSocket parser and revocation checks, use `Test/WebSocketCheck.vcxproj`. Their executables are under `x64/SessionCheck/Debug/` and `x64/WebSocketCheck/Debug/`.
 
+For native WHOIS correlation and controlled dispatch checks, build and run
+[Test/WhoisCheck.vcxproj](Test/WhoisCheck.vcxproj) and
+[Test/WhoisIrc.vcxproj](Test/WhoisIrc.vcxproj) with the same configuration.
+Their executables are under x64/WhoisCheck/Release/ and x64/WhoisIrc/Release/.
+
 For template escaping, partial lookup and concurrent rendering checks, build and run the template test against this release's web directory:
 
 ```text
@@ -123,6 +128,7 @@ To exercise the signed-in page in a real browser, make the Node.js `playwright` 
 ```text
 python -B Test/stage3_browser.py <executable>
 python -B Test/nickname_completion.py <executable> --browser-channel chrome
+python -B Test/whois_wss.py <executable> --browser-channel chrome
 python -B Test/server_profiles.py <executable> --browser-channel chrome
 python -B Test/server_connections.py <executable> --browser-channel chrome
 python -B Test/server_password.py <executable> --browser-channel chrome

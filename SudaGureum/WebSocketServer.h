@@ -28,7 +28,22 @@ namespace SudaGureum
             uint64_t subscription_, membership_, mappingGeneration_, availabilityGeneration_;
             std::string caseMapping_, requestId_, state_, cursor_;
         };
-        void queue(WebSocketFrameOpcode opcode, std::vector<uint8_t> payload, std::optional<MembersScope> members = std::nullopt);
+        struct WhoisDelivery
+        {
+            SudaGureumRequest request_;
+            std::shared_ptr<IrcClient::WhoisScope> scope_;
+            std::weak_ptr<IrcClient> client_;
+            uint64_t subscription_ = 0;
+            std::string server_, generation_;
+            int64_t channelId_ = 0;
+        };
+        void whoisRequest(const SudaGureumRequest &request);
+        bool currentWhois(const std::shared_ptr<WhoisDelivery> &delivery);
+        const char *whoisFailure(const std::shared_ptr<WhoisDelivery> &delivery);
+        void clearWhois();
+        void checkWhois();
+        void deliverWhois(const std::shared_ptr<WhoisDelivery> &delivery, Whois::Result result);
+        void queue(WebSocketFrameOpcode opcode, std::vector<uint8_t> payload, std::optional<MembersScope> members = std::nullopt, std::shared_ptr<WhoisDelivery> whois = {});
         void writeNext();
         void control(const WebSocketRequest &request);
         void dispatch(const SudaGureumRequest &request);
@@ -52,7 +67,7 @@ namespace SudaGureum
         std::string conversationState();
         std::string conversationData(const std::vector<LogLine> &entries, const std::string &state);
         void error(const SudaGureumRequest &request, const char *code);
-        void result(const SudaGureumRequest &request, const std::string &data, std::optional<MembersScope> members = std::nullopt);
+        void result(const SudaGureumRequest &request, const std::string &data, std::optional<MembersScope> members = std::nullopt, std::shared_ptr<WhoisDelivery> whois = {});
 
         asio::strand<asio::io_context::executor_type> strand_;
         std::shared_ptr<BufferedWriterSocketBase> socket_;
@@ -70,7 +85,9 @@ namespace SudaGureum
         size_t membersOffset_ = 0;
         std::string membersCursor_;
         std::chrono::steady_clock::time_point membersCursorExpires_;
-        asio::steady_timer membersCursorTimer_;
+        asio::steady_timer membersCursorTimer_, whoisTimer_;
+        std::shared_ptr<WhoisDelivery> whois_;
+        std::optional<Whois::Clock::time_point> lastWhois_;
         uint64_t conversationObserver_ = 0, subscription_ = 0;
         std::string server_, channel_, generation_;
         int64_t channelId_ = 0, messageId_ = 0;
@@ -88,7 +105,7 @@ namespace SudaGureum
         WebSocketParser parser_;
         std::array<uint8_t, 65536> input_{};
         asio::steady_timer closeTimer_;
-        struct Output { std::vector<uint8_t> frame_; std::optional<MembersScope> members_; };
+        struct Output { std::vector<uint8_t> frame_; std::optional<MembersScope> members_; std::shared_ptr<WhoisDelivery> whois_; };
         std::deque<Output> output_;
         size_t pendingBytes_ = 0;
         static constexpr size_t MaxPendingBytes = 1024 * 1024;

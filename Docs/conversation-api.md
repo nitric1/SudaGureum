@@ -1,6 +1,22 @@
 # Conversation API
 
-This reference covers the operations currently delivered through SudaGureum 0.8 stage 1. Discovery, account status/unread/mentions, conversation history and recovery, submission send/lookup, read acknowledgements, bounded mention recovery and live member names are available.
+This reference covers SudaGureum 0.8. Discovery, account status/unread/mentions, conversation history and recovery, submission send/lookup, read acknowledgements, bounded mention recovery, live channel members with role prefixes and private member WHOIS are available.
+
+## Supported operations
+
+| Operation | Purpose |
+| --- | --- |
+| catalog.list | Discover saved server keys and channel IDs. |
+| account.open | Follow account catalog, connection state, unread and mention updates. |
+| conversation.open | Open or resume one selected conversation. |
+| conversation.read | Acknowledge its displayed read position. |
+| submission.send / submission.get | Send or recover a durable submission. |
+| mentions.since | Read bounded mention recovery pages. |
+| members.open / members.page | Read one consistent live roster, including member tokens and optional role prefixes. |
+| members.whois | Explicitly request private structured identity for one current member token. |
+
+The catalog response contains saved identities. This reference defines operation
+support; an older server returns unknown_operation for an unavailable operation.
 
 ## Sign in and connect
 
@@ -67,7 +83,7 @@ After `conversation.open` succeeds, opt in on that same socket with exactly its
 The first page and every subsequent page have the same shape:
 
 ```json
-{"type":"result","id":"members-1","data":{"server":"network","channel":"1","generation":"view-1","state":"ready","membership":"2","revision":"17","case_mapping":"rfc1459","mapping_generation":"0","availability_generation":"3","count":"130","members":[{"nickname":"Collector"}],"cursor":"opaque-next-page"}}
+{"type":"result","id":"members-1","data":{"server":"network","channel":"1","generation":"view-1","state":"ready","membership":"2","revision":"17","case_mapping":"rfc1459","mapping_generation":"0","availability_generation":"3","count":"130","members":[{"nickname":"Collector","member":"opaque-member-token","prefix":"@"}],"cursor":"opaque-next-page"}}
 ```
 
 `state` is `loading`, `ready` or `unavailable`. Only `ready` has a decimal count
@@ -129,16 +145,18 @@ Treat `unknown_operation` from an older server as roster unavailable.
 The history view exposes `#channel-members` with `data-state`, `data-membership`
 and `data-revision`, plus `#members-count`, `#members-status` and `#members-list`.
 Each `.member-row[data-nickname]` contains a separate `.member-prefix`,
-`.member-nickname` and `.member-actions` span. Explicit WHOIS controls belong in
-the actions span.
+`.member-nickname` and `.member-actions` span. The actions span contains the explicit WHOIS button; the row carries its opaque
+member token in data-member.
 
 `window.SudaRoster.snapshot` is null or a complete immutable page-shaped object
 with all members and a null cursor. `window.SudaRoster.current` is true only for a
 current ready snapshot. `sudagureum:roster` carries each complete replacement or
-null on scope loss. `sudagureum:roster-stale` immediately invalidates actions when
+null on scope loss. `sudagureum:roster-stale` suspends new actions when
 a newer revision is announced, without discarding a complete same-membership
-list. Consumers must require `current` before using members and revalidate server
-scope at dispatch. No roster data is placed in browser storage. Rendering builds
+list. Completion requires `current`. WHOIS retains an existing same-token selection
+during provisional refresh and applies a pending reply only after confirmation;
+clicking a different visible row retires that selection even while refreshing.
+Every member action revalidates server scope at dispatch. No roster data is placed in browser storage. Rendering builds
 at most 128 rows per batch off-DOM, then replaces the visible list atomically.
 
 Archive IDs and revision counters are decimal strings, including values greater than JavaScript's safe integer range. Keep them as strings for identity and transport. No revisions are returned by discovery. Server keys and process epochs are opaque strings. Never derive server identity from display names, hostnames or channel names.
@@ -341,3 +359,78 @@ python -B Test/api_worked_example.py https://localhost:44444 --user-id owner --c
 Choose a conversation with `--server <key> --channel <id>` when needed. From an independent IRC peer in that channel, send `Reply to the API example` after receiving `Hello from the API example`. The script then reads the displayed end, disconnects briefly and resumes. Use `--resume-delay <seconds> --resume-text "expected offline reply"` to arrange missed messages during that interval. The script prints structured entries and each completed step, but no session cookie or password. Its TLS context validates the supplied CA and hostname.
 
 The private state directory stores exact attempt ID/text and atomically stores applied messages, submission/gap records and their continuation position together. Keep it across interrupted runs: a subsequent invocation looks up the stored attempt and never sends it again. An absent, pending, failed or unknown result keeps that local state for the user's explicit decision. A new intended send uses a separate state directory. `--password-stdin` is available for a parent process to pass one password line through stdin instead of an interactive prompt; do not place passwords in arguments. The TLS fixture runs this exact program, recovers 53 offline entries over multiple batches, then runs it again to verify that its saved attempt is not retransmitted.
+
+## Private member lookup
+
+Member pages add an opaque "member" token to each row. It remains stable through
+role-only updates and changes when a nickname is renamed or replaced. Do not
+construct tokens from nicknames or retain them across membership replacement.
+
+After opening a conversation and its members scope, explicitly request a lookup:
+
+~~~json
+{"type":"request","id":"lookup-1","op":"members.whois","params":{"server":"server-key","channel":"12","generation":"view-1","membership":"3","member":"opaque-token"}}
+~~~
+
+The server resolves the token to the current server spelling. Clients cannot
+supply a nickname, IRC command, server selector, mask or target list. Success uses
+the normal result envelope. Its data repeats server, channel, generation,
+membership and member, and supplies a whois object with nickname,
+username, hostname and realname. Optional server, account and away
+fields are omitted when the IRC server did not provide them. Values are text.
+
+For example, the successful response uses the same request ID and public scope:
+
+~~~json
+{"type":"result","id":"lookup-1","data":{"server":"server-key","channel":"12","generation":"view-1","membership":"3","member":"opaque-token","whois":{"nickname":"Peer","username":"peer","hostname":"example.invalid","realname":"Peer Name","server":"irc.example.invalid","account":"peer-account","away":"Back later"}}}
+~~~
+
+All identity strings are server-provided text. Missing optional fields are omitted
+rather than returned as null or empty placeholders.
+
+Only the initiating socket receives the result. The lookup is not stored in the
+archive or included in account/conversation broadcasts. Revalidate the scope and
+member token before displaying it. Clear private UI state on a different
+selection, rename, departure, logout or connection replacement; never persist it
+in browser storage or automatically retry after reconnect.
+
+Each socket and IRC connection permits one outstanding lookup and a one-second
+minimum interval, without a waiting queue. The deadline is eight seconds from
+acceptance, including worker and output delays. Replies are limited to 32 lines
+and 8 KiB, and the serialized result envelope is limited to 8 KiB.
+
+Fixed error codes are whois_busy, whois_rate_limited,
+whois_startup_overlap, whois_draining, whois_stale, whois_refused,
+whois_not_found, whois_timeout and whois_overflow. Malformed parameters use
+invalid_request. An unfinished unlabelled query blocks same-nickname retries
+until its 318 terminator or connection close, including after nickname reuse.
+At 32 retained streams, new unlabelled queries are refused.
+
+### Lookup scope and provisional roster refresh
+
+The membership in member pages and lookup envelopes is the account's public
+roster generation. It is separate from the IRC worker's local join identifier.
+A client must echo the public value supplied by its member snapshot; it must not
+infer an IRC join identifier or reuse one from another connection.
+
+A same-scope roster change is provisional until its replacement snapshot arrives.
+Keep the selected token and displayed details during an unrelated JOIN or
+role-only refresh. If a lookup finishes meanwhile, withhold its new result until
+the replacement confirms that exact token. A confirmed token loss, unavailable
+roster, membership/generation change or connection loss still clears it. Waiting
+for that confirmation does not extend the lookup deadline.
+
+Known unfinished startup WHOIS streams exclude only overlapping nicknames.
+Unknown masks or unresolvable selectors require a connection-wide plain
+attribution gate. Startup PRIVMSG and other targeted feedback without an
+unambiguous terminator exclude the same target from plain lookups until connection
+close. Their unlabelled generic errors retain the ordinary feedback path;
+uniquely labelled lookups can remain independent.
+
+Every unfinished plain scope retains bounded immutable aliases from its original
+and later supported CASEMAPPING values. Overlap checks and late reply redaction
+use those aliases even after a narrower fold. An identifiable target excludes
+only overlapping nicknames; genuinely unknown masks/selectors and the 32-stream
+capacity require a connection-wide plain gate. Labelled lookups remain independent.
+Deadline expiry uses whois_timeout whichever completion, roster
+wake-up or output dispatch observes it first; whois_stale denotes real scope loss.

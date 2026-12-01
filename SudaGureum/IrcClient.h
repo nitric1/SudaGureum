@@ -1,10 +1,11 @@
-﻿#pragma once
+#pragma once
 
 #include "Comparator.h"
 #include "Event.h"
 #include "IrcParser.h"
 #include "MtIoService.h"
 #include "Utility.h"
+#include "Whois.h"
 
 namespace SudaGureum
 {
@@ -44,7 +45,7 @@ namespace SudaGureum
         {
             std::bitset<256> roleModes_; // Keyed by the advertised mode byte.
             char prefix_ = 0; // Highest known role, projected when publishing a snapshot.
-            std::string nickname_;
+            std::string nickname_, token_;
             bool away_;
 
             Participant()
@@ -236,6 +237,21 @@ namespace SudaGureum
         using SubmissionStartCallback = std::function<bool(const std::string &, int64_t, const std::string &)>;
         void submitChannelMessage(std::string target, std::string message, SubmissionStartCallback started,
             SubmissionCallback callback, std::string submissionId = {}, int64_t channelId = 0);
+        struct WhoisScope
+        {
+            std::string channel_, attempt_, nickname_, memberToken_;
+            // membership_ is the worker-local join ID; rosterMembership_ is public.
+            uint64_t membership_ = 0, rosterMembership_ = 0, mappingGeneration_ = 0, availabilityGeneration_ = 0;
+            std::weak_ptr<IrcClient> client_;
+            Whois::Clock::time_point accepted_;
+            std::atomic<bool> current_{true};
+            // Rechecks session, socket selection and User's current member token.
+            std::function<bool()> valid_;
+        };
+        // Called on the IRC worker. User supplies the authoritative scope predicate.
+        void requestWhois(std::shared_ptr<WhoisScope> scope, std::function<void(Whois::Result)> callback);
+        void cancelWhois(const std::shared_ptr<WhoisScope> &scope);
+
         void confirmSubmissionEcho(const std::string &attempt, const std::string &channel, const std::string &id);
 
     public:
@@ -281,6 +297,8 @@ namespace SudaGureum
         bool reflectsStartupCommand(const IrcMessage &message) const;
         IrcMessage messageForDisplay(const IrcMessage &message) const;
         void write();
+        bool validWhoisScope(const std::shared_ptr<WhoisScope> &scope);
+        void completeWhois(Whois::Result result);
         void finishResponseWindow(bool timeout);
         bool handleSubmissionFeedback(const IrcMessage &message, const std::string &label, bool ambiguousDeparture = false);
         void close();

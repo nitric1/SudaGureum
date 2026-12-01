@@ -1,4 +1,4 @@
-﻿#include "Common.h"
+#include "Common.h"
 
 #include "IrcParser.h"
 
@@ -6,6 +6,22 @@
 
 namespace SudaGureum
 {
+    std::string ircNicknameKey(std::string_view nickname, std::string_view mapping)
+    {
+        std::string key(nickname);
+        if(mapping != "ascii" && mapping != "rfc1459" && mapping != "rfc1459-strict" && mapping != "strict-rfc1459") return key;
+        for(auto &c : key)
+        {
+            if(c >= 'A' && c <= 'Z') c += 'a' - 'A';
+            else if(mapping != "ascii")
+            {
+                if(c == '[' || c == ']' || c == '\\') c += '{' - '[';
+                else if(mapping == "rfc1459" && c == '^') c = '~';
+            }
+        }
+        return key;
+    }
+
     std::optional<std::string_view> ircActionText(std::string_view text)
     {
         if(!text.starts_with('\x01')) return std::nullopt;

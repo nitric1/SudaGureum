@@ -1,4 +1,4 @@
-﻿#include "Common.h"
+#include "Common.h"
 
 #include "IrcClient.h"
 
@@ -105,7 +105,7 @@ namespace SudaGureum
 
         // Include tree links and spare replay-vector capacity in the assembly budget.
         constexpr size_t RosterParticipantBytes =
-            sizeof(IrcClient::ChannelParticipantSet::value_type) + 4 * sizeof(void *);
+            sizeof(IrcClient::ChannelParticipantSet::value_type) + 32 + 4 * sizeof(void *);
         constexpr size_t RosterChangeBytes = 2 * sizeof(IrcClient::Channel::RosterChange);
         constexpr size_t RosterDepartureBytes = sizeof(std::string) + 4 * sizeof(void *);
 
@@ -146,6 +146,11 @@ namespace SudaGureum
         size_t startupWritten_ = 0;
         std::vector<IrcMessage> startupEchoes_;
         std::string expectedAccount_, welcomeServer_;
+        Whois whois_;
+        asio::steady_timer whoisTimer_;
+        uint64_t whoisSequence_ = 0;
+        std::shared_ptr<WhoisScope> whoisScope_;
+        std::function<void(Whois::Result)> whoisCallback_;
         IrcParser parser_;
         std::array<char, 65536> buffer_{};
         std::string echoScope_;
@@ -163,6 +168,7 @@ namespace SudaGureum
             , socket_(tlsContext ? std::shared_ptr<SocketBase>(std::make_shared<TcpSslSocket>(ioc, tlsContext, host)) :
                 std::shared_ptr<SocketBase>(std::make_shared<TcpSocket>(ioc)))
             , registrationDeadline_(ioc)
+            , whoisTimer_(ioc)
         {
             std::array<uint8_t, 16> random;
             if(!fillSecureRandomBytes(random)) throw std::runtime_error("Cannot identify the IRC connection attempt");
@@ -191,6 +197,7 @@ namespace SudaGureum
     {
         std::string line_;
         bool startup_ = false;
+        std::shared_ptr<WhoisScope> whois_;
         std::string target_;
         std::string nickname_;
         std::shared_ptr<Attempt> attempt_;
@@ -310,19 +317,7 @@ namespace SudaGureum
 
     std::string IrcClient::nicknameKey(std::string_view nickname) const
     {
-        const auto mapping = caseMapping();
-        std::string key(nickname);
-        if(mapping != "ascii" && mapping != "rfc1459" && mapping != "rfc1459-strict" && mapping != "strict-rfc1459") return key;
-        for(auto &c : key)
-        {
-            if(c >= 'A' && c <= 'Z') c += 'a' - 'A';
-            else if(mapping != "ascii")
-            {
-                if(c == '[' || c == ']' || c == '\\') c += '{' - '[';
-                else if(mapping == "rfc1459" && c == '^') c = '~';
-            }
-        }
-        return key;
+        return ircNicknameKey(nickname, caseMapping());
     }
 
     void IrcClient::publishRoster(const std::string &channel, Channel &state)
@@ -417,11 +412,19 @@ namespace SudaGureum
             }
             if(participant && previous->second.nickname_ == participant->nickname_ &&
                 previous->second.roleModes_ == participant->roleModes_) return;
+            if(participant && participant->nickname_ == previous->second.nickname_)
+                participant->token_ = previous->second.token_;
             state.rosterBytes_ -= RosterParticipantBytes + key.size() + previous->second.nickname_.size();
             state.participants_.erase(previous);
         }
         if(participant)
         {
+            if(participant->token_.empty())
+            {
+                std::array<uint8_t, 16> bytes;
+                if(!fillSecureRandomBytes(bytes)) { unavailableRoster(channel, state); return; }
+                for(auto byte : bytes) participant->token_ += std::format("{:02x}", byte);
+            }
             state.rosterBytes_ += RosterParticipantBytes + key.size() + nickname.size();
             state.participants_.emplace(key, std::move(*participant));
         }
@@ -505,6 +508,8 @@ namespace SudaGureum
     void IrcClient::remapRosters()
     {
         ++mappingGeneration_;
+        if(attempt_) attempt_->whois_.mappingChanged(caseMapping());
+        if(attempt_ && attempt_->whoisScope_) cancelWhois(attempt_->whoisScope_);
         for(auto &[channel, state] : channels_)
         {
             const bool collision = std::ranges::any_of(channels_, [this, &channel](const auto &entry)
@@ -1013,6 +1018,8 @@ namespace SudaGureum
 
     std::string IrcClient::messageForLog(const IrcMessage &message) const
     {
+        if(boost::iequals(message.command_, "WHOIS")) return "WHOIS :[redacted]";
+        if(Whois::detailNumeric(message.command_)) return message.command_ + " :WHOIS details omitted.";
         if(message.command_ == "PRIVMSG" && !message.params_.empty() && sameChannel(message.params_.front(), "NickServ"))
             return "PRIVMSG NickServ :[redacted]";
         if(attempt_ && !attempt_->registered_)
@@ -1058,6 +1065,75 @@ namespace SudaGureum
         write();
     }
 
+    bool IrcClient::validWhoisScope(const std::shared_ptr<WhoisScope> &scope)
+    {
+        if(!scope || !scope->current_ || !attempt_ || closed_ || quitReady_ || !attempt_->registered_ ||
+            scope->attempt_ != attempt_->echoScope_) return false;
+        const auto channel = findChannel(scope->channel_);
+        if(channel == channels_.end() || !scope->membership_ || channel->second.topicMembership_ != scope->membership_) return false;
+        if(scope->mappingGeneration_ != mappingGeneration_ || channel->second.rosterState_ != "ready" ||
+            std::ranges::any_of(departingChannels_, [this, &scope](const auto &name) { return sameChannel(name, scope->channel_); })) return false;
+        const auto member = channel->second.participants_.find(nicknameKey(scope->nickname_));
+        if(member == channel->second.participants_.end() || member->second.token_ != scope->memberToken_ ||
+            member->second.nickname_ != scope->nickname_ || scope->memberToken_.empty()) return false;
+        try { return scope->valid_ && scope->valid_(); }
+        catch(const std::exception &) { return false; }
+    }
+
+    void IrcClient::cancelWhois(const std::shared_ptr<WhoisScope> &scope)
+    {
+        if(scope) scope->current_ = false;
+        if(!attempt_ || attempt_->whoisScope_ != scope) return;
+        attempt_->whois_.cancel();
+        attempt_->whoisScope_.reset();
+        attempt_->whoisCallback_ = {};
+        attempt_->whoisTimer_.cancel();
+    }
+
+    void IrcClient::completeWhois(Whois::Result result)
+    {
+        if(!attempt_) return;
+        const auto scope = std::move(attempt_->whoisScope_);
+        const auto callback = std::move(attempt_->whoisCallback_);
+        attempt_->whoisTimer_.cancel();
+        if(callback && validWhoisScope(scope)) callback(std::move(result));
+    }
+
+    void IrcClient::requestWhois(std::shared_ptr<WhoisScope> scope, std::function<void(Whois::Result)> callback)
+    {
+        if(!validWhoisScope(scope)) { callback(Whois::Result{"whois_stale"}); return; }
+        auto attempt = attempt_;
+        std::string label;
+        if(attempt->labelsEnabled_)
+        {
+            if(attempt->whoisSequence_ == std::numeric_limits<uint64_t>::max())
+            { callback(Whois::Result{"whois_refused"}); return; }
+            label = "whois-" + attempt->echoScope_ + "-" + std::to_string(++attempt->whoisSequence_);
+        }
+        const auto now = Whois::Clock::now();
+        const auto error = attempt->whois_.begin(scope->nickname_, label, scope->accepted_, now,
+            [this](auto a, auto b) { return sameChannel(a, b); }, caseMapping());
+        if(error) { callback(Whois::Result{error}); return; }
+        attempt->whoisScope_ = scope;
+        attempt->whoisCallback_ = std::move(callback);
+        attempt->whoisTimer_.expires_at(scope->accepted_ + std::chrono::seconds(8));
+        attempt->whoisTimer_.async_wait([self = shared_from_this(), attempt, scope](const auto &ec)
+        {
+            if(ec || self->attempt_ != attempt || attempt->whoisScope_ != scope) return;
+            if(auto result = attempt->whois_.expire(Whois::Clock::now())) self->completeWhois(std::move(*result));
+        });
+        // Revalidated again immediately before asyncWrite. This is the only accepted
+        // query; normal protocol traffic can proceed while its replies are pending.
+        auto message = std::make_shared<PendingWrite>();
+        message->whois_ = scope; message->attempt_ = attempt;
+        message->line_ = (label.empty() ? "" : "@label=" + label + " ") + "WHOIS " + scope->nickname_ + "\r\n";
+        {
+            std::lock_guard<std::mutex> lock(bufferWriteLock_);
+            bufferToWrite_.push_back(std::move(message));
+        }
+        write();
+    }
+
     void IrcClient::write()
     {
         std::lock_guard<std::mutex> lock(writeLock_);
@@ -1081,9 +1157,17 @@ namespace SudaGureum
             }
         }
 
-        while(message && message->callback_)
+        while(message)
         {
-            if(message->attempt_ != attempt || quitReady_ || !attempt->registered_ ||
+            if(message->whois_)
+            {
+                if(attempt->whoisScope_ != message->whois_ || !validWhoisScope(message->whois_))
+                    cancelWhois(message->whois_);
+                else if(attempt->whois_.dispatch(Whois::Clock::now())) break;
+                else if(auto result = attempt->whois_.expire(Whois::Clock::now())) completeWhois(std::move(*result));
+            }
+            else if(!message->callback_) break;
+            else if(message->attempt_ != attempt || quitReady_ || !attempt->registered_ ||
                 findChannel(message->target_) == channels_.end())
                 message->callback_(WriteOutcome::Failed, {}, "Not joined to the channel. Submit again after joining.");
             else if(attempt->sendOrder_ == std::numeric_limits<int64_t>::max() ||
@@ -1092,10 +1176,12 @@ namespace SudaGureum
             else break;
             std::lock_guard<std::mutex> bufferLock(bufferWriteLock_);
             message.reset();
-            if(!bufferToWrite_.empty())
+            const auto next = std::ranges::find_if(bufferToWrite_, [this](const auto &entry)
+                { return !awaitingResponse_ || !entry->callback_; });
+            if(next != bufferToWrite_.end())
             {
-                message = std::move(bufferToWrite_.front());
-                bufferToWrite_.pop_front();
+                message = std::move(*next);
+                bufferToWrite_.erase(next);
             }
         }
         if(message)
@@ -1109,6 +1195,11 @@ namespace SudaGureum
                     compactHex(attempt->echoScope_) + std::format("{:016x}", message->channelId_) + submission :
                     attempt->echoScope_ + "-" + std::to_string(attempt->sendOrder_);
                 if(attempt->labelsEnabled_) message->line_ = "@label=" + message->barrier_ + " " + message->line_;
+            }
+            if(message->startup_)
+            {
+                const auto &lines = attempt->startupCommands_.lines();
+                if(attempt->startupWritten_ < lines.size()) attempt->whois_.startup(lines[attempt->startupWritten_].message, caseMapping());
             }
             activeWrite_ = message;
 
@@ -1130,6 +1221,7 @@ namespace SudaGureum
     {
         if(quitReady_)
             return;
+        cancelWhois(attempt_ ? attempt_->whoisScope_ : nullptr);
         quitReady_ = true;
         ++retryGeneration_;
         updateConnection(ConnectionInfo::Stopped);
@@ -1162,6 +1254,7 @@ namespace SudaGureum
         if(quitReady_) updateConnection(ConnectionInfo::Stopped);
         else if(const auto state = connectionInfo().state_; state == ConnectionInfo::Connecting || state == ConnectionInfo::Connected)
             publishConnectionFailure(false, "The IRC connection was interrupted. Retrying automatically.");
+        cancelWhois(attempt_ ? attempt_->whoisScope_ : nullptr);
         closed_ = true;
         connected_ = false;
         responseTimer_.cancel();
@@ -1505,6 +1598,35 @@ namespace SudaGureum
     void IrcClient::procMessage(const IrcMessage &message)
     {
         if(closed_) return;
+        std::string label;
+        if(attempt_->labelsEnabled_)
+        {
+            if(auto tag = message.tags_.find("label"); tag != message.tags_.end()) label = tag->second;
+            else if(auto batch = message.tags_.find("batch"); batch != message.tags_.end())
+                if(auto found = attempt_->responseBatches_.find(batch->second); found != attempt_->responseBatches_.end()) label = found->second;
+        }
+        if(message.command_ == "BATCH" && !message.params_.empty())
+        {
+            const auto &id = message.params_[0];
+            if(id.starts_with('+') && !label.empty() && attempt_->responseBatches_.size() < 32)
+                attempt_->responseBatches_[id.substr(1)] = label;
+            else if(id.starts_with('-'))
+            {
+                if(auto found = attempt_->responseBatches_.find(id.substr(1)); found != attempt_->responseBatches_.end())
+                {
+                    if(awaitingResponse_ && awaitingResponse_->barrier_ == found->second) finishResponseWindow(false);
+                    attempt_->responseBatches_.erase(found);
+                }
+            }
+            return;
+        }
+        if(attempt_->whoisScope_ && !validWhoisScope(attempt_->whoisScope_)) cancelWhois(attempt_->whoisScope_);
+        auto privateReply = attempt_->whois_.receive(message, label, nickname_, Whois::Clock::now(),
+            [this](auto a, auto b) { return sameChannel(a, b); });
+        if(privateReply.result_) completeWhois(std::move(*privateReply.result_));
+        if(privateReply.private_) return;
+        const auto safeFeedback = privateReply.redact_ ?
+            IrcMessage(message.command_, {message.params_[0], message.params_[1], "IRC feedback details omitted."}) : message;
         if(handleNickServReply(message)) return;
         if((message.command_ == "PRIVMSG" || message.command_ == "NOTICE") && message.params_.size() == 2 && isMyPrefix(message.prefix_))
         {
@@ -1522,10 +1644,10 @@ namespace SudaGureum
 
         //print(decodeUtf8(nickname_ + "<<< " + encodeMessage(message)) + L"\r\n");
         const bool reflected = reflectsStartupCommand(message);
-        if(!reflected) Log::instance().info("{}<<< {}", nickname_, messageForLog(message));
+        if(!reflected) Log::instance().info("{}<<< {}", nickname_, messageForLog(safeFeedback));
         if(reflected && (message.command_ == "NOTICE" || message.command_ == "PRIVMSG") &&
             sameChannel(message.params_.front(), nickname_)) return;
-        const auto display = messageForDisplay(message);
+        const auto display = messageForDisplay(safeFeedback);
 
         if(message.command_ == "ERROR")
         {
@@ -1549,28 +1671,6 @@ namespace SudaGureum
             return;
         }
 
-        std::string label;
-        if(attempt_->labelsEnabled_)
-        {
-            if(auto tag = message.tags_.find("label"); tag != message.tags_.end()) label = tag->second;
-            else if(auto batch = message.tags_.find("batch"); batch != message.tags_.end())
-                if(auto found = attempt_->responseBatches_.find(batch->second); found != attempt_->responseBatches_.end()) label = found->second;
-        }
-        if(message.command_ == "BATCH" && !message.params_.empty())
-        {
-            const auto &id = message.params_[0];
-            if(id.starts_with('+') && !label.empty() && attempt_->responseBatches_.size() < 32)
-                attempt_->responseBatches_[id.substr(1)] = label;
-            else if(id.starts_with('-'))
-            {
-                if(auto found = attempt_->responseBatches_.find(id.substr(1)); found != attempt_->responseBatches_.end())
-                {
-                    if(awaitingResponse_ && awaitingResponse_->barrier_ == found->second) finishResponseWindow(false);
-                    attempt_->responseBatches_.erase(found);
-                }
-            }
-            return;
-        }
         const auto destination = feedbackTarget(message);
         const bool pendingDeparture = std::ranges::any_of(departingChannels_, [this, &destination](const auto &entry)
             { return sameChannel(entry, destination); });
@@ -1766,7 +1866,7 @@ namespace SudaGureum
                 }
                 const auto participant = channel.second.participants_.find(nicknameKey(previous));
                 auto renamed = participant == channel.second.participants_.end() ? Participant(message.params_[0]) : participant->second;
-                renamed.nickname_ = message.params_[0];
+                renamed.nickname_ = message.params_[0]; renamed.token_.clear();
                 if(participant == channel.second.participants_.end()) continue;
                 changeParticipant(channel.first, channel.second, previous, std::nullopt, false, false);
                 changeParticipant(channel.first, channel.second, renamed.nickname_, renamed, false, false);

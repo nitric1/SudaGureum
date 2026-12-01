@@ -51,6 +51,36 @@ these local results do not constitute final review or QA approval.
 - **Privacy.** Route matched replies before `messageForLog`, submission attribution and `onServerMessage`. Redact outgoing WHOIS targets and incoming WHOIS details, including late or unsolicited replies. Return structured text only to the requesting socket. Drop queued private output on scope loss and check the scope again in the browser. Keep lookup data out of `Archive`, browser storage and account broadcasts.
 - **Accept.** Use scripted WSS and IRC peers to exercise labeled batches and unlabeled replies, account and away fields present or omitted, unknown nick, silence, oversized output, repeated clicks, unrelated server messages and overlapping startup queries. Time out or cancel a request, attempt a same-nick retry, inject the old reply before and after rejoin, and check both successful drain-and-retry and disconnect reset. Test nick reuse, delayed dispatch and session expiry or revocation with another tab, account and server open. Verify only the initiating view gets the result, and inspect logs, database rows and browser storage for absence of fixture lookup details. Rerun `Test/nickserv.py`, `Test/startup_commands.py`, `Test/account_wss.py` and `Test/submission_wss.py`.
 
+### Implementation record
+
+Implemented the private lookup through the normal member row action and
+members.whois operation. Opaque member tokens distinguish rename/replacement;
+public roster generations stay separate from IRC join IDs. Native dispatch,
+queued WSS output and the browser revalidate the request scope. Plain retired
+streams retain bounded old/current case aliases, and same-target startup feedback
+remains separate from WHOIS attribution. Provisional same-token refresh preserves
+details while withholding a new result until confirmation.
+
+Windows x64 Release MSBuild and CMake builds passed from the integrated sources.
+WhoisCheck, controlled WhoisIrc, WebSocketCheck and WebTemplatesCheck passed.
+The normal WHOIS WSS/Chrome suite passed for labelled/plain replies, bounds,
+timeout/drain/retry, startup overlap, revocation/expiry, different-row selection
+during a held refresh, and privacy in logs, SQLite and browser storage. Two real
+installation accounts were tested serially, each with two networks containing
+the same channel/nickname; foreign tokens/sessions and a switched view were
+rejected. The CMake executable also passed labelled WSS and real Chrome checks.
+
+Affected regressions passed: nickname completion, NickServ, startup commands,
+account/submission WSS, IRC roles/membership, channel part/topic, reconnect,
+HTTP connections, templates, read WSS with the independent API worked example,
+archive rejection, conversation/roster WSS including bounds, the live browser
+suite and controlled IRC transport. Test commands are in the README and native
+test projects. No schema change, service or dependency was added.
+
+Independent 0.7 database upgrade/rollback and HTTP baseline QA remain a separate
+release gate. These development results do not constitute final review or QA
+approval.
+
 ## Additive WSS contract
 
 Preserve existing `/ws` envelopes, parameter sets, batches and resume positions. Once `conversation.open` succeeds, `members.open` opts in for its server, channel and generation. The first page returns state, membership, revision, case mapping and count. `members.page` uses an opaque cursor bound to that socket and snapshot. Limit pages to 128 members and 16 KiB of encoded JSON and keep one cursor per socket with a 15-second idle timeout refreshed only when advancing to the next page. Consume each cursor once so a reader cannot pin an old roster by repeating a page. Use decimal strings for counters. Reject malformed or stale requests and release cursors on completion or scope loss. A coalesced `members.changed` event carries scope and revision only. Assemble pages from one revision, discard them on membership or generation change, and fetch a replacement if a newer revision is pending. Retain write backpressure and recheck authorization before delivering pages. Document each new operation in the client reference when its stage ships. Treat `unknown_operation` as roster unavailable. [Existing WSS contract](conversation-api.md)

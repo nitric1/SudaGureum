@@ -17,6 +17,11 @@
     <h3>Members <span id="members-count"></span></h3>
     <p id="members-status" role="status">Waiting for live members.</p>
     <ul id="members-list" aria-label="Member list"></ul>
+    <section id="member-whois" aria-label="Member details" hidden>
+      <h4>Member details</h4>
+      <p id="whois-status" role="status"></p>
+      <dl id="whois-details"></dl>
+    </section>
   </section>
   <form id="leave-channel" method="post" action="/part"{{^can_leave}} hidden{{/can_leave}}>
     <input type="hidden" name="channel" value="{{channel_id}}">

@@ -403,9 +403,11 @@
         for (let offset = 0; offset < members.length; offset += 128) {
           if (currentVersion !== version) return;
           for (const member of members.slice(offset, offset + 128)) {
-            const row = document.createElement('li'); row.className = 'member-row'; row.dataset.nickname = member.nickname;
+            const row = document.createElement('li'); row.className = 'member-row'; row.dataset.nickname = member.nickname; row.dataset.member = member.member;
             const nick = document.createElement('span'); nick.className = 'member-nickname'; nick.textContent = member.nickname;
             const actions = document.createElement('span'); actions.className = 'member-actions';
+            const whois = document.createElement('button'); whois.type = 'button'; whois.className = 'member-whois';
+            whois.textContent = 'WHOIS'; whois.setAttribute('aria-label', 'Look up ' + member.nickname); actions.append(whois);
             const prefix = document.createElement('span'); prefix.className = 'member-prefix';
             prefix.textContent = typeof member.prefix === 'string' ? member.prefix : '';
             row.append(prefix, nick, actions); fragment.append(row);
@@ -595,4 +597,110 @@
     document.addEventListener('sudagureum:' + name, invalidate);
   form.addEventListener('submit', close);
   window.addEventListener('pagehide', close);
+})();
+
+// WHOIS belongs only to this view's current explicit action. Never persist it.
+(() => {
+  const panel = document.getElementById('member-whois'), list = document.getElementById('members-list');
+  if (!panel || !list) return;
+  const status = document.getElementById('whois-status'), details = document.getElementById('whois-details');
+  const keys = ['server', 'channel', 'generation', 'membership', 'mapping_generation', 'availability_generation'];
+  let serial = 0, selected = null, pending = false, deadline = null, deferred = null;
+  const clear = () => {
+    ++serial; selected = null; pending = false; deferred = null; clearTimeout(deadline); deadline = null;
+    details.replaceChildren(); status.textContent = ''; panel.hidden = true;
+  };
+  const sameScope = (binding, roster) => binding && roster && keys.every(key => binding[key] === roster[key]);
+  const hasMember = (binding, roster) => sameScope(binding, roster) && roster.state !== 'unavailable' &&
+    roster.members.some(member => member.member === binding.member && member.nickname === binding.nickname);
+  const messages = {
+    whois_busy: 'Another lookup is still pending. Try again after it finishes.',
+    whois_rate_limited: 'Wait a moment before another lookup.',
+    whois_startup_overlap: 'An earlier server request for this nickname is still pending.',
+    whois_draining: 'An earlier lookup for this nickname is still finishing.',
+    whois_stale: 'This member is no longer current. Select a current member.',
+    whois_refused: 'The server could not complete this lookup.',
+    whois_not_found: 'This nickname was not found.',
+    whois_timeout: 'The lookup timed out.',
+    whois_overflow: 'The lookup response exceeded its limit.'
+  };
+  const apply = () => {
+    const roster = window.SudaRoster?.snapshot;
+    if (!selected || !hasMember(selected, roster)) { clear(); return; }
+    // A complete older snapshot may remain visible while S1 fetches a newer one.
+    // Keep the selection/details, but never apply a new private reply until that
+    // refresh confirms the same token in the same scope.
+    if (!window.SudaRoster.current || !deferred) return;
+    if (deferred.error) status.textContent = messages[deferred.error] || 'The lookup could not be completed.';
+    else {
+      const identity = deferred.data.whois;
+      status.textContent = 'IRC details for ' + identity.nickname;
+      const fragment = document.createDocumentFragment();
+      for (const [key, label] of [['nickname', 'Nickname'], ['username', 'Username'], ['hostname', 'Hostname'],
+          ['realname', 'Real name'], ['server', 'Server'], ['account', 'Account'], ['away', 'Away']]) {
+        if (!Object.hasOwn(identity, key)) continue;
+        const term = document.createElement('dt'), value = document.createElement('dd');
+        term.textContent = label; value.textContent = identity[key]; fragment.append(term, value);
+      }
+      details.replaceChildren(fragment);
+    }
+    deferred = null; pending = false; clearTimeout(deadline); deadline = null;
+  };
+  list.addEventListener('click', async event => {
+    const button = event.target.closest('.member-whois');
+    if (!button || !list.contains(button)) return;
+    const row = button.closest('.member-row'), roster = window.SudaRoster?.snapshot;
+    // A click is still a new selection while rows are provisional. Retire the
+    // previous action before refusing to issue a replacement network request.
+    if (!window.SudaRoster?.current || !roster) {
+      if (selected && row.dataset.member !== selected.member) {
+        clear(); panel.hidden = false; status.textContent = 'Members are updating. Select the member again when ready.';
+      }
+      return;
+    }
+    const member = roster.members.find(member => member.member === row.dataset.member);
+    if (!member) { clear(); return; }
+    if (pending) {
+      if (selected?.member !== member.member) { clear(); panel.hidden = false; status.textContent = messages.whois_busy; }
+      return;
+    }
+    clear();
+    const action = serial, binding = Object.fromEntries(keys.map(key => [key, roster[key]]));
+    binding.member = member.member; binding.nickname = member.nickname;
+    selected = binding; pending = true; panel.hidden = false; status.textContent = 'Looking up ' + member.nickname + '…';
+    deadline = setTimeout(() => {
+      if (action !== serial) return;
+      ++serial; pending = false; deferred = null; details.replaceChildren(); status.textContent = messages.whois_timeout;
+    }, 8000);
+    try {
+      const result = await window.SudaLive.request('members.whois', {
+        server: binding.server, channel: binding.channel, generation: binding.generation,
+        membership: binding.membership, member: binding.member
+      });
+      if (action !== serial) return;
+      if (!['server', 'channel', 'generation', 'membership', 'member'].every(key => result[key] === binding[key])) { clear(); return; }
+      deferred = {data: result}; apply();
+    } catch (error) {
+      if (action !== serial) return;
+      if (error.code === 'whois_stale') { clear(); return; }
+      deferred = {error: error.code || 'unavailable'}; apply();
+    }
+  });
+  document.addEventListener('sudagureum:roster', () => {
+    if (selected) apply();
+  });
+  document.addEventListener('sudagureum:roster-stale', event => {
+    if (!selected) return;
+    const scope = event.detail || {};
+    // A provisional notification is not proof of departure. Real scope changes
+    // and cleared/unavailable snapshots still invalidate immediately.
+    if (['server', 'channel', 'generation', 'membership', 'mapping_generation', 'availability_generation']
+        .some(key => scope[key] !== undefined && scope[key] !== selected[key]) ||
+        !hasMember(selected, window.SudaRoster?.snapshot)) clear();
+  });
+  for (const event of ['conversation-scope', 'disconnected', 'resume'])
+    document.addEventListener('sudagureum:' + event, clear);
+  document.addEventListener('sudagureum:transport', event => { if (event.detail.startsWith('Session expired')) clear(); });
+  window.addEventListener('pagehide', clear);
+  document.querySelectorAll('form[action="/logout"]').forEach(form => form.addEventListener('submit', clear));
 })();

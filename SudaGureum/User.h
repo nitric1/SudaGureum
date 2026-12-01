@@ -116,6 +116,14 @@ namespace SudaGureum
         TopicInfo topicInfo(const std::string &serverName, const std::string &channel);
         using Roster = IrcClient::Roster;
         std::shared_ptr<const Roster> roster(const std::string &server, int64_t channelId);
+        struct WhoisTarget
+        {
+            std::shared_ptr<IrcClient> client_;
+            std::shared_ptr<IrcClient::WhoisScope> scope_;
+        };
+        std::optional<WhoisTarget> whoisTarget(const std::string &server, int64_t channelId,
+            uint64_t publicMembership, const std::string &token, Whois::Clock::time_point accepted);
+        bool currentWhois(const std::string &server, int64_t channelId, const IrcClient::WhoisScope &scope);
         uint64_t observeRoster(std::string server, int64_t channelId, std::function<void()> changed);
         void detachRoster(uint64_t observer);
         void publishRoster(const std::string &server, const std::string &channel = {});

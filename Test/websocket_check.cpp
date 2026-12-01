@@ -237,6 +237,27 @@ namespace SudaGureum
                 }
                 queued.connection->stop(); poll();
             }
+            // A private result held behind an ordinary snapshot must be checked
+            // at the actual write, even if its IRC callback was authorized earlier.
+            auto queuedPrivate = connect();
+            auto delivery = std::make_shared<WebSocketConnection::WhoisDelivery>();
+            delivery->request_.valid_ = true; delivery->request_.id_ = "held-private";
+            delivery->scope_ = std::make_shared<IrcClient::WhoisScope>();
+            delivery->scope_->accepted_ = Whois::Clock::now();
+            delivery->subscription_ = queuedPrivate.connection->subscription_;
+            delivery->server_ = profile.name_; delivery->channelId_ = channel; delivery->generation_ = "held";
+            queuedPrivate.connection->whois_ = delivery;
+            queuedPrivate.connection->result(delivery->request_, R"({"whois":{"realname":"private-queued-secret"}})", std::nullopt, delivery);
+            check(queuedPrivate.connection->pendingBytes_ > 0, "Private reply was not queued");
+            delivery->scope_->current_ = false;
+            while(queuedPrivate.socket->write) { queuedPrivate.socket->release(); poll(); }
+            auto dropped = decode(queuedPrivate.socket->frames.at(1));
+            check(std::string_view(dropped["type"].GetString()) == "error" &&
+                std::string_view(dropped["error"]["code"].GetString()) == "whois_stale", "Retired private reply escaped write-time guard");
+            for(const auto &frame : queuedPrivate.socket->frames)
+                check(std::string(frame.begin(), frame.end()).find("private-queued-secret") == std::string::npos, "Queued private body leaked");
+            queuedPrivate.connection->stop(); poll();
+
             installRoster(20, 20, 0);
             auto expiry = connect();
             while(expiry.socket->write) { expiry.socket->release(); poll(); }
