@@ -640,6 +640,26 @@ The roster's Message action uses the same operation with the current channel sco
 
 These five string fields are the complete member form. The server resolves the nickname from the token and checks selection and current membership before mutation and delivery. A stale, departed or replaced row gives `stale_scope`. Disable the action during a provisional roster refresh. Before navigating, confirm that the captured selection, generation and member token still identify that row. Opening sends neither WHOIS nor chat.
 
+## Send to a peer from another conversation
+
+The browser command `/msg Alice /nick NewName` sends the literal text `/nick NewName` to Alice on the selected server. Keep the body after the nickname separator including any remaining leading or internal spaces.
+
+1. Resolve Alice with the nickname form of `peer.ensure` using the source view's generation. On failure, keep the source draft editable. Discard a late result for a replaced selection.
+2. Use the returned peer ID and one new submission ID. Before transmission, persist the destination's pending attempt and the source's reference to it. Preserve an existing destination draft. If the destination has an unresolved send, do not start a second one. A storage failure before transmission leaves the source text editable.
+3. Send once to the resolved destination, then open its history or keep an explicit link if the source draft has since changed. For the example above, the send is:
+
+```json
+{"type":"request","id":"msg-send","op":"submission.send","params":{"server":"network-a","conversation":"9007199254741013","id":"aa000000000000000000000000000003","text":"/nick NewName"}}
+```
+
+After a dropped reply or interrupted navigation, either view can check the destination attempt:
+
+```json
+{"type":"request","id":"msg-lookup","op":"submission.get","params":{"server":"network-a","conversation":"9007199254741013","id":"aa000000000000000000000000000003"}}
+```
+
+Recovery uses only the saved destination and ID. It never resolves the nickname again or calls send. A missing, failed or unknown lookup retains editable text. A late success cannot clear a newer source edit or overwrite a destination draft.
+
 ## Transport and lifecycle
 
 The server accepts masked client text frames, continuation frames and interleaved ping, pong and close controls. Fragmented messages are assembled before application dispatch. The total application message limit is 65536 bytes across all fragments, including JSON whitespace. Binary messages close with status 1003. Invalid framing closes with 1002, invalid UTF-8 with 1007 and oversized messages with 1009. JSON or envelope mistakes receive `invalid_request` on an otherwise valid text transport. Ping payloads, including an empty payload, are echoed in pong frames.

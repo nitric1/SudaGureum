@@ -26,7 +26,7 @@ from stage3_setup import PASSWORD
 from members_wss import names, roster
 from wss_client import Client, channel_conversations
 
-PHASES = ('read', 'reply', 'query', 'member')
+PHASES = ('read', 'reply', 'query', 'member', 'msg')
 BASE = 'https://localhost:44444'
 
 
@@ -228,6 +228,23 @@ def member_case(case):
     check(action_checkpoint(case.irc) == before, 'Member Message emitted chat, JOIN or WHOIS')
     case.irc.send(case.connection, b':MovedPeer!peer@local NICK :Peer\r\n')
     ping(case.irc, case.connection, 'Collector', 'restore-browser-member')
+
+
+# PHASE msg
+
+def msg_case(case):
+    # Msg is a browser command over peer.ensure + ordinary saved submission.send, never a new API operation.
+    open_history(case.client, case.server, case.channel, 'msg-source')
+    peer = result(case.client.command('peer.ensure', server=case.server, generation='msg-source', nickname='MsgOnly'))
+    check(peer['kind'] == 'peer', peer)
+    identifier, text = uuid.uuid4().hex, '/literal  API private body'
+    result(case.client.send_submission(case.server, peer['conversation'], identifier, text))
+    settled(case, peer['conversation'], identifier)
+    assert_one_write(case, 'MsgOnly', text)
+    recovered = result(case.client.get_submission(case.server, peer['conversation'], identifier))
+    check(recovered['text'] == text, 'Literal private body changed during lookup')
+    source = open_history(case.client, case.server, case.channel, 'msg-source-again')
+    check(not any(row['text'] == text for row in source['entries']), 'Cross-destination send entered source history')
 
 
 # COMMON runner

@@ -1,7 +1,7 @@
 'use strict';
 // Controlled browser support; importing exports helpers without launching Playwright.
 const assert = require('node:assert/strict');
-const PHASES = ['read', 'reply', 'query', 'member'];
+const PHASES = ['read', 'reply', 'query', 'member', 'msg'];
 const origin = 'https://localhost:44444';
 const phasesThrough = phase => {
   const index = PHASES.indexOf(phase);
@@ -128,6 +128,57 @@ async function memberCase(ctx) {
   await expect(page).not.toHaveURL(historyUrl(ctx.channel)); await ctx.readySocket(page);
   await expect(page.locator('#composer')).toHaveAttribute('data-kind', 'peer');
   await fixture('no-actions', before);
+}
+
+// PHASE msg
+async function msgCase(ctx) {
+  const {page, expect, fixture} = ctx;
+  await atHistory(ctx, ctx.peer);
+  await page.locator('#draft').fill('destination draft stays');
+  await atHistory(ctx, ctx.channel);
+  const sent = await ctx.holdSocketRequest(page, 'submission.send');
+  const reply = await ctx.holdSocketFrame(page, 'submission.send');
+  await submit(ctx, '/msg FirstPeer /literal  browser private');
+  const request = await sent.ready();
+  assert.equal(request.op, 'submission.send'); assert.equal(request.params.conversation, ctx.peer);
+  assert.equal(request.params.text, '/literal  browser private');
+  const source = await storedDraft(page, ctx.channel, 'channel');
+  const destination = await storedDraft(page, ctx.peer, 'peer');
+  assert.equal(source.pending.conversation, ctx.peer); assert.equal(source.pending.id, request.params.id);
+  assert.equal(destination.pending.conversation, ctx.peer); assert.equal(destination.pending.id, request.params.id);
+  assert.equal(destination.draft, 'destination draft stays');
+  await expect(page.locator('#pending-destination')).toHaveAttribute('href', '/history?conversation=' + ctx.peer);
+  await sent.release(); await reply.ready();
+  await fixture('once', 'FirstPeer', '/literal  browser private');
+  await page.reload(); await ctx.readySocket(page);
+  await expect(page.locator('#pending-destination')).toBeVisible();
+  await page.locator('#pending-destination').click(); await ctx.readySocket(page);
+  await expect(page).toHaveURL(historyUrl(ctx.peer));
+  await expect(page.locator('#draft')).toHaveValue('destination draft stays');
+  await expect(page.locator('#history-messages tbody pre').filter({hasText: '/literal  browser private'})).toHaveCount(1);
+  assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'submission.send').length), 0);
+  await fixture('once', 'FirstPeer', '/literal  browser private');
+  await atHistory(ctx, ctx.channel);
+  const reconnectHeld = await ctx.holdSocketFrame(page, 'submission.send');
+  await submit(ctx, '/msg FirstPeer ordinary reconnect private'); await reconnectHeld.ready();
+  const reconnectSaved = await storedDraft(page, ctx.channel, 'channel');
+  await fixture('once', 'FirstPeer', 'ordinary reconnect private');
+  await page.locator('#draft').fill('newer source draft after Msg');
+  const sockets = await page.evaluate(() => {
+    const count = window.socketProbe.connections.length;
+    window.socketProbe.connections.at(-1).close();
+    return count;
+  });
+  await expect.poll(() => page.evaluate(() => window.socketProbe.connections.length)).toBeGreaterThan(sockets);
+  await expect(page.locator('#send')).toBeEnabled();
+  await expect(page.locator('#draft')).toHaveValue('newer source draft after Msg');
+  await expect.poll(() => page.evaluate(({id, destination}) => window.socketProbe.requests.some(request =>
+    request.op === 'submission.get' && request.params.id === id && request.params.conversation === destination),
+    {id: reconnectSaved.pending.id, destination: ctx.peer})).toBe(true);
+  assert.equal((await storedDraft(page, ctx.channel, 'channel')).pending, null);
+  assert.equal((await storedDraft(page, ctx.peer, 'peer')).draft, 'destination draft stays');
+  assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'submission.send').length), 1);
+  await fixture('once', 'FirstPeer', 'ordinary reconnect private');
 }
 
 // COMMON runner

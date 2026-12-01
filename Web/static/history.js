@@ -75,6 +75,12 @@
       if (names.length !== 1 || !validNick(names[0])) throw new Error('Enter one valid destination nickname.');
       return {operation: 'peer.query', nickname: names[0]};
     }
+    if (command === 'msg') {
+      const parts = /^ *([^ ]+) ([\s\S]+)$/.exec(argument);
+      if (!parts || !validNick(parts[1]) || !validSend(parts[2], false, parts[1]))
+        throw new Error('Enter /msg Nick text within the IRC byte limit, without protocol or CTCP delimiters.');
+      return {operation: 'peer.msg', nickname: parts[1], payload: parts[2]};
+    }
     if (command === 'topic') {
       if (!argument) return {operation: 'topic.local'};
       if (/[\0\r\n\x01]/.test(argument) || new TextEncoder().encode('TOPIC ' + form.dataset.target + ' :' + argument + '\r\n').length > 512)
@@ -148,7 +154,7 @@
     }
   } catch (_) {}
   const updateSend = () => {
-    const control = /^\/(?:nick|away|query)(?: |$)/i.test(draft.value);
+    const control = /^\/(?:nick|away|query|msg)(?: |$)/i.test(draft.value);
     const localTopic = /^\/topic *$/i.test(draft.value), channelControl = /^\/(?:topic|mode|invite|kick)(?: |$)/i.test(draft.value);
     send.disabled = stopped || controlPosting || !!pending || (localTopic ? kind !== 'channel' : channelControl ? !channelControlJoin || !selection :
       control ? !serverReady || !selection : !available);
@@ -253,12 +259,15 @@
     recover.onclick = () => { draft.value = attempt.operation ? attempt.text : recoverText(attempt.text); ++revision; save(); draft.focus(); };
   };
   const settle = result => {
-    if (result.server !== form.dataset.server || result.conversation !== conversation) return;
-    showAttempt(result);
+    if (result.server !== form.dataset.server) return;
+    if (result.conversation === conversation) showAttempt(result);
+    if (result.conversation !== (pending?.conversation || conversation)) return;
     if (!pending || pending.id !== result.id || posting) return;
     const attempt = pending;
     if (result.state === 'pending' || result.feedback_pending) {
-      show(outcomeText(result)); return;
+      show(outcomeText(result));
+      if (pending.conversation !== conversation) checkSubmission.hidden = false;
+      return;
     }
     if (result.state === 'sent') {
       if (revision === attempt.revision && draft.value === attempt.text) draft.value = '';
@@ -325,6 +334,12 @@
     get topic() { return knownTopic; },
     request: requestChannelControl
   });
+  const destinationLink = document.getElementById('pending-destination');
+  const showDestination = peer => {
+    destinationLink.hidden = false;
+    destinationLink.href = '/history?' + new URLSearchParams({conversation: peer.conversation});
+    destinationLink.textContent = 'Open private conversation with ' + peer.target + ' on this server';
+  };
   const memberCurrent = binding => {
     const roster = window.SudaRoster?.snapshot;
     return window.SudaRoster?.current && roster &&
@@ -366,6 +381,17 @@
     try { await window.SudaPeers.open({nickname}); }
     catch (error) { if (!stopped) status.textContent = error.message; }
   });
+  // Save the destination before the only send. Opening/reloading either view performs lookup only.
+  const bindDestination = (peer, attempt) => {
+    if (peer.conversation === conversation) return;
+    const key = draftKey(peer.server, peer.kind, peer.conversation);
+    let saved = JSON.parse(sessionStorage.getItem(key)) || {draft: '', revision: 0, lastAttempt: null};
+    if (saved.pending) throw new Error('This private conversation already has an unresolved send. Open it to check the result.');
+    const text = recoverText(attempt.payload);
+    if (!saved.draft) { saved.draft = text; saved.revision = Number(saved.revision || 0) + 1; }
+    saved.pending = {...attempt, text, revision: saved.draft === text ? saved.revision : -1};
+    sessionStorage.setItem(key, JSON.stringify(saved));
+  };
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (pending || stopped || controlPosting) return;
@@ -376,14 +402,40 @@
       const attempt = {text: draft.value, revision};
       try {
         const peer = await ensurePeer({nickname: parsed.nickname});
-        if (revision !== attempt.revision || draft.value !== attempt.text) {
-          queryForm.elements.nickname.value = peer.target;
-          show('Private history is ready. Use Open private conversation when you are ready to leave this newer draft.');
-          return;
-        }
+        showDestination(peer);
+        if (revision !== attempt.revision || draft.value !== attempt.text) return;
         draft.value = ''; if (!save()) { draft.value = attempt.text; throw new Error('The draft could not be saved.'); }
         window.location.assign('/history?' + new URLSearchParams({conversation: peer.conversation}));
       } catch (error) { if (!stopped) show(error.message); }
+      return;
+    }
+    if (parsed.operation === 'peer.msg') {
+      const source = {text: draft.value, revision};
+      let peer;
+      try { peer = await ensurePeer({nickname: parsed.nickname}); }
+      catch (error) { if (!stopped) show(error.message); return; }
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      const attempt = {...peer, id: Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''),
+        text: source.text, payload: parsed.payload, operation: 'submission.send', revision: source.revision};
+      try {
+        bindDestination(peer, attempt);
+        pending = attempt;
+        if (!save()) { pending = null; throw new Error('The send binding could not be saved. Keep your draft; check the destination before trying again.'); }
+      } catch (error) { showDestination(peer); show(error.message); return; }
+      showDestination(peer); posting = true; updateSend(); show('Sending private text.');
+      try {
+        const result = await window.SudaLive.request('submission.send', {server: peer.server, conversation: peer.conversation, id: attempt.id, text: attempt.payload});
+        posting = false;
+        if (!stopped) settle(result);
+      } catch (error) { if (!stopped) show('Private send outcome needs checking. Open the destination; this attempt will not be replayed.'); }
+      finally {
+        posting = false;
+        if (!stopped) {
+          // A newer source edit stays on screen; the explicit link opens its saved destination.
+          if (revision === source.revision) window.location.assign('/history?' + new URLSearchParams({conversation: peer.conversation}));
+          lookupPending(); updateSend();
+        }
+      }
       return;
     }
     if (kind !== 'channel' && (parsed.operation === 'topic.local' || parsed.operation.startsWith('channel.'))) {
@@ -573,7 +625,8 @@
     if (controlPosting) show('Command unconfirmed. Keep your draft; it will not be replayed.');
     available = false; serverReady = false; selection = null; channelControlJoin = null; updateSend(); liveCaughtUp = false;
     availability.textContent = 'Connection status unavailable. Your draft remains editable.';
-    if (pending) show(unknown + '. The submitted text is retained.');
+    if (pending && pending.conversation !== conversation) showDestination(pending);
+  if (pending) show(unknown + '. The submitted text is retained.');
   });
   window.SudaLive.subscribe('conversation', {server: form.dataset.server, conversation}, applyConversation,
     {server: form.dataset.server, conversation, epoch: 'https', message: cursor, submission: sendRevision, gap: collectionCursor, send: '0'});
@@ -583,6 +636,7 @@
   const readLayout = new ResizeObserver(() => queueRead());
   readLayout.observe(document.body);
   queueRead();
+  if (pending && pending.conversation !== conversation) showDestination(pending);
   if (pending) show(unknown + '. Checking the saved result…');
   else if (lastAttempt) retainAttempt(lastAttempt);
 })();
