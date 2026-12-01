@@ -75,6 +75,14 @@ MODE 441 matches nickname and channel and remains deliverable after a real PART.
 Release/native checks, role WSS/Chrome, topic controls and send-outcome regressions
 passed for these corrections.
 
+### Invite implementation
+
+The channel invite field and `/invite` share the live-join dispatcher and accept
+one external nickname without requiring a roster. The exact Release build passed
+plain/labeled WSS and Chrome flows, matching and wrong-target 341 replies,
+invalid targets, refusal, newer draft preservation and no fabricated membership.
+The WSS flow also passed with the roster still unavailable.
+
 ## S3. Durable one-to-one conversations (R8-R12)
 
 ### Archive model and ownership

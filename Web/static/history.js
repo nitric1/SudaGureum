@@ -58,6 +58,11 @@
       if (!parts) throw new Error('Use /mode +v, -v, +o or -o followed by one current nickname.');
       return {operation: 'channel.role', mode: parts[1], ...memberForCommand(parts[2])};
     }
+    if (command === 'invite') {
+      const nicknames = argument.split(' ').filter(Boolean);
+      if (nicknames.length !== 1 || !validNick(nicknames[0])) throw new Error('Enter one valid nickname to invite.');
+      return {operation: 'channel.invite', nickname: nicknames[0]};
+    }
     if (command === 'topic') {
       if (!argument) return {operation: 'topic.local'};
       if (/[\0\r\n\x01]/.test(argument) || new TextEncoder().encode('TOPIC ' + form.dataset.target + ' :' + argument + '\r\n').length > 512)
@@ -132,7 +137,7 @@
   } catch (_) {}
   const updateSend = () => {
     const control = /^\/(?:nick|away)(?: |$)/i.test(draft.value);
-    const localTopic = /^\/topic *$/i.test(draft.value), channelControl = /^\/(?:topic|mode)(?: |$)/i.test(draft.value);
+    const localTopic = /^\/topic *$/i.test(draft.value), channelControl = /^\/(?:topic|mode|invite)(?: |$)/i.test(draft.value);
     send.disabled = stopped || controlPosting || !!pending || (localTopic ? false : channelControl ? !channelControlJoin || !selection :
       control ? !serverReady || !selection : !available);
     document.dispatchEvent(new CustomEvent('sudagureum:channel-controls'));
@@ -312,7 +317,8 @@
     if (parsed.operation.startsWith('channel.')) {
       const attempt = {text: draft.value, revision};
       try {
-        const args = parsed.operation === 'channel.topic' ? {text: parsed.text} : {membership: parsed.membership, member: parsed.member, mode: parsed.mode};
+        const args = parsed.operation === 'channel.topic' ? {text: parsed.text} : parsed.operation === 'channel.invite' ? {nickname: parsed.nickname} :
+          {membership: parsed.membership, member: parsed.member, mode: parsed.mode};
         show('Waiting for IRC confirmation…');
         const result = await requestChannelControl(parsed.operation, args);
         if (!result) return;
@@ -957,6 +963,43 @@
     buttons[event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : next].focus();
   });
   for (const name of ['channel-controls', 'roster', 'roster-stale', 'conversation-scope', 'disconnected'])
+    document.addEventListener('sudagureum:' + name, update);
+  update();
+})();
+
+// Inviting requires a live channel join, independently of roster availability.
+(() => {
+  const form = document.getElementById('channel-invite');
+  if (!form || !window.SudaChannelControls) return;
+  const input = document.getElementById('invite-nickname'), button = document.getElementById('invite-send');
+  const status = document.getElementById('channel-control-status');
+  let revision = 0, waiting = null;
+  const same = (a, b) => a && b && ['server', 'channel', 'generation', 'join'].every(key => a[key] === b[key]);
+  const update = () => {
+    const controls = window.SudaChannelControls;
+    button.disabled = !controls.binding || controls.busy;
+    if (waiting && !same(waiting, controls.binding))
+      status.textContent = 'Invite unconfirmed. Your nickname remains editable; it will not be replayed.';
+  };
+  input.addEventListener('input', () => { ++revision; });
+  form.addEventListener('submit', async event => {
+    event.preventDefault(); if (button.disabled) return;
+    const nickname = input.value, submitted = revision, binding = window.SudaChannelControls.binding;
+    waiting = binding; status.textContent = 'Waiting for IRC invite confirmation…';
+    try {
+      const result = await window.SudaChannelControls.request('channel.invite', {nickname});
+      if (!result || !same(binding, window.SudaChannelControls.binding)) return;
+      if (result.state === 'confirmed') {
+        status.textContent = 'IRC confirmed the invite of ' + nickname + '.';
+        if (revision === submitted && input.value === nickname) input.value = '';
+      } else status.textContent = result.state === 'refused' ? 'IRC refused the invite. Your nickname remains editable.' :
+        'Invite unconfirmed. Your nickname remains editable; it will not be replayed.';
+    } catch (error) {
+      if (same(binding, window.SudaChannelControls.binding)) status.textContent = error.code ? error.message :
+        'Invite unconfirmed. Your nickname remains editable; it will not be replayed.';
+    } finally { waiting = null; update(); }
+  });
+  for (const name of ['channel-controls', 'conversation-scope', 'disconnected'])
     document.addEventListener('sudagureum:' + name, update);
   update();
 })();

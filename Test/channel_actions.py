@@ -11,7 +11,7 @@ from wss_client import Client
 
 
 def run(executable, directory, certificates, kind="role", labels=False):
-    with closing(ControlledChannelIrc(labels)) as irc:
+    with closing(ControlledChannelIrc(labels, auto_names=kind != "invite-no-roster")) as irc:
         values = prepare(executable, directory, irc, certificates, "#send")
         with web_server(executable, directory, irc, values):
             cookie = login(values)
@@ -25,13 +25,14 @@ def run(executable, directory, certificates, kind="role", labels=False):
                 binding = Binding(scope, controls["join"])
                 if kind == "role":
                     role_flow(client, binding, irc)
-                elif kind == "invite":
+                elif kind in ("invite", "invite-no-roster"):
                     invite_flow(client, binding, irc)
                 elif kind == "kick":
                     kick_flow(client, binding, irc)
                 elif kind == "stale":
                     stale_scope_no_write(client, binding, irc)
                 elif kind == "labels":
+                    wrong_reply_does_not_settle(client, binding, irc)
                     retired_label_keeps_state(client, binding, irc)
                 else:
                     raise AssertionError(kind)

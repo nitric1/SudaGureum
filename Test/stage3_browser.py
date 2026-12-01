@@ -134,7 +134,7 @@ def run(args, directory, certificates, seeded):
         archive = Path(values['data_path']) / 'Archive.db'
         if seeded:
             seeded_archive(archive, values)
-        modes = tuple('actions-' + action for action in (args.action or ('topic', 'role'))) if args.channel_actions_only else ('roster',) if args.roster_only else (('seeded', 'reopened', 'switched') if seeded else ('empty', 'reopened', 'roster'))
+        modes = tuple('actions-' + action for action in (args.action or ('topic', 'role', 'invite'))) if args.channel_actions_only else ('roster',) if args.roster_only else (('seeded', 'reopened', 'switched') if seeded else ('empty', 'reopened', 'roster'))
         for mode in modes:
             working_directory = directory / ('working-' + mode)
             working_directory.mkdir()
@@ -168,7 +168,7 @@ if __name__ == '__main__':
     parser.add_argument('--openssl', default='openssl')
     parser.add_argument('--roster-only', action='store_true', help='Run the live roster Chrome acceptance only')
     parser.add_argument('--channel-actions-only', action='store_true')
-    parser.add_argument('--action', action='append', choices=['topic', 'role'])
+    parser.add_argument('--action', action='append', choices=['topic', 'role', 'invite'])
     parser.add_argument('--action-labels', action='store_true')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='suda-live-browser-') as temp:

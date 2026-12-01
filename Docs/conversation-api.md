@@ -634,3 +634,17 @@ presence; absence needs authoritative role knowledge, including complete
 multi-prefix NAMES or an explicit removal. An omitted lower prefix alone is not
 negative evidence. Standard `441` refusals match both target nick and channel,
 for plain replies and exact labels. [MODE replies](https://www.rfc-editor.org/rfc/rfc2812.html#section-3.2.3).
+
+### Invite to the selected channel
+
+```json
+{"type":"request","id":"invite-1","op":"channel.invite","params":{"server":"network-a","channel":"9007199254741011","generation":"view-1","join":"opaque-token","nickname":"Visitor"}}
+```
+
+One validated external nickname is sufficient; no roster or WHOIS lookup is
+required. The worker emits `INVITE Visitor #channel` and confirms only a matching
+341 for the recipient, invitee and channel. Attributable refusal leaves the field
+or composer draft editable. Startup/retired feedback and wrong recipients or
+arguments cannot complete a newer invite. An accepted invite never inserts a
+member: only a later authoritative JOIN changes the roster. The connection's
+interactive-control slot, deadline and no-replay policy also apply here.

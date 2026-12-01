@@ -293,7 +293,7 @@ def bounds_case(executable, directory, certs):
 
 def controls_case(executable, directory, certificates):
     from channel_actions import run as action_case
-    for kind, labels in (("stale", False), ("labels", True)):
+    for kind, labels in (("invite", False), ("invite", True), ("invite-no-roster", False), ("stale", False), ("labels", True)):
         case = directory / (kind + "-" + str(labels))
         case.mkdir(parents=True)
         action_case(executable, case, certificates, kind, labels)

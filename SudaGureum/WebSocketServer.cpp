@@ -253,7 +253,7 @@ namespace SudaGureum
     {
         if(closing_ || !validSession()) return;
         if(request.valid_ && (request.operation_ == "irc.nick" || request.operation_ == "irc.away" || request.operation_ == "channel.topic" ||
-            request.operation_ == "channel.role"))
+            request.operation_ == "channel.role" || request.operation_ == "channel.invite"))
         {
             try { interactiveControl(request); }
             catch(const std::exception &) { error(request, "unavailable"); }
