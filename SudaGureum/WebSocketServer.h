@@ -49,6 +49,8 @@ namespace SudaGureum
             SudaGureumRequest request_;
             std::weak_ptr<IrcClient> client_;
             IrcClient::PeerAvailability availability_;
+            std::shared_ptr<IrcClient::WhoisScope> member_;
+            int64_t channelId_ = 0;
             std::shared_ptr<std::atomic<bool>> current_;
             uint64_t subscription_ = 0;
             std::string server_, generation_;

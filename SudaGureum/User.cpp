@@ -823,7 +823,7 @@ namespace SudaGureum
     }
 
     void User::ensurePeer(const std::string &serverName, std::string nickname, IrcClient::PeerAvailability scope,
-        std::function<bool()> authorized, PeerEnsureCallback completed)
+        std::function<bool()> authorized, PeerEnsureCallback completed, std::shared_ptr<IrcClient::WhoisScope> member)
     {
         std::shared_ptr<IrcClient> client;
         {
@@ -834,13 +834,14 @@ namespace SudaGureum
         }
         if(!client) { completed(std::nullopt, "unavailable"); return; }
         client->dispatch([self = shared_from_this(), serverName, nickname = std::move(nickname), scope = std::move(scope),
-            authorized = std::move(authorized), completed = std::move(completed)](IrcClient &irc)
+            authorized = std::move(authorized), completed = std::move(completed), member = std::move(member)](IrcClient &irc)
         {
             try
             {
                 const auto owner = self->serverInfo(&irc);
                 if(!owner || owner->name_ != serverName || !owner->desiredConnection_ || !authorized || !authorized() ||
-                    !irc.currentPeerScope(scope, nickname))
+                    !irc.currentPeerScope(scope, nickname) ||
+                    (member && (member->nickname_ != nickname || !irc.currentMemberScope(member))))
                 { completed(std::nullopt, "stale_scope"); return; }
                 const auto address = PeerAddress::from(nickname, scope.caseMapping_);
                 if(!address) { completed(std::nullopt, "invalid_content"); return; }

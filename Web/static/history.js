@@ -325,15 +325,24 @@
     get topic() { return knownTopic; },
     request: requestChannelControl
   });
+  const memberCurrent = binding => {
+    const roster = window.SudaRoster?.snapshot;
+    return window.SudaRoster?.current && roster &&
+      ['server', 'channel', 'generation', 'membership', 'mapping_generation', 'availability_generation'].every(key => roster[key] === binding[key]) &&
+      roster.members.some(member => member.member === binding.member && member.nickname === binding.nickname);
+  };
   const ensurePeer = async binding => {
     if (stopped || controlPosting || pending || !serverReady || !selection)
       throw new Error('The selected server is unavailable. Keep your text.');
-    if (binding.member || !validNick(binding.nickname)) throw new Error('Enter one valid destination nickname.');
+    if (!binding.member && !validNick(binding.nickname)) throw new Error('Enter one valid destination nickname.');
     const generation = selection;
+    if (binding.member && (!memberCurrent(binding) || binding.server !== form.dataset.server || binding.channel !== channel || binding.generation !== generation))
+      throw new Error('Members changed. Select the current member again.');
     controlPosting = true; updateSend();
     try {
-      const peer = await window.SudaLive.request('peer.ensure', {server: form.dataset.server, generation, nickname: binding.nickname});
-      if (stopped || !serverReady || selection !== generation)
+      const params = binding.member ? {channel, membership: binding.membership, member: binding.member} : {nickname: binding.nickname};
+      const peer = await window.SudaLive.request('peer.ensure', {server: form.dataset.server, generation, ...params});
+      if (stopped || !serverReady || selection !== generation || binding.member && !memberCurrent(binding))
         throw new Error('The selection changed. Open the private conversation again.');
       if (peer.server !== form.dataset.server || peer.kind !== 'peer' || typeof peer.conversation !== 'string' || !/^[1-9][0-9]*$/.test(peer.conversation) || !validNick(peer.target))
         throw new Error('The private destination could not be confirmed. Keep your text.');
@@ -638,6 +647,8 @@
             const actions = document.createElement('span'); actions.className = 'member-actions';
             const whois = document.createElement('button'); whois.type = 'button'; whois.className = 'member-whois';
             whois.textContent = 'WHOIS'; whois.setAttribute('aria-label', 'Look up ' + member.nickname); actions.append(whois);
+            const message = document.createElement('button'); message.type = 'button'; message.className = 'member-message';
+            message.textContent = 'Message'; message.setAttribute('aria-label', 'Message ' + member.nickname); message.disabled = true; actions.append(message);
             const menu = document.createElement('details'); menu.className = 'member-menu';
             const summary = document.createElement('summary'); summary.textContent = 'Actions';
             summary.setAttribute('role', 'button'); summary.setAttribute('aria-label', 'Actions for ' + member.nickname);
@@ -999,7 +1010,6 @@
   update();
 })();
 
-
 // Member roles share roster identity with WHOIS without owning its lookup state.
 (() => {
   const list = document.getElementById('members-list'), status = document.getElementById('channel-control-status');
@@ -1156,4 +1166,27 @@
   for (const name of ['channel-controls', 'roster', 'roster-stale', 'conversation-scope', 'disconnected'])
     document.addEventListener('sudagureum:' + name, update);
   window.addEventListener('pagehide', () => finish(null));
+})();
+
+// Message is an explicit roster action. Provisional or replaced rows cannot open a peer.
+(() => {
+  const list = document.getElementById('members-list');
+  if (!list || !window.SudaPeers) return;
+  const refresh = () => {
+    for (const button of list.querySelectorAll('.member-message'))
+      button.disabled = !window.SudaRoster?.current || window.SudaPeers?.busy !== false;
+  };
+  list.addEventListener('click', async event => {
+    const button = event.target.closest('.member-message');
+    if (!button || button.disabled) return;
+    const roster = window.SudaRoster?.snapshot, row = button.closest('.member-row');
+    const member = roster?.members.find(member => member.member === row.dataset.member && member.nickname === row.dataset.nickname);
+    if (!window.SudaRoster?.current || !member) return;
+    const binding = {...roster, member: member.member, nickname: member.nickname};
+    try { await window.SudaPeers.open(binding); }
+    catch (error) { document.getElementById('peer-query-status').textContent = error.message; }
+    finally { refresh(); }
+  });
+  for (const name of ['roster', 'roster-stale', 'channel-controls', 'conversation-scope', 'disconnected'])
+    document.addEventListener('sudagureum:' + name, refresh);
 })();

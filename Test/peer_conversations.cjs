@@ -1,7 +1,7 @@
 'use strict';
 // Controlled browser support; importing exports helpers without launching Playwright.
 const assert = require('node:assert/strict');
-const PHASES = ['read', 'reply', 'query'];
+const PHASES = ['read', 'reply', 'query', 'member'];
 const origin = 'https://localhost:44444';
 const phasesThrough = phase => {
   const index = PHASES.indexOf(phase);
@@ -104,6 +104,32 @@ async function queryCase(ctx) {
   await fixture('no-actions', before);
 }
 
+// PHASE member
+async function memberCase(ctx) {
+  const {page, expect, fixture} = ctx;
+  await atHistory(ctx, ctx.channel);
+  await fixture('names', ['Collector', 'Peer']);
+  const row = nickname => page.locator('.member-row').filter({has: page.locator('.member-nickname', {hasText: new RegExp('^' + nickname + '$')})});
+  const message = nickname => row(nickname).getByRole('button', {name: 'Message ' + nickname, exact: true});
+  await expect(message('Peer')).toBeEnabled();
+  const before = await fixture('checkpoint');
+  const held = await ctx.holdSocketRequest(page, 'peer.ensure');
+  await message('Peer').click(); const request = await held.ready();
+  assert.deepEqual(Object.keys(request.params).sort(), ['channel', 'generation', 'member', 'membership', 'server']);
+  await fixture('rename', 'Peer', 'MovedPeer');
+  await expect(row('Peer')).toHaveCount(0);
+  await held.release();
+  await expect(page).toHaveURL(historyUrl(ctx.channel));
+  await expect(page.locator('#peer-query-status')).toContainText(/stale|changed|current/i);
+  await fixture('no-actions', before);
+  await fixture('rename', 'MovedPeer', 'Peer');
+  await expect(message('Peer')).toBeEnabled();
+  await message('Peer').click();
+  await expect(page).not.toHaveURL(historyUrl(ctx.channel)); await ctx.readySocket(page);
+  await expect(page.locator('#composer')).toHaveAttribute('data-kind', 'peer');
+  await fixture('no-actions', before);
+}
+
 // COMMON runner
 function options(argv) {
   const result = {phase: 'read', browserChannel: 'chrome'};
@@ -129,7 +155,7 @@ async function main(argv = process.argv.slice(2)) {
   const browser = await chromium.launch({channel: args.browserChannel});
   try {
     const context = await browser.newContext({ignoreHTTPSErrors: true});
-    const page = await context.newPage(); await helpers.watchSocket(page);
+    const page = await context.newPage(); page.setDefaultTimeout(10000); await helpers.watchSocket(page);
     await page.goto(origin + '/channels');
     await page.getByLabel('User ID').fill(process.env.SUDA_TEST_USER);
     await page.getByLabel('Password').fill(process.env.SUDA_TEST_PASSWORD);
@@ -138,7 +164,7 @@ async function main(argv = process.argv.slice(2)) {
     await helpers.readySocket(page, 'account.open');
     const ctx = {page, expect, fixture, peer: process.env.SUDA_TEST_PEER, channel: process.env.SUDA_TEST_CHANNEL, ...helpers};
     const cases = {read: readCase, reply: typeof replyCase === 'undefined' ? null : replyCase, query: typeof queryCase === 'undefined' ? null : queryCase, member: typeof memberCase === 'undefined' ? null : memberCase, msg: typeof msgCase === 'undefined' ? null : msgCase};
-    for (const phase of phasesThrough(args.phase)) await cases[phase](ctx);
+    for (const phase of phasesThrough(args.phase)) { console.error('Starting browser phase ' + phase); await cases[phase](ctx); console.error('Passed browser phase ' + phase); }
   } finally {readline.close(); await browser.close();}
 }
 module.exports = {PHASES, phasesThrough, draftKey, historyUrl, options, main};

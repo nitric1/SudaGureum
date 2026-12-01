@@ -11,6 +11,7 @@ from pathlib import Path
 import ssl
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 
@@ -25,7 +26,7 @@ from stage3_setup import PASSWORD
 from members_wss import names, roster
 from wss_client import Client, channel_conversations
 
-PHASES = ('read', 'reply', 'query')
+PHASES = ('read', 'reply', 'query', 'member')
 BASE = 'https://localhost:44444'
 
 
@@ -208,6 +209,27 @@ def query_case(case):
     ping(case.irc, case.connection, 'Collector', 'restore-query-channel')
 
 
+# PHASE member
+
+def member_case(case):
+    names(case.irc, case.connection, '#send', ['Collector', 'Peer'])
+    open_history(case.client, case.server, case.channel, 'member-source')
+    scope = dict(server=case.server, channel=case.channel, generation='member-source')
+    snapshot = roster(case.client, scope)
+    target = next(row for row in snapshot['members'] if row['nickname'] == 'Peer')
+    params = dict(scope, membership=snapshot['membership'], member=target['member'])
+    before = action_checkpoint(case.irc)
+    opened = result(case.client.command('peer.ensure', **params))
+    check(opened['kind'] == 'peer' and opened['target'] == 'Peer', opened)
+    case.irc.send(case.connection, b':Peer!peer@local NICK :MovedPeer\r\n')
+    ping(case.irc, case.connection, 'Collector', 'member-replaced')
+    stale = case.client.command('peer.ensure', **params)
+    check(stale.get('error', {}).get('code') == 'stale_scope', stale)
+    check(action_checkpoint(case.irc) == before, 'Member Message emitted chat, JOIN or WHOIS')
+    case.irc.send(case.connection, b':MovedPeer!peer@local NICK :Peer\r\n')
+    ping(case.irc, case.connection, 'Collector', 'restore-browser-member')
+
+
 # COMMON runner
 
 def browser_command(case, command):
@@ -241,17 +263,30 @@ def run_browser(case, browser_channel):
     with subprocess.Popen(['node', str(script), '--phase', case.phase, '--browser-channel', browser_channel],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           text=True, encoding='utf-8', env=env) as process:
+        errors = []
+        stderr_reader = threading.Thread(target=lambda: errors.append(process.stderr.read()), daemon=True)
+        stderr_reader.start()
+        watchdog = threading.Timer(90, process.kill)
+        watchdog.start()
         try:
             for line in process.stdout:
-                answer = browser_command(case, json.loads(line))
+                command = json.loads(line)
+                with (Path(case.values['log_path']).parent / 'browser-bridge.txt').open('a', encoding='utf-8') as output:
+                    output.write(command[0] + '\n')
+                answer = browser_command(case, command)
                 process.stdin.write(json.dumps(answer) + '\n')
                 process.stdin.flush()
-            error = process.stderr.read()
-            check(process.wait(timeout=15) == 0, error)
+            process.wait(timeout=15)
         finally:
+            watchdog.cancel()
             if process.poll() is None:
                 process.kill()
                 process.wait()
+            stderr_reader.join(timeout=3)
+            error = ''.join(errors)
+            (Path(case.values['log_path']).parent / 'browser-output.txt').write_text(error, encoding='utf-8')
+        check(process.returncode == 0, error or 'Browser runner exceeded its deadline')
+
 
 
 def run_case(executable, root, certificates, phase, browser_channel=None):

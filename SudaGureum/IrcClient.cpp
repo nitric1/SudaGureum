@@ -1598,6 +1598,11 @@ namespace SudaGureum
         write();
     }
 
+    bool IrcClient::currentMemberScope(const std::shared_ptr<WhoisScope> &scope)
+    {
+        return validWhoisScope(scope);
+    }
+
     bool IrcClient::validWhoisScope(const std::shared_ptr<WhoisScope> &scope)
     {
         if(!scope || !scope->current_ || !attempt_ || closed_ || quitReady_ || !attempt_->registered_ ||

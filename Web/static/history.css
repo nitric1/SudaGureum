@@ -35,7 +35,7 @@ tr:target {
 }
 
 .member-actions { margin-inline-start: auto; }
-.member-whois { font-size: .85em; padding: .1em .45em; }
+.member-whois, .member-message { font-size: .85em; padding: .1em .45em; }
 #member-whois { border-top: 1px solid currentColor; margin-top: .75em; padding-top: .5em; }
 #whois-details { overflow-wrap: anywhere; }
 #whois-details dt { font-weight: bold; }

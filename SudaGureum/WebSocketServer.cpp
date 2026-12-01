@@ -772,7 +772,8 @@ namespace SudaGureum
         const auto client = delivery->client_.lock();
         const auto owner = client && user_ ? user_->serverInfo(client.get()) : std::nullopt;
         return owner && owner->name_ == server_ && owner->desiredConnection_ &&
-            client->peerAvailability() == delivery->availability_;
+            client->peerAvailability() == delivery->availability_ &&
+            (!delivery->member_ || user_->currentWhois(server_, delivery->channelId_, *delivery->member_));
     }
 
     void WebSocketConnection::peerEnsureRequest(const SudaGureumRequest &request)
@@ -785,12 +786,27 @@ namespace SudaGureum
         for(auto member = params.MemberBegin(); member != params.MemberEnd(); ++member)
             if(!fields.emplace(member->name.GetString(), member->name.GetStringLength()).second || !member->value.IsString())
             { error(request, "invalid_request"); return; }
-        if(fields != std::set<std::string>{"server", "generation", "nickname"})
+        const bool fromMember = fields == std::set<std::string>{"server", "generation", "channel", "membership", "member"};
+        if(!fromMember && fields != std::set<std::string>{"server", "generation", "nickname"})
         { error(request, "invalid_request"); return; }
         auto value = [&](const char *key) { return std::string(params[key].GetString(), params[key].GetStringLength()); };
         if(!conversationObserver_ || value("server") != server_ || value("generation") != generation_)
         { error(request, "stale_scope"); return; }
-        const auto nickname = value("nickname");
+        std::shared_ptr<IrcClient::WhoisScope> member;
+        std::string nickname;
+        if(fromMember)
+        {
+            int64_t selectedChannel = 0;
+            uint64_t membership = 0;
+            if(conversationKind_ != ConversationKind::Channel || !counter(params["channel"], selectedChannel) ||
+                selectedChannel != channelId_ || !counter(params["membership"], membership) || !membership)
+            { error(request, "stale_scope"); return; }
+            const auto target = user_->whoisTarget(server_, channelId_, membership, value("member"), Whois::Clock::now());
+            if(!target) { error(request, "stale_scope"); return; }
+            member = target->scope_;
+            nickname = member->nickname_;
+        }
+        else nickname = value("nickname");
         if(!Whois::validNickname(nickname)) { error(request, "invalid_content"); return; }
         const auto servers = user_->servers();
         const auto server = servers.find(server_);
@@ -800,15 +816,23 @@ namespace SudaGureum
         auto delivery = std::make_shared<PeerEnsureDelivery>();
         delivery->request_ = request; delivery->request_.parameters_.clear();
         delivery->client_ = client; delivery->availability_ = availability; delivery->current_ = selectionCurrent_;
+        delivery->member_ = member; delivery->channelId_ = fromMember ? channelId_ : 0;
         delivery->subscription_ = subscription_; delivery->server_ = server_; delivery->generation_ = generation_;
         const auto session = session_;
         const auto current = selectionCurrent_;
         const std::weak_ptr<WebSocketConnection> weak = shared_from_this();
-        auto authorized = [session, current]
+        const auto weakUser = std::weak_ptr<User>(user_);
+        const auto weakMember = std::weak_ptr<IrcClient::WhoisScope>(member);
+        auto authorized = [session, current, weakUser, weakMember, fromMember, server = server_, channel = channelId_]
         {
             const auto owner = UserSessions::instance().get(session.sessionKey_);
-            return *current && owner && owner->userId_ == session.userId_;
+            if(!*current || !owner || owner->userId_ != session.userId_) return false;
+            if(!fromMember) return true;
+            const auto user = weakUser.lock();
+            const auto member = weakMember.lock();
+            return user && member && user->currentWhois(server, channel, *member);
         };
+        if(member) member->valid_ = authorized;
         user_->ensurePeer(server_, nickname, availability, std::move(authorized),
             [weak, delivery](std::optional<ConversationRecord> record, const char *failure)
         {
@@ -824,7 +848,7 @@ namespace SudaGureum
                 json.Key("kind"); json.String("peer"); json.Key("target"); json.String(record->target_); json.EndObject();
                 self->result(delivery->request_, {buffer.GetString(), buffer.GetSize()}, std::nullopt, {}, {}, delivery);
             });
-        });
+        }, member);
     }
 
     void WebSocketConnection::submissionRequest(const SudaGureumRequest &request)

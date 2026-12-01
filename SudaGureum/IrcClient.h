@@ -289,6 +289,7 @@ namespace SudaGureum
         // Called on the IRC worker. User supplies the authoritative scope predicate.
         void requestWhois(std::shared_ptr<WhoisScope> scope, std::function<void(Whois::Result)> callback);
         void cancelWhois(const std::shared_ptr<WhoisScope> &scope);
+        bool currentMemberScope(const std::shared_ptr<WhoisScope> &scope); // IRC worker; no WHOIS request.
 
         void confirmSubmissionEcho(const std::string &attempt, const std::string &channel, const std::string &id);
 

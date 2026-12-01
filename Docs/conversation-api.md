@@ -12,7 +12,7 @@ Use the signed-in account catalog to find a conversation, follow its history, ac
 | conversation.read | Acknowledge its displayed read position. |
 | submission.send / submission.action / submission.get | Send plain text or an action, or recover a durable submission. |
 | irc.nick / irc.away | Change the selected server connection's nickname or away status. |
-| peer.ensure | Find or create a private conversation by nickname on the selected server. |
+| peer.ensure | Find or create a private conversation by nickname or current member token on the selected server. |
 | mentions.since | Read bounded mention recovery pages. |
 | members.open / members.page | Read one consistent live roster, including member tokens and optional role prefixes. |
 | members.whois | Explicitly request private structured identity for one current member token. |
@@ -616,6 +616,29 @@ From an active selected conversation on a ready server, `/query Alice` opens the
 Correlate by request ID. The result has exactly `server`, `conversation`, `kind` and `target`. Keep the request generation locally and check that the same selection and socket are still current before navigating. Use the returned ID in HTTPS history or issue `conversation.open` with a fresh generation. Ensure alone neither selects a new WSS conversation nor sends any IRC line. Repeated opens and an incoming first message for the same address resolve to one history.
 
 Wrong or duplicate fields give `invalid_request`, invalid nickname syntax gives `invalid_content`, and a replaced selection gives `stale_scope`. An unavailable server or store can give `unavailable`. Reopening a saved list entry by ID also works while the server is stopped.
+
+### Open from a channel member
+
+The roster's Message action uses the same operation with the current channel scope. Use the ID of the selected channel, its selected conversation generation, the public roster membership and the row's opaque member token. Use the values returned by your own conversation and member pages:
+
+```json
+{"type":"request","id":"message-member","op":"peer.ensure","params":{"server":"network-a","channel":"9007199254741011","generation":"view-1","membership":"8","member":"opaque-member-token"}}
+```
+
+```json
+{
+  "type": "result",
+  "id": "message-member",
+  "data": {
+    "server": "network-a",
+    "conversation": "9007199254741013",
+    "kind": "peer",
+    "target": "Alice"
+  }
+}
+```
+
+These five string fields are the complete member form. The server resolves the nickname from the token and checks selection and current membership before mutation and delivery. A stale, departed or replaced row gives `stale_scope`. Disable the action during a provisional roster refresh. Before navigating, confirm that the captured selection, generation and member token still identify that row. Opening sends neither WHOIS nor chat.
 
 ## Transport and lifecycle
 
