@@ -20,6 +20,7 @@
 #include "WebMentionRoutes.h"
 #include "WebRequests.h"
 #include "WebResponses.h"
+#include "WebSendRoutes.h"
 #include "WebServerRoutes.h"
 #include "WebSessionRoutes.h"
 #include "WebTemplates.h"
@@ -551,6 +552,7 @@ namespace SudaGureum
         registerChannelRoutes(server, templates);
         registerUnreadRoutes(server, templates);
         registerMentionRoutes(server, templates);
+        registerSendRoutes(server, templates);
         server.registerResourceProcessor("/updates",
             [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
@@ -650,45 +652,6 @@ namespace SudaGureum
                 }
                 catch(const std::exception &)
                 { jsonErrorResponse(response, 503, "Live history is temporarily unavailable."); }
-                return true;
-            });
-        server.registerResourceProcessor("/send-availability",
-            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
-            {
-                if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
-                UserContext context;
-                if(!context.authorize(sessionKeyFromRequest(request)))
-                    jsonErrorResponse(response, 401, "Sign in to continue.");
-                else
-                {
-                    if(!onlyParameters(request.queries_, {"channel", "after"}))
-                    {
-                        jsonErrorResponse(response, 400, "Invalid send revision."); return true;
-                    }
-                    uint64_t after = 0;
-                    if(!knownBoundary(request.queries_, "after", after))
-                    {
-                        jsonErrorResponse(response, 400, "Invalid send revision."); return true;
-                    }
-                    auto user = Users::instance().user(context.userId());
-                    const auto conversation = resolveJsonConversation(*user, request.queries_, response);
-                    if(!conversation) return true;
-                    const auto &server = conversation->server_;
-                    const auto &channel = conversation->channel_.channel_;
-                    responseHeaders(response, 200, "application/json; charset=UTF-8");
-                    rapidjson::StringBuffer buffer;
-                    rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
-                    json.StartObject();
-                    json.Key("available"); json.Bool(user->sendAvailable(server.name_, channel));
-                    json.Key("feedback"); json.String(user->sendFeedback(server.name_, channel));
-                    const auto [revision, changes] = user->sendChanges(server.name_, channel, after);
-                    json.Key("revision"); json.String(std::to_string(revision));
-                    json.Key("changed_ids"); json.StartArray();
-                    for(const auto &id : changes) json.String(id);
-                    json.EndArray();
-                    json.Key("error"); json.String(""); json.EndObject();
-                    response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
-                }
                 return true;
             });
         server.registerResourceProcessor("/send",

@@ -210,6 +210,7 @@
     <ClInclude Include="WebConversation.h" />
     <ClInclude Include="WebUnreadRoutes.h" />
     <ClInclude Include="WebMentionRoutes.h" />
+    <ClInclude Include="WebSendRoutes.h" />
     <ClInclude Include="WebTemplates.h" />
   </ItemGroup>
   <ItemGroup>
@@ -247,6 +248,7 @@
     <ClCompile Include="WebConversation.cpp" />
     <ClCompile Include="WebUnreadRoutes.cpp" />
     <ClCompile Include="WebMentionRoutes.cpp" />
+    <ClCompile Include="WebSendRoutes.cpp" />
     <ClCompile Include="WebTemplates.cpp" />
   </ItemGroup>
   <ItemGroup>
