@@ -258,6 +258,25 @@
     recover.hidden = false;
     recover.onclick = () => { draft.value = attempt.operation ? attempt.text : recoverText(attempt.text); ++revision; save(); draft.focus(); };
   };
+  const clearsDraft = (attempt, text, currentRevision) =>
+    attempt.draftCreated !== false && currentRevision === attempt.revision && text === attempt.text;
+  const reconcileLinkedDrafts = (attempt, result) => {
+    if (!attempt.source) return;
+    const keys = new Set([draftKey(attempt.server, attempt.source.kind, attempt.source.conversation),
+      draftKey(attempt.server, attempt.kind, attempt.conversation)]);
+    for (const key of keys) {
+      if (key === storageKey) continue;
+      const saved = JSON.parse(sessionStorage.getItem(key)), linked = saved?.pending;
+      // A later send to this destination owns its own binding and draft.
+      if (!linked || linked.server !== result.server || linked.conversation !== result.conversation || linked.id !== result.id) continue;
+      if (result.state === 'sent') {
+        if (clearsDraft(linked, saved.draft, saved.revision)) saved.draft = '';
+        saved.lastAttempt = null;
+      } else saved.lastAttempt = linked;
+      saved.pending = null;
+      sessionStorage.setItem(key, JSON.stringify(saved));
+    }
+  };
   const settle = result => {
     if (result.server !== form.dataset.server) return;
     if (result.conversation === conversation) showAttempt(result);
@@ -269,8 +288,13 @@
       if (pending.conversation !== conversation) checkSubmission.hidden = false;
       return;
     }
+    try { reconcileLinkedDrafts(attempt, result); }
+    catch (_) {
+      show('The result could not be saved in both views. Check this send again; it will not be replayed.');
+      checkSubmission.hidden = false; return;
+    }
     if (result.state === 'sent') {
-      if (revision === attempt.revision && draft.value === attempt.text) draft.value = '';
+      if (clearsDraft(attempt, draft.value, revision)) draft.value = '';
       show(result.detail || 'Sent to IRC.'); lastAttempt = null;
     } else {
       show(result.state === 'unknown' ? unknown + (result.detail && result.detail !== unknown ? '. ' + result.detail : '') : result.detail || 'Send failed');
@@ -388,8 +412,9 @@
     let saved = JSON.parse(sessionStorage.getItem(key)) || {draft: '', revision: 0, lastAttempt: null};
     if (saved.pending) throw new Error('This private conversation already has an unresolved send. Open it to check the result.');
     const text = recoverText(attempt.payload);
-    if (!saved.draft) { saved.draft = text; saved.revision = Number(saved.revision || 0) + 1; }
-    saved.pending = {...attempt, text, revision: saved.draft === text ? saved.revision : -1};
+    const draftCreated = !saved.draft;
+    if (draftCreated) { saved.draft = text; saved.revision = Number(saved.revision || 0) + 1; }
+    saved.pending = {...attempt, text, revision: saved.revision, draftCreated};
     sessionStorage.setItem(key, JSON.stringify(saved));
   };
   form.addEventListener('submit', async event => {
@@ -416,7 +441,8 @@
       catch (error) { if (!stopped) show(error.message); return; }
       const bytes = crypto.getRandomValues(new Uint8Array(16));
       const attempt = {...peer, id: Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''),
-        text: source.text, payload: parsed.payload, operation: 'submission.send', revision: source.revision};
+        text: source.text, payload: parsed.payload, operation: 'submission.send', revision: source.revision,
+        source: {kind, conversation}};
       try {
         bindDestination(peer, attempt);
         pending = attempt;

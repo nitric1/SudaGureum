@@ -177,8 +177,51 @@ async function msgCase(ctx) {
     {id: reconnectSaved.pending.id, destination: ctx.peer})).toBe(true);
   assert.equal((await storedDraft(page, ctx.channel, 'channel')).pending, null);
   assert.equal((await storedDraft(page, ctx.peer, 'peer')).draft, 'destination draft stays');
+  assert.equal((await storedDraft(page, ctx.peer, 'peer')).pending, null);
+  await expect(page).toHaveURL(historyUrl(ctx.channel));
   assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'submission.send').length), 1);
   await fixture('once', 'FirstPeer', 'ordinary reconnect private');
+
+  // A settled lookup must unblock another /msg without opening the destination.
+  const nextSent = await ctx.holdSocketRequest(page, 'submission.send');
+  const nextReply = await ctx.holdSocketFrame(page, 'submission.send');
+  await submit(ctx, '/msg FirstPeer consecutive source private');
+  const nextRequest = await nextSent.ready();
+  assert.notEqual(nextRequest.params.id, reconnectSaved.pending.id);
+  assert.equal(nextRequest.params.conversation, ctx.peer);
+  await page.locator('#draft').fill('newer source after consecutive Msg');
+  await nextSent.release(); await nextReply.ready(); await nextReply.release();
+  await expect(page.locator('#send')).toBeEnabled();
+  await expect(page).toHaveURL(historyUrl(ctx.channel));
+  await expect(page.locator('#draft')).toHaveValue('newer source after consecutive Msg');
+  assert.equal((await storedDraft(page, ctx.channel, 'channel')).pending, null);
+  assert.equal((await storedDraft(page, ctx.peer, 'peer')).pending, null);
+  assert.equal((await storedDraft(page, ctx.peer, 'peer')).draft, 'destination draft stays');
+  assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'submission.send').length), 2);
+  await fixture('once', 'FirstPeer', 'consecutive source private');
+
+  // Equal text is still a pre-existing destination draft, not text owned by /msg.
+  await atHistory(ctx, ctx.peer);
+  await page.locator('#draft').fill('equal saved private draft');
+  await atHistory(ctx, ctx.channel);
+  const equalSent = await ctx.holdSocketRequest(page, 'submission.send');
+  const equalReply = await ctx.holdSocketFrame(page, 'submission.send');
+  await submit(ctx, '/msg FirstPeer equal saved private draft');
+  const equalRequest = await equalSent.ready();
+  assert.equal(equalRequest.params.conversation, ctx.peer);
+  await page.locator('#draft').fill('newer source after equal Msg');
+  await equalSent.release(); await equalReply.ready();
+  await expect(page).toHaveURL(historyUrl(ctx.channel));
+  await expect(page.locator('#draft')).toHaveValue('newer source after equal Msg');
+  // Leave the send result held: the destination must recover it without clearing its equal draft.
+  await atHistory(ctx, ctx.peer);
+  await expect(page.locator('#send')).toBeEnabled();
+  await expect(page.locator('#draft')).toHaveValue('equal saved private draft');
+  assert.equal((await storedDraft(page, ctx.peer, 'peer')).pending, null);
+  assert.equal((await storedDraft(page, ctx.channel, 'channel')).pending, null);
+  assert.equal((await storedDraft(page, ctx.channel, 'channel')).draft, 'newer source after equal Msg');
+  assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'submission.send').length), 0);
+  await fixture('once', 'FirstPeer', 'equal saved private draft');
 }
 
 // COMMON runner
