@@ -15,6 +15,12 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="WebAssets.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="WebResponses.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="WebTemplates.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -98,6 +104,12 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="WebAssets.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="WebResponses.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="WebTemplates.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

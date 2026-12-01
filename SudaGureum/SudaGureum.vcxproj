@@ -201,6 +201,8 @@
     <ClInclude Include="Utility.h" />
     <ClInclude Include="WebSocketParser.h" />
     <ClInclude Include="WebSocketServer.h" />
+    <ClInclude Include="WebAssets.h" />
+    <ClInclude Include="WebResponses.h" />
     <ClInclude Include="WebTemplates.h" />
   </ItemGroup>
   <ItemGroup>
@@ -229,6 +231,8 @@
     <ClCompile Include="Utility.cpp" />
     <ClCompile Include="WebSocketParser.cpp" />
     <ClCompile Include="WebSocketServer.cpp" />
+    <ClCompile Include="WebAssets.cpp" />
+    <ClCompile Include="WebResponses.cpp" />
     <ClCompile Include="WebTemplates.cpp" />
   </ItemGroup>
   <ItemGroup>

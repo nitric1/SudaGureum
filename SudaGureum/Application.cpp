@@ -14,6 +14,8 @@
 #include "User.h"
 #include "Utility.h"
 #include "HttpServer.h"
+#include "WebAssets.h"
+#include "WebResponses.h"
 #include "WebTemplates.h"
 
 namespace SudaGureum
@@ -27,59 +29,6 @@ namespace SudaGureum
     {
         constexpr std::string_view SessionCookie = "__Host-SudaGureumSession";
 
-        void responseHeaders(HttpResponse &response, uint16_t status, const char *contentType)
-        {
-            response.status_ = status;
-            response.headers_ = {{"Content-Type", contentType},
-                {"Cache-Control", "no-store"}, {"Referrer-Policy", "no-referrer"},
-                {"Content-Security-Policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"},
-                {"X-Content-Type-Options", "nosniff"}};
-        }
-
-        void htmlResponse(HttpResponse &response, uint16_t status, const std::string &page)
-        {
-            responseHeaders(response, status, "text/html; charset=UTF-8");
-            response.body_.assign(page.begin(), page.end());
-        }
-
-        void templateResponse(HttpResponse &response, const WebTemplates &templates, uint16_t status,
-            const std::string &name, const TemplateData &view = {})
-        {
-            htmlResponse(response, status, templates.render(name, view));
-        }
-
-        void feedbackResponse(HttpResponse &response, const WebTemplates &templates, uint16_t status,
-            const std::string &message, const std::string &target = {}, const std::string &label = {})
-        {
-            TemplateData view("message", message);
-            if(!target.empty())
-            {
-                TemplateData link("target", target);
-                link.set("label", label);
-                TemplateData links(TemplateData::type::list);
-                links.push_back(link);
-                view.set("links", links);
-            }
-            templateResponse(response, templates, status, "feedback", view);
-        }
-
-        using WebAssets = std::map<std::string, std::vector<uint8_t>>;
-
-        struct WebAssetRoute
-        {
-            const char *url_;
-            const char *file_;
-            const char *contentType_;
-            bool requiresSession_;
-        };
-
-        constexpr WebAssetRoute WebAssetRoutes[] = {
-            {"/live.js", "live.js", "text/javascript; charset=UTF-8", false},
-            {"/channels.js", "channels.js", "text/javascript; charset=UTF-8", true},
-            {"/history.js", "history.js", "text/javascript; charset=UTF-8", true},
-            {"/history.css", "history.css", "text/css; charset=UTF-8", true}
-        };
-
         std::filesystem::path webDirectory()
         {
             const auto setting = Configure::instance().get("web_path");
@@ -92,51 +41,9 @@ namespace SudaGureum
             return directory;
         }
 
-        WebAssets loadWebAssets(const std::filesystem::path &directory)
-        {
-            WebAssets assets;
-            for(const auto &asset : WebAssetRoutes)
-            {
-                const auto file = directory / "static" / asset.file_;
-                try
-                {
-                    if(!std::filesystem::is_regular_file(file))
-                        throw std::runtime_error("Expected a readable regular file");
-                    std::ifstream input(file, std::ios::binary);
-                    if(!input) throw std::runtime_error("Cannot open the file");
-                    std::vector<uint8_t> bytes;
-                    std::array<uint8_t, 8192> chunk;
-                    while(input.read(reinterpret_cast<char *>(chunk.data()), chunk.size()) || input.gcount())
-                        bytes.insert(bytes.end(), chunk.begin(), chunk.begin() + input.gcount());
-                    if(!input.eof()) throw std::runtime_error("Cannot read the file");
-                    assets.emplace(asset.file_, std::move(bytes));
-                }
-                catch(const std::exception &)
-                {
-                    const auto filename = file.u8string();
-                    throw std::runtime_error("Cannot read web resource: " + std::string(filename.begin(), filename.end()));
-                }
-            }
-            return assets;
-        }
-
-        void redirect(HttpResponse &response, const WebTemplates &templates, const char *target)
-        {
-            templateResponse(response, templates, 303, "redirect");
-            response.headers_.emplace("Location", target);
-        }
-
         void signInPage(HttpResponse &response, const WebTemplates &templates, uint16_t status = 200, bool failed = false)
         {
             templateResponse(response, templates, status, "login", {"failed", failed});
-        }
-
-        bool allowMethod(const HttpRequest &request, HttpResponse &response, const WebTemplates &templates, HttpRequest::Method method)
-        {
-            if(request.method_ == method) return true;
-            templateResponse(response, templates, 405, "method_error");
-            response.headers_.emplace("Allow", method == HttpRequest::Method::GET ? "GET" : "POST");
-            return false;
         }
 
         void writeSubmission(rapidjson::Writer<rapidjson::StringBuffer> &json, const Submission &value)
@@ -153,8 +60,7 @@ namespace SudaGureum
             json.Key("error"); json.String(error);
             if(submission) writeSubmission(json, *submission);
             json.EndObject();
-            responseHeaders(response, status, "application/json; charset=UTF-8");
-            response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
+            jsonResponse(response, status, {buffer.GetString(), buffer.GetSize()});
         }
 
         bool onlyParameters(const HttpRequest::Queries &parameters, const std::set<std::string, LessCaseInsensitive> &allowed)
@@ -199,7 +105,7 @@ namespace SudaGureum
                     !std::ranges::all_of(value, [](char c) { return c >= '0' && c <= '9'; }) ||
                     parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || id <= 0)
                 {
-                    submissionResponse(response, 400, std::nullopt, "Invalid channel reference."); return std::nullopt;
+                    jsonErrorResponse(response, 400, "Invalid channel reference."); return std::nullopt;
                 }
                 selected = id;
             }
@@ -211,7 +117,7 @@ namespace SudaGureum
                     if(selected ? channel.id_ == *selected : channel.channel_ == server.catalog_.initialChannel_)
                         return Conversation{server, channel};
             }
-            submissionResponse(response, 404, std::nullopt, "Channel not found.");
+            jsonErrorResponse(response, 404, "Channel not found.");
             return std::nullopt;
         }
 
@@ -442,14 +348,14 @@ namespace SudaGureum
             UserContext context;
             if(!context.authorize(sessionKeyFromRequest(request)))
             {
-                if(updates) submissionResponse(response, 401, std::nullopt, "Sign in to continue.");
+                if(updates) jsonErrorResponse(response, 401, "Sign in to continue.");
                 else redirect(response, templates, "/login");
                 return true;
             }
             int64_t before = 0;
             if(!onlyParameters(request.queries_, {"before"}) || !positiveBoundary(request.queries_, "before", before))
             {
-                if(updates) submissionResponse(response, 400, std::nullopt, "Invalid mention cursor.");
+                if(updates) jsonErrorResponse(response, 400, "Invalid mention cursor.");
                 else feedbackResponse(response, templates, 400, "Invalid mention cursor.", "/mentions", "Unread mentions");
                 return true;
             }
@@ -494,8 +400,7 @@ namespace SudaGureum
                 json.Key("rows_html"); json.String(rows.is_empty_list() ? std::string{} : templates.render("mention_rows", view));
                 json.Key("older"); json.String(older);
                 json.EndObject();
-                responseHeaders(response, 200, "application/json; charset=UTF-8");
-                response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
+                jsonResponse(response, 200, {buffer.GetString(), buffer.GetSize()});
             }
             else
             {
@@ -958,6 +863,8 @@ namespace SudaGureum
         }
     }
 
+    static void registerHttpResourceProcessors(HttpServer &server, const WebAssets &webAssets, const WebTemplates &templates);
+
     int Application::run(int argc, native_char_t **argv)
     {
         UserEntry userEntry;
@@ -1067,26 +974,9 @@ namespace SudaGureum
         return EXIT_SUCCESS;
     }
 
-    void Application::registerHttpResourceProcessors(HttpServer &server, const WebAssets &webAssets, const WebTemplates &templates)
+    static void registerHttpResourceProcessors(HttpServer &server, const WebAssets &webAssets, const WebTemplates &templates)
     {
-        for(const auto &asset : WebAssetRoutes)
-            server.registerResourceProcessor(asset.url_,
-                [&templates, &bytes = webAssets.at(asset.file_), contentType = asset.contentType_, requiresSession = asset.requiresSession_]
-                (HttpConnection &, const HttpRequest &request, HttpResponse &response)
-                {
-                    if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
-                    if(requiresSession)
-                    {
-                        UserContext context;
-                        if(!context.authorize(sessionKeyFromRequest(request)))
-                        {
-                            submissionResponse(response, 401, std::nullopt, "Sign in to continue."); return true;
-                        }
-                    }
-                    responseHeaders(response, 200, contentType);
-                    response.body_.assign(bytes.begin(), bytes.end());
-                    return true;
-                });
+        registerWebAssets(server, webAssets, templates);
         server.registerResourceProcessor("/servers",
             [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
@@ -1371,11 +1261,11 @@ namespace SudaGureum
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    submissionResponse(response, 401, std::nullopt, "Sign in to continue."); return true;
+                    jsonErrorResponse(response, 401, "Sign in to continue."); return true;
                 }
                 if(!request.queries_.empty())
                 {
-                    submissionResponse(response, 400, std::nullopt, "This unread channel list link is invalid."); return true;
+                    jsonErrorResponse(response, 400, "This unread channel list link is invalid."); return true;
                 }
                 try
                 {
@@ -1386,11 +1276,10 @@ namespace SudaGureum
                     json.StartObject();
                     writeUnreadListSnapshot(json, *user, context, snapshot, templates);
                     json.Key("error"); json.String(""); json.EndObject();
-                    responseHeaders(response, 200, "application/json; charset=UTF-8");
-                    response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
+                    jsonResponse(response, 200, {buffer.GetString(), buffer.GetSize()});
                 }
                 catch(const std::exception &)
-                { submissionResponse(response, 503, std::nullopt, "Unread channels are temporarily unavailable."); }
+                { jsonErrorResponse(response, 503, "Unread channels are temporarily unavailable."); }
                 return true;
             });
         server.registerResourceProcessor("/session",
@@ -1409,7 +1298,7 @@ namespace SudaGureum
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    submissionResponse(response, 401, std::nullopt, "Sign in to continue."); return true;
+                    jsonErrorResponse(response, 401, "Sign in to continue."); return true;
                 }
                 int64_t knownThrough = 0, knownServers = 0;
                 const auto settings = request.queries_.find("settings");
@@ -1418,7 +1307,7 @@ namespace SudaGureum
                     !knownBoundary(request.queries_, "known_through", knownThrough) ||
                     !knownBoundary(request.queries_, "known_servers", knownServers))
                 {
-                    submissionResponse(response, 400, std::nullopt, "Invalid channel list boundary."); return true;
+                    jsonErrorResponse(response, 400, "Invalid channel list boundary."); return true;
                 }
                 try
                 {
@@ -1430,11 +1319,10 @@ namespace SudaGureum
                     writeUnreadSnapshot(json, *user, context, snapshot, knownThrough, templates);
                     writeServerNames(json, *user, context, templates, knownServers, settings != request.queries_.end());
                     json.Key("error"); json.String(""); json.EndObject();
-                    responseHeaders(response, 200, "application/json; charset=UTF-8");
-                    response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
+                    jsonResponse(response, 200, {buffer.GetString(), buffer.GetSize()});
                 }
                 catch(const std::exception &)
-                { submissionResponse(response, 503, std::nullopt, "Channel counts are temporarily unavailable."); }
+                { jsonErrorResponse(response, 503, "Channel counts are temporarily unavailable."); }
                 return true;
             });
         server.registerResourceProcessor("/join",
@@ -1583,16 +1471,16 @@ namespace SudaGureum
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    submissionResponse(response, 401, std::nullopt, "Sign in to continue."); return true;
+                    jsonErrorResponse(response, 401, "Sign in to continue."); return true;
                 }
                 if(!request.queries_.empty() || !onlyParameters(request.form_, {"channel", "displayed", "csrf"}) ||
                     request.form_.count("channel") != 1 || request.form_.count("displayed") != 1 || request.form_.count("csrf") != 1)
                 {
-                    submissionResponse(response, 400, std::nullopt, "Provide one channel and displayed message boundary."); return true;
+                    jsonErrorResponse(response, 400, "Provide one channel and displayed message boundary."); return true;
                 }
                 if(request.form_.find("csrf")->second != context.csrfToken())
                 {
-                    submissionResponse(response, 403, std::nullopt, "The page has expired. Refresh and try again."); return true;
+                    jsonErrorResponse(response, 403, "The page has expired. Refresh and try again."); return true;
                 }
                 const auto &text = request.form_.find("displayed")->second;
                 int64_t displayed = 0;
@@ -1600,7 +1488,7 @@ namespace SudaGureum
                 if(text.empty() || !std::ranges::all_of(text, [](char c) { return c >= '0' && c <= '9'; }) ||
                     parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || displayed <= 0)
                 {
-                    submissionResponse(response, 400, std::nullopt, "Invalid displayed message boundary."); return true;
+                    jsonErrorResponse(response, 400, "Invalid displayed message boundary."); return true;
                 }
                 try
                 {
@@ -1610,7 +1498,7 @@ namespace SudaGureum
                     const auto saved = user->archive().acknowledgeRead(conversation->server_.name_, conversation->channel_.id_, displayed);
                     if(!saved)
                     {
-                        submissionResponse(response, 400, std::nullopt, "The displayed message does not belong to this channel."); return true;
+                        jsonErrorResponse(response, 400, "The displayed message does not belong to this channel."); return true;
                     }
                     rapidjson::StringBuffer buffer;
                     rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
@@ -1622,11 +1510,10 @@ namespace SudaGureum
                     json.Key("unread"); json.String(std::to_string(channel.count_));
                     json.Key("unread_revision"); json.String(std::to_string(saved->revision_));
                     json.Key("error"); json.String(""); json.EndObject();
-                    responseHeaders(response, 200, "application/json; charset=UTF-8");
-                    response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
+                    jsonResponse(response, 200, {buffer.GetString(), buffer.GetSize()});
                 }
                 catch(const std::exception &)
-                { submissionResponse(response, 503, std::nullopt, "Reading progress could not be saved. Try again."); }
+                { jsonErrorResponse(response, 503, "Reading progress could not be saved. Try again."); }
                 return true;
             });
         server.registerResourceProcessor("/updates",
@@ -1636,7 +1523,7 @@ namespace SudaGureum
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    submissionResponse(response, 401, std::nullopt, "Sign in to continue."); return true;
+                    jsonErrorResponse(response, 401, "Sign in to continue."); return true;
                 }
                 int64_t after = 0, revision = 0, collectionAfter = 0, knownThrough = 0, knownServers = 0;
                 std::string pending;
@@ -1659,7 +1546,7 @@ namespace SudaGureum
                 }
                 if(!valid)
                 {
-                    submissionResponse(response, 400, std::nullopt, "Invalid history cursor."); return true;
+                    jsonErrorResponse(response, 400, "Invalid history cursor."); return true;
                 }
                 try
                 {
@@ -1726,11 +1613,10 @@ namespace SudaGureum
                     json.Key("collection_cursor"); json.String(std::to_string(collection.gaps_.empty() ? collectionAfter : collection.gaps_.back().id_));
                     json.Key("collection_more"); json.Bool(collection.more_);
                     json.Key("error"); json.String(""); json.EndObject();
-                    responseHeaders(response, 200, "application/json; charset=UTF-8");
-                    response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
+                    jsonResponse(response, 200, {buffer.GetString(), buffer.GetSize()});
                 }
                 catch(const std::exception &)
-                { submissionResponse(response, 503, std::nullopt, "Live history is temporarily unavailable."); }
+                { jsonErrorResponse(response, 503, "Live history is temporarily unavailable."); }
                 return true;
             });
         server.registerResourceProcessor("/send-availability",
@@ -1739,12 +1625,12 @@ namespace SudaGureum
                 if(!allowMethod(request, response, templates, HttpRequest::Method::GET)) return true;
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
-                    submissionResponse(response, 401, std::nullopt, "Sign in to continue.");
+                    jsonErrorResponse(response, 401, "Sign in to continue.");
                 else
                 {
                     if(!onlyParameters(request.queries_, {"channel", "after"}))
                     {
-                        submissionResponse(response, 400, std::nullopt, "Invalid send revision."); return true;
+                        jsonErrorResponse(response, 400, "Invalid send revision."); return true;
                     }
                     uint64_t after = 0;
                     if(auto query = request.queries_.find("after"); query != request.queries_.end())
@@ -1754,7 +1640,7 @@ namespace SudaGureum
                         if(value.empty() || !std::ranges::all_of(value, [](char c) { return c >= '0' && c <= '9'; }) ||
                             parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size())
                         {
-                            submissionResponse(response, 400, std::nullopt, "Invalid send revision."); return true;
+                            jsonErrorResponse(response, 400, "Invalid send revision."); return true;
                         }
                     }
                     auto user = Users::instance().user(context.userId());
@@ -1785,16 +1671,16 @@ namespace SudaGureum
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    submissionResponse(response, 401, std::nullopt, "Sign in to send."); return true;
+                    jsonErrorResponse(response, 401, "Sign in to send."); return true;
                 }
                 if(!request.queries_.empty() || !onlyParameters(request.form_, {"channel", "id", "text", "csrf"}) ||
                     request.form_.count("id") != 1 || request.form_.count("text") != 1 || request.form_.count("csrf") != 1)
                 {
-                    submissionResponse(response, 400, std::nullopt, "Provide one message and submission ID."); return true;
+                    jsonErrorResponse(response, 400, "Provide one message and submission ID."); return true;
                 }
                 if(request.form_.find("csrf")->second != context.csrfToken())
                 {
-                    submissionResponse(response, 403, std::nullopt, "The send form has expired. Refresh and try again."); return true;
+                    jsonErrorResponse(response, 403, "The send form has expired. Refresh and try again."); return true;
                 }
                 const auto &id = request.form_.find("id")->second;
                 const auto &text = request.form_.find("text")->second;
@@ -1804,7 +1690,7 @@ namespace SudaGureum
                 const auto &channel = conversation->channel_.channel_;
                 if(!Submission::validId(id) || !Submission::validText(channel, text))
                 {
-                    submissionResponse(response, 400, std::nullopt,
+                    jsonErrorResponse(response, 400,
                         "Enter one nonempty UTF-8 line within the IRC byte limit, without protocol or CTCP delimiters."); return true;
                 }
                 try
@@ -1815,7 +1701,7 @@ namespace SudaGureum
                 }
                 catch(const std::exception &)
                 {
-                    submissionResponse(response, 503, std::nullopt, "The submission could not be reserved. Keep the draft and try again.");
+                    jsonErrorResponse(response, 503, "The submission could not be reserved. Keep the draft and try again.");
                 }
                 return true;
             });
@@ -1826,12 +1712,12 @@ namespace SudaGureum
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    submissionResponse(response, 401, std::nullopt, "Sign in to read a send result."); return true;
+                    jsonErrorResponse(response, 401, "Sign in to read a send result."); return true;
                 }
                 if(!onlyParameters(request.queries_, {"channel", "id"}) || request.queries_.count("id") != 1 ||
                     !Submission::validId(request.queries_.find("id")->second))
                 {
-                    submissionResponse(response, 400, std::nullopt, "Provide one submission ID."); return true;
+                    jsonErrorResponse(response, 400, "Provide one submission ID."); return true;
                 }
                 auto user = Users::instance().user(context.userId());
                 const auto conversation = resolveConversation(*user, request.queries_, response);
@@ -1841,7 +1727,7 @@ namespace SudaGureum
                     auto result = user->submission(conversation->server_.name_, conversation->channel_.channel_, request.queries_.find("id")->second);
                     submissionResponse(response, result ? 200 : 404, result, result ? "" : "Submission not found.");
                 }
-                catch(const std::exception &) { submissionResponse(response, 503, std::nullopt, "Send outcome unknown"); }
+                catch(const std::exception &) { jsonErrorResponse(response, 503, "Send outcome unknown"); }
                 return true;
             });
         server.registerResourceProcessor("/",

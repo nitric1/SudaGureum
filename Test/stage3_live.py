@@ -26,20 +26,29 @@ ASSETS = {"live.js": (False, "text/javascript; charset=UTF-8"),
 
 
 def check_assets(cookie, web_root):
+    security_headers = {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    }
     for name, (protected, content_type) in ASSETS.items():
         path = "/" + name
         expected = (web_root / "static" / name).read_bytes().decode("utf-8")
         for session in (None, cookie):
             status, headers, body = request(path=path, cookie=session)
-            check(headers.get("Cache-Control") == "no-store" and
-                  headers.get("X-Content-Type-Options") == "nosniff", (path, headers))
+            check(all(headers.get(key) == value for key, value in security_headers.items()), (path, headers))
             if protected and session is None:
-                check(status == 401 and json.loads(body)["error"], (path, status, body))
+                check(status == 401 and headers.get("Content-Type") == "application/json; charset=UTF-8" and
+                      json.loads(body) == {"error": "Sign in to continue."}, (path, status, headers, body))
             else:
                 check(status == 200 and headers.get("Content-Type") == content_type and body == expected,
                       (path, status, headers, "Response differs from the configured file"))
-            status, headers, _ = request("POST", path, cookie=session)
-            check(status == 405 and headers.get("Allow") == "GET", (path, status, headers))
+            status, headers, body = request("POST", path, cookie=session)
+            check(status == 405 and headers.get("Allow") == "GET" and
+                  headers.get("Content-Type") == "text/html; charset=UTF-8" and "Method not allowed." in body and
+                  all(headers.get(key) == value for key, value in security_headers.items()),
+                  (path, status, headers, body))
     for path in ("/static/live.js", "/live.js/extra", "/static/../live.js", "/test.conf"):
         check(request(path=path, cookie=cookie)[0] == 404, (path, "Unregistered resource was accessible"))
 
@@ -60,6 +69,11 @@ def web_startup_cases(executable, directory, irc, values, web_root):
         write_config(config, dict(values, web_path=str(incomplete_root)))
         try:
             assert_web_rejected(executable, directory, config, irc, name)
+            asset.mkdir()
+            try:
+                assert_web_rejected(executable, directory, config, irc, name)
+            finally:
+                asset.rmdir()
         finally:
             saved.rename(asset)
     for settings, expected in cases:
