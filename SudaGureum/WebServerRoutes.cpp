@@ -247,6 +247,67 @@ namespace SudaGureum
             { feedbackResponse(response, templates, 503, "The connection settings could not be saved. Try again.", "/servers", "Servers"); }
             return true;
         }
+
+        bool setServerConnection(const WebTemplates &templates, bool desired, HttpConnection &, const HttpRequest &request, HttpResponse &response)
+        {
+            if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
+            UserContext context;
+            if(!context.authorize(sessionKeyFromRequest(request)))
+            {
+                feedbackResponse(response, templates, 401, "Sign in to control a server connection."); return true;
+            }
+            if(!request.queries_.empty() || !onlyParameters(request.form_, {"server", "csrf"}) ||
+                request.form_.count("server") != 1 || request.form_.count("csrf") != 1)
+            {
+                feedbackResponse(response, templates, 400, "Provide one server.", "/servers", "Servers"); return true;
+            }
+            if(request.form_.find("csrf")->second != context.csrfToken())
+            {
+                feedbackResponse(response, templates, 403, "The server form has expired. Refresh and try again."); return true;
+            }
+            try
+            {
+                Users::instance().user(context.userId())->setServerConnection(request.form_.find("server")->second, desired);
+                redirect(response, templates, "/servers");
+            }
+            catch(const std::out_of_range &)
+            { feedbackResponse(response, templates, 404, "Server not found.", "/servers", "Servers"); }
+            catch(const std::exception &)
+            { feedbackResponse(response, templates, 503, "The connection choice could not be applied. Refresh and try again.", "/servers", "Servers"); }
+            return true;
+        }
+
+        bool retryServerConnection(const WebTemplates &templates, HttpConnection &, const HttpRequest &request, HttpResponse &response)
+        {
+            if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
+            UserContext context;
+            if(!context.authorize(sessionKeyFromRequest(request)))
+            {
+                feedbackResponse(response, templates, 401, "Sign in to retry a server connection."); return true;
+            }
+            if(!request.queries_.empty() || !onlyParameters(request.form_, {"server", "csrf", "retry_token"}) ||
+                request.form_.count("server") != 1 || request.form_.count("csrf") != 1 ||
+                request.form_.count("retry_token") != 1 || request.form_.find("retry_token")->second.empty() ||
+                request.form_.find("retry_token")->second.size() > 256)
+            {
+                feedbackResponse(response, templates, 400, "Provide one server and retry token.", "/servers", "Servers"); return true;
+            }
+            if(request.form_.find("csrf")->second != context.csrfToken())
+            {
+                feedbackResponse(response, templates, 403, "The server form has expired. Refresh and try again."); return true;
+            }
+            try
+            {
+                Users::instance().user(context.userId())->retryServerConnection(request.form_.find("server")->second,
+                    request.form_.find("retry_token")->second);
+                redirect(response, templates, "/servers");
+            }
+            catch(const std::out_of_range &)
+            { feedbackResponse(response, templates, 404, "Server not found.", "/servers", "Servers"); }
+            catch(const std::exception &)
+            { feedbackResponse(response, templates, 503, "The retry could not be applied. Refresh and try again.", "/servers", "Servers"); }
+            return true;
+        }
     }
 
     void registerServerRoutes(HttpServer &server, const WebTemplates &templates)
@@ -255,6 +316,9 @@ namespace SudaGureum
         server.registerResourceProcessor("/server/rename", std::bind_front(renameServer, std::cref(templates)));
         server.registerResourceProcessor("/server/add", std::bind_front(addServer, std::cref(templates)));
         server.registerResourceProcessor("/server/edit", std::bind_front(editServer, std::cref(templates)));
+        server.registerResourceProcessor("/server/connect", std::bind_front(setServerConnection, std::cref(templates), true));
+        server.registerResourceProcessor("/server/stop", std::bind_front(setServerConnection, std::cref(templates), false));
+        server.registerResourceProcessor("/server/retry", std::bind_front(retryServerConnection, std::cref(templates)));
     }
 
     void writeServerLabel(rapidjson::Writer<rapidjson::StringBuffer> &json, const User::Server &server)
