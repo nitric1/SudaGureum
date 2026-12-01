@@ -22,7 +22,7 @@ async function fixture(command, ...args) {
       await expect(page.locator('.member-whois')).toHaveCount(3);
     }
     assert.equal(await fixture('count'), 0);
-    const action = (page, nick) => page.locator('.member-row').filter({has: page.locator('.member-nickname', {hasText: new RegExp('^' + nick + '$')})}).getByRole('button');
+    const action = (page, nick) => page.locator('.member-row').filter({has: page.locator('.member-nickname', {hasText: new RegExp('^' + nick + '$')})}).getByRole('button', {name: 'Look up ' + nick, exact: true});
     const provisional = await holdSocketFrame(first, 'members.open');
     await action(first, 'Peer').click();
     await action(first, 'Peer').evaluate(button => button.click()); // Repeated action never queues WHOIS.
