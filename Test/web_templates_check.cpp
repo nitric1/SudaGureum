@@ -25,6 +25,34 @@ int main(int argc, char **argv)
         check(page.find("<h1>SudaGureum</h1>") != page.npos && page.find("untrusted view field") == page.npos,
             "View data replaced a registered partial");
 
+        TemplateData message("message_id", "9007199254741000");
+        message.set("received_at", "2026-12-01 00:00:00");
+        message.set("nickname", "닉<&\"'");
+        message.set("message", " <script>& \"구름\" 'single'");
+        TemplateData outcome("submission_id", "id\" data-probe=\"unsafe");
+        outcome.set("status", "Send failed: <&> \"거절\"");
+        outcome.set("visible", true);
+        message.set("outcome", outcome);
+        auto row = templates.render("history_row", message);
+        check(row.find("id=\"message-9007199254741000\" data-archive-id=\"9007199254741000\"") != row.npos,
+            "Message anchors changed");
+        check(row.find("<pre> &lt;script&gt;&amp; &quot;구름&quot; &apos;single&apos;</pre>") != row.npos &&
+            row.find("닉&lt;&amp;&quot;&apos;") != row.npos, "Message/nickname text was not escaped once");
+        check(row.find("data-submission-id=\"id&quot; data-probe=&quot;unsafe\"") != row.npos &&
+            row.find("Send failed: &lt;&amp;&gt; &quot;거절&quot;") != row.npos,
+            "Submission outcome text or attribute was not escaped");
+        message.set("action", true);
+        row = templates.render("history_row", message);
+        check(row.find("<em>* 닉&lt;&amp;&quot;&apos; &lt;script&gt;&amp; &quot;구름&quot; &apos;single&apos;</em>") != row.npos,
+            "ACTION text or spacing changed");
+        message.set("message", "");
+        outcome.set("visible", false);
+        outcome.set("status", "");
+        message.set("outcome", outcome);
+        row = templates.render("history_row", message);
+        check(row.find("<em>* 닉&lt;&amp;&quot;&apos;</em>") != row.npos &&
+            row.find("unsafe\" hidden></p>") != row.npos, "Empty action or successful outcome visibility changed");
+
         std::vector<std::future<void>> requests;
         for(int index = 0; index < 32; ++index)
             requests.push_back(std::async(std::launch::async, [&, index]

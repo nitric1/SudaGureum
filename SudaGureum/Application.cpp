@@ -273,16 +273,14 @@ namespace SudaGureum
             json.EndObject();
         }
 
-        std::string historyMessageHtml(const LogLine &message)
+        TemplateData historyRowData(const LogLine &message)
         {
-            if(const auto action = ircActionText(message.message_))
-                return "<em>* " + htmlText(message.nickname_) + htmlText(*action) + "</em>";
-            return htmlText(message.message_);
-        }
-
-        std::string historyRowHtml(const LogLine &message)
-        {
-            std::string outcome;
+            TemplateData view("message_id", std::to_string(message.id_));
+            view.set("received_at", std::format("{:%F %T}", std::chrono::floor<std::chrono::seconds>(message.time_)));
+            view.set("nickname", message.nickname_);
+            const auto action = ircActionText(message.message_);
+            view.set("action", action.has_value());
+            view.set("message", action ? std::string(*action) : message.message_);
             if(message.sendState_)
             {
                 std::string status;
@@ -294,12 +292,12 @@ namespace SudaGureum
                 case Submission::Unknown: status = "Send outcome unknown"; break;
                 case Submission::Sent: status = message.sendError_; break;
                 }
-                outcome = "<p data-submission-id=\"" + htmlText(message.submissionId_) +
-                    (status.empty() ? "\" hidden>" : "\">") + htmlText(status) + "</p>";
+                TemplateData outcome("submission_id", message.submissionId_);
+                outcome.set("status", status);
+                outcome.set("visible", !status.empty());
+                view.set("outcome", outcome);
             }
-            return "<tr id=\"message-" + std::to_string(message.id_) + "\" data-archive-id=\"" + std::to_string(message.id_) + "\"><td>" +
-                std::format("{:%F %T}", std::chrono::floor<std::chrono::seconds>(message.time_)) +
-                "</td><td>" + htmlText(message.nickname_) + "</td><td><pre>" + historyMessageHtml(message) + "</pre>" + outcome + "</td></tr>";
+            return view;
         }
 
         std::string collectionStatusText(CollectionInfo::State state)
@@ -842,7 +840,7 @@ namespace SudaGureum
                 "\" data-revision=\"" + std::to_string(initialRevision) + "\" data-earlier=\"" + (earlier ? "true" : "false") +
                 "\"><caption>" + (messageId ? "Message in context" : beforeId ? "Earlier messages" : "Recent messages") + " (up to 100 on initial load)</caption>"
                 "<thead><tr><th>Received (UTC)</th><th>Nickname</th><th>Message</th></tr></thead><tbody>";
-            for(const auto &message : messages) historyTable += historyRowHtml(message);
+            for(const auto &message : messages) historyTable += templates.render("history_row", historyRowData(message));
             historyTable += "</tbody></table>";
             const auto attempts = user->recentSubmissions(server.name_, channel);
             if(!attempts.empty())
@@ -1757,7 +1755,7 @@ namespace SudaGureum
                     for(const auto &message : messages)
                     {
                         json.StartObject(); json.Key("id"); json.String(std::to_string(message.id_));
-                        json.Key("html"); json.String(historyRowHtml(message)); json.EndObject();
+                        json.Key("html"); json.String(templates.render("history_row", historyRowData(message))); json.EndObject();
                     }
                     json.EndArray();
                     json.Key("cursor"); json.String(std::to_string(messages.empty() ? after : messages.back().id_));

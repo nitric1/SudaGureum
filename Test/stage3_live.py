@@ -146,7 +146,7 @@ def main():
                 with closing(sqlite3.connect(archive)) as db, db:
                     for index in range(205):
                         idx = base + index * 7
-                        text = '<script>same second & "quoted"</script>' if index == 0 else f"arrival {index}"
+                        text = '<script>같은 시각 & "quoted" \'single\'</script>' if index == 0 else f"arrival {index}"
                         expected.append(str(idx))
                         db.execute("INSERT INTO Log(idx,userId,serverName,channel,logTime,nickname,logType,message) VALUES(?,?,?,?,?,?,?,?)",
                                    (idx, values["user_id"], values["irc_server_name"], "#live", 1234567890, "Peer<&>", 5, text))
@@ -162,7 +162,8 @@ def main():
                 check(updates(cookie)["messages"] == first["messages"], "Repeated cursor was not stable")
                 html = first["messages"][0]["html"]
                 check("<script>" not in html and "&lt;script&gt;" in html and "Peer&lt;&amp;&gt;" in html, html)
-                check(MessageTable('<table><tbody>' + html + '</tbody></table>').rows[0][2] == '<script>same second & "quoted"</script>', html)
+                check(MessageTable('<table><tbody>' + html + '</tbody></table>').rows[0][2] ==
+                      '<script>같은 시각 & "quoted" \'single\'</script>', html)
                 received, cursor, sizes = [], "0", []
                 while True:
                     result = updates(cookie, cursor)

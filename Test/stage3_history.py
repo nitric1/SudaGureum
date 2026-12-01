@@ -59,8 +59,9 @@ def history(cookie, expected, path="/history"):
     check(all(len(row) == 3 and len(row[0]) == 19 for row in parsed), "Missing receipt timestamps")
     check('href="/history"' in body and 'action="/logout"' in body, "Refresh/sign-out entry point is missing")
     for nickname, message in expected:
-        check(escape(nickname, quote=True).replace("&#x27;", "&#39;") in body, "Nickname was not escaped")
-        check(escape(message, quote=True).replace("&#x27;", "&#39;") in body, "Message was not escaped")
+        escaped_body = body.replace("&apos;", "&#39;")
+        check(escape(nickname, quote=True).replace("&#x27;", "&#39;") in escaped_body, "Nickname was not escaped")
+        check(escape(message, quote=True).replace("&#x27;", "&#39;") in escaped_body, "Message was not escaped")
     return parsed, body
 
 
