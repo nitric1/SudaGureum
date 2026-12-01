@@ -207,6 +207,7 @@
     <ClInclude Include="WebServerRoutes.h" />
     <ClInclude Include="WebRequests.h" />
     <ClInclude Include="WebChannelRoutes.h" />
+    <ClInclude Include="WebConversation.h" />
     <ClInclude Include="WebTemplates.h" />
   </ItemGroup>
   <ItemGroup>
@@ -241,6 +242,7 @@
     <ClCompile Include="WebServerRoutes.cpp" />
     <ClCompile Include="WebRequests.cpp" />
     <ClCompile Include="WebChannelRoutes.cpp" />
+    <ClCompile Include="WebConversation.cpp" />
     <ClCompile Include="WebTemplates.cpp" />
   </ItemGroup>
   <ItemGroup>

@@ -16,6 +16,7 @@
 #include "HttpServer.h"
 #include "WebAssets.h"
 #include "WebChannelRoutes.h"
+#include "WebConversation.h"
 #include "WebRequests.h"
 #include "WebResponses.h"
 #include "WebServerRoutes.h"
@@ -58,58 +59,6 @@ namespace SudaGureum
             if(submission) writeSubmission(json, *submission);
             json.EndObject();
             jsonResponse(response, status, {buffer.GetString(), buffer.GetSize()});
-        }
-
-        bool knownBoundary(const HttpRequest::Queries &parameters, const std::string &name, int64_t &knownThrough)
-        {
-            knownThrough = 0;
-            const auto parameter = parameters.find(name);
-            if(parameter == parameters.end()) return true;
-            const auto &value = parameter->second;
-            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), knownThrough);
-            return parameters.count(name) == 1 && !value.empty() &&
-                std::ranges::all_of(value, [](char c) { return c >= '0' && c <= '9'; }) &&
-                parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size();
-        }
-
-        bool positiveBoundary(const HttpRequest::Queries &parameters, const std::string &name, int64_t &id)
-        {
-            return knownBoundary(parameters, name, id) && (id > 0 || !parameters.contains(name));
-        }
-
-        struct Conversation
-        {
-            User::Server server_;
-            ChannelRecord channel_;
-        };
-
-        std::optional<Conversation> resolveConversation(const User &user, const HttpRequest::Queries &parameters,
-            HttpResponse &response)
-        {
-            std::optional<int64_t> selected;
-            if(auto parameter = parameters.find("channel"); parameter != parameters.end())
-            {
-                int64_t id = 0;
-                const auto &value = parameter->second;
-                const auto parsed = std::from_chars(value.data(), value.data() + value.size(), id);
-                if(parameters.count("channel") != 1 || value.empty() ||
-                    !std::ranges::all_of(value, [](char c) { return c >= '0' && c <= '9'; }) ||
-                    parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || id <= 0)
-                {
-                    jsonErrorResponse(response, 400, "Invalid channel reference."); return std::nullopt;
-                }
-                selected = id;
-            }
-            const auto servers = user.servers();
-            for(const auto &server : servers)
-            {
-                if(!selected && !server.originalProfile_) continue;
-                for(const auto &channel : server.catalog_.channels_)
-                    if(selected ? channel.id_ == *selected : channel.channel_ == server.catalog_.initialChannel_)
-                        return Conversation{server, channel};
-            }
-            jsonErrorResponse(response, 404, "Channel not found.");
-            return std::nullopt;
         }
 
         const char *topicState(const User::TopicInfo &topic)
@@ -389,7 +338,8 @@ namespace SudaGureum
                 redirect(response, templates, "/login");
                 return;
             }
-            const auto conversation = resolveConversation(*user, request.queries_, response);
+            const auto selection = resolveConversation(*user, request.queries_);
+            const auto conversation = std::get_if<Conversation>(&selection);
             if(!conversation)
             {
                 TemplateData view("message", "This history link is invalid.");
@@ -401,7 +351,8 @@ namespace SudaGureum
                 channels.set("label", "Channels");
                 links.push_back(channels);
                 view.set("links", links);
-                templateResponse(response, templates, response.status_, "feedback", view);
+                const auto error = std::get<ConversationError>(selection);
+                templateResponse(response, templates, conversationErrorStatus(error), "feedback", view);
                 return;
             }
             const auto &server = conversation->server_;
@@ -860,88 +811,6 @@ namespace SudaGureum
                 { jsonErrorResponse(response, 503, "Channel counts are temporarily unavailable."); }
                 return true;
             });
-        server.registerResourceProcessor("/rejoin",
-            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
-            {
-                if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
-                UserContext context;
-                if(!context.authorize(sessionKeyFromRequest(request)))
-                {
-                    feedbackResponse(response, templates, 401, "Sign in to rejoin a channel."); return true;
-                }
-                if(!request.queries_.empty() || !onlyParameters(request.form_, {"channel", "key", "csrf"}) ||
-                    request.form_.count("channel") != 1 || request.form_.count("csrf") != 1)
-                {
-                    feedbackResponse(response, templates, 400, "Provide one channel reference and an optional key."); return true;
-                }
-                if(request.form_.find("csrf")->second != context.csrfToken())
-                {
-                    feedbackResponse(response, templates, 403, "The rejoin form has expired. Refresh and try again."); return true;
-                }
-                auto user = Users::instance().user(context.userId());
-                const auto conversation = resolveConversation(*user, request.form_, response);
-                if(!conversation) return true;
-                try
-                {
-                    const auto key = request.form_.find("key");
-                    const auto channel = user->rejoinChannel(conversation->server_.name_, conversation->channel_.id_,
-                        key == request.form_.end() ? std::string{} : key->second);
-                    redirect(response, templates, historyUrl(channel.id_).c_str());
-                }
-                catch(const std::domain_error &)
-                {
-                    feedbackResponse(response, templates, 409, "This channel or an equivalent membership is still selected or awaiting departure confirmation.", "/channels", "Channels");
-                }
-                catch(const std::invalid_argument &)
-                {
-                    feedbackResponse(response, templates, 400, "The saved channel or supplied key cannot be used with this server.");
-                }
-                catch(const std::exception &)
-                {
-                    feedbackResponse(response, templates, 503, "The channel could not be selected. Refresh and try again.");
-                }
-                return true;
-            });
-        server.registerResourceProcessor("/part",
-            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
-            {
-                if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
-                UserContext context;
-                if(!context.authorize(sessionKeyFromRequest(request)))
-                {
-                    feedbackResponse(response, templates, 401, "Sign in to leave a channel."); return true;
-                }
-                if(!request.queries_.empty() || !onlyParameters(request.form_, {"channel", "csrf"}) ||
-                    request.form_.count("channel") != 1 || request.form_.count("csrf") != 1)
-                {
-                    feedbackResponse(response, templates, 400, "Provide one channel reference."); return true;
-                }
-                if(request.form_.find("csrf")->second != context.csrfToken())
-                {
-                    feedbackResponse(response, templates, 403, "The leave form has expired. Refresh and try again."); return true;
-                }
-                auto user = Users::instance().user(context.userId());
-                const auto conversation = resolveConversation(*user, request.form_, response);
-                if(!conversation) return true;
-                try
-                {
-                    const auto channel = user->partChannel(conversation->server_.name_, conversation->channel_.id_);
-                    redirect(response, templates, historyUrl(channel.id_).c_str());
-                }
-                catch(const std::domain_error &)
-                {
-                    feedbackResponse(response, templates, 409, "Wait for confirmed channel entry before leaving.");
-                }
-                catch(const std::invalid_argument &)
-                {
-                    feedbackResponse(response, templates, 404, "Channel not found.");
-                }
-                catch(const std::exception &)
-                {
-                    feedbackResponse(response, templates, 503, "The channel could not be left. Refresh the channel and try again.");
-                }
-                return true;
-            });
         server.registerResourceProcessor("/read",
             [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
@@ -960,18 +829,15 @@ namespace SudaGureum
                 {
                     jsonErrorResponse(response, 403, "The page has expired. Refresh and try again."); return true;
                 }
-                const auto &text = request.form_.find("displayed")->second;
                 int64_t displayed = 0;
-                const auto parsed = std::from_chars(text.data(), text.data() + text.size(), displayed);
-                if(text.empty() || !std::ranges::all_of(text, [](char c) { return c >= '0' && c <= '9'; }) ||
-                    parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || displayed <= 0)
+                if(!positiveBoundary(request.form_, "displayed", displayed))
                 {
                     jsonErrorResponse(response, 400, "Invalid displayed message boundary."); return true;
                 }
                 try
                 {
                     auto user = Users::instance().user(context.userId());
-                    const auto conversation = resolveConversation(*user, request.form_, response);
+                    const auto conversation = resolveJsonConversation(*user, request.form_, response);
                     if(!conversation) return true;
                     const auto saved = user->archive().acknowledgeRead(conversation->server_.name_, conversation->channel_.id_, displayed);
                     if(!saved)
@@ -1016,9 +882,7 @@ namespace SudaGureum
                     else if(key == "after" || key == "revision" || key == "collection_after")
                     {
                         auto &number = key == "after" ? after : key == "revision" ? revision : collectionAfter;
-                        const auto parsed = std::from_chars(value.data(), value.data() + value.size(), number);
-                        valid = valid && !value.empty() && std::ranges::all_of(value, [](char c) { return c >= '0' && c <= '9'; }) &&
-                            parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size();
+                        valid = valid && knownBoundary(request.queries_, key, number);
                     }
                     else valid = false;
                 }
@@ -1029,7 +893,7 @@ namespace SudaGureum
                 try
                 {
                     auto user = Users::instance().user(context.userId());
-                    const auto conversation = resolveConversation(*user, request.queries_, response);
+                    const auto conversation = resolveJsonConversation(*user, request.queries_, response);
                     if(!conversation) return true;
                     const auto &server = conversation->server_;
                     const auto &channel = conversation->channel_.channel_;
@@ -1111,18 +975,12 @@ namespace SudaGureum
                         jsonErrorResponse(response, 400, "Invalid send revision."); return true;
                     }
                     uint64_t after = 0;
-                    if(auto query = request.queries_.find("after"); query != request.queries_.end())
+                    if(!knownBoundary(request.queries_, "after", after))
                     {
-                        const auto &value = query->second;
-                        const auto parsed = std::from_chars(value.data(), value.data() + value.size(), after);
-                        if(value.empty() || !std::ranges::all_of(value, [](char c) { return c >= '0' && c <= '9'; }) ||
-                            parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size())
-                        {
-                            jsonErrorResponse(response, 400, "Invalid send revision."); return true;
-                        }
+                        jsonErrorResponse(response, 400, "Invalid send revision."); return true;
                     }
                     auto user = Users::instance().user(context.userId());
-                    const auto conversation = resolveConversation(*user, request.queries_, response);
+                    const auto conversation = resolveJsonConversation(*user, request.queries_, response);
                     if(!conversation) return true;
                     const auto &server = conversation->server_;
                     const auto &channel = conversation->channel_.channel_;
@@ -1163,7 +1021,7 @@ namespace SudaGureum
                 const auto &id = request.form_.find("id")->second;
                 const auto &text = request.form_.find("text")->second;
                 auto user = Users::instance().user(context.userId());
-                const auto conversation = resolveConversation(*user, request.form_, response);
+                const auto conversation = resolveJsonConversation(*user, request.form_, response);
                 if(!conversation) return true;
                 const auto &channel = conversation->channel_.channel_;
                 if(!Submission::validId(id) || !Submission::validText(channel, text))
@@ -1198,7 +1056,7 @@ namespace SudaGureum
                     jsonErrorResponse(response, 400, "Provide one submission ID."); return true;
                 }
                 auto user = Users::instance().user(context.userId());
-                const auto conversation = resolveConversation(*user, request.queries_, response);
+                const auto conversation = resolveJsonConversation(*user, request.queries_, response);
                 if(!conversation) return true;
                 try
                 {

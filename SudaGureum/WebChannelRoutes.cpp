@@ -4,6 +4,7 @@
 
 #include "HttpServer.h"
 #include "Session.h"
+#include "WebConversation.h"
 #include "WebRequests.h"
 #include "WebResponses.h"
 #include "WebServerRoutes.h"
@@ -100,12 +101,96 @@ namespace SudaGureum
             }
             return true;
         }
+
+        bool rejoinChannel(const WebTemplates &templates, HttpConnection &, const HttpRequest &request, HttpResponse &response)
+        {
+            if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
+            UserContext context;
+            if(!context.authorize(sessionKeyFromRequest(request)))
+            {
+                feedbackResponse(response, templates, 401, "Sign in to rejoin a channel."); return true;
+            }
+            if(!request.queries_.empty() || !onlyParameters(request.form_, {"channel", "key", "csrf"}) ||
+                request.form_.count("channel") != 1 || request.form_.count("csrf") != 1)
+            {
+                feedbackResponse(response, templates, 400, "Provide one channel reference and an optional key."); return true;
+            }
+            if(request.form_.find("csrf")->second != context.csrfToken())
+            {
+                feedbackResponse(response, templates, 403, "The rejoin form has expired. Refresh and try again."); return true;
+            }
+            auto user = Users::instance().user(context.userId());
+            const auto conversation = resolveJsonConversation(*user, request.form_, response);
+            if(!conversation) return true;
+            try
+            {
+                const auto key = request.form_.find("key");
+                const auto channel = user->rejoinChannel(conversation->server_.name_, conversation->channel_.id_,
+                    key == request.form_.end() ? std::string{} : key->second);
+                redirect(response, templates, historyUrl(channel.id_).c_str());
+            }
+            catch(const std::domain_error &)
+            {
+                feedbackResponse(response, templates, 409, "This channel or an equivalent membership is still selected or awaiting departure confirmation.", "/channels", "Channels");
+            }
+            catch(const std::invalid_argument &)
+            {
+                feedbackResponse(response, templates, 400, "The saved channel or supplied key cannot be used with this server.");
+            }
+            catch(const std::exception &)
+            {
+                feedbackResponse(response, templates, 503, "The channel could not be selected. Refresh and try again.");
+            }
+            return true;
+        }
+
+        bool partChannel(const WebTemplates &templates, HttpConnection &, const HttpRequest &request, HttpResponse &response)
+        {
+            if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
+            UserContext context;
+            if(!context.authorize(sessionKeyFromRequest(request)))
+            {
+                feedbackResponse(response, templates, 401, "Sign in to leave a channel."); return true;
+            }
+            if(!request.queries_.empty() || !onlyParameters(request.form_, {"channel", "csrf"}) ||
+                request.form_.count("channel") != 1 || request.form_.count("csrf") != 1)
+            {
+                feedbackResponse(response, templates, 400, "Provide one channel reference."); return true;
+            }
+            if(request.form_.find("csrf")->second != context.csrfToken())
+            {
+                feedbackResponse(response, templates, 403, "The leave form has expired. Refresh and try again."); return true;
+            }
+            auto user = Users::instance().user(context.userId());
+            const auto conversation = resolveJsonConversation(*user, request.form_, response);
+            if(!conversation) return true;
+            try
+            {
+                const auto channel = user->partChannel(conversation->server_.name_, conversation->channel_.id_);
+                redirect(response, templates, historyUrl(channel.id_).c_str());
+            }
+            catch(const std::domain_error &)
+            {
+                feedbackResponse(response, templates, 409, "Wait for confirmed channel entry before leaving.");
+            }
+            catch(const std::invalid_argument &)
+            {
+                feedbackResponse(response, templates, 404, "Channel not found.");
+            }
+            catch(const std::exception &)
+            {
+                feedbackResponse(response, templates, 503, "The channel could not be left. Refresh the channel and try again.");
+            }
+            return true;
+        }
     }
 
     void registerChannelRoutes(HttpServer &server, const WebTemplates &templates)
     {
         server.registerResourceProcessor("/channels", std::bind_front(showChannels, std::cref(templates)));
         server.registerResourceProcessor("/join", std::bind_front(joinChannel, std::cref(templates)));
+        server.registerResourceProcessor("/rejoin", std::bind_front(rejoinChannel, std::cref(templates)));
+        server.registerResourceProcessor("/part", std::bind_front(partChannel, std::cref(templates)));
     }
 
     std::string historyUrl(std::optional<int64_t> channel, std::optional<int64_t> before)
