@@ -94,20 +94,30 @@ def run(args, directory, certificates, seeded):
         values = prepare(executable, directory, irc, certificates, '#send')
         web_root = directory / 'browser-web'
         shutil.copytree(values['web_path'], web_root)
-        values['web_path'] = web_root.name
-        stylesheet = web_root / 'static' / 'history.css'
-        original_css = stylesheet.read_bytes()
-        login_template = web_root / 'templates' / 'login.mustache'
-        original_login = login_template.read_text(encoding='utf-8')
+        values['web_path'] = str(web_root)
+        original_css = (web_root / 'static' / 'history.css').read_bytes()
+        original_login = (web_root / 'templates' / 'login.mustache').read_text(encoding='utf-8')
         archive = Path(values['data_path']) / 'Archive.db'
         if seeded:
             seeded_archive(archive, values)
-        for mode in (('seeded' if seeded else 'empty'), 'reopened'):
-            heading_color = 'rgb(31, 63, 95)' if mode == 'reopened' else 'rgb(15, 47, 79)'
-            stylesheet.write_bytes(original_css + f'\nh1 {{ color: {heading_color}; }}\n'.encode('ascii'))
+        modes = ('seeded', 'reopened', 'switched') if seeded else ('empty', 'reopened')
+        for mode in modes:
+            working_directory = directory / ('working-' + mode)
+            working_directory.mkdir()
+            if mode == 'switched':
+                # Leave the first root intact so only the configuration selects the new heading.
+                second_root = directory / 'second-web'
+                shutil.copytree(web_root, second_root)
+                values['web_path'] = str(second_root)
+            selected_root = Path(values['web_path'])
+            heading_color = 'rgb(15, 47, 79)' if mode in ('empty', 'seeded') else 'rgb(31, 63, 95)'
+            if mode != 'switched':
+                stylesheet = selected_root / 'static' / 'history.css'
+                stylesheet.write_bytes(original_css + f'\nh1 {{ color: {heading_color}; }}\n'.encode('ascii'))
+            login_template = selected_root / 'templates' / 'login.mustache'
             login_template.write_text(original_login.replace('<h2>Sign in</h2>', f'<h2>Sign in ({mode})</h2>'),
                                       encoding='utf-8')
-            with web_server(executable, directory, irc, values):
+            with web_server(executable, working_directory, irc, values, config_directory=directory):
                 peer = Peer(irc, '#send')
                 try:
                     browser(mode, irc, peer, values, archive, args.browser_channel, heading_color)

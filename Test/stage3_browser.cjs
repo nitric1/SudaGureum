@@ -8,6 +8,7 @@ const fixtureInput = readline.createInterface({input: process.stdin});
 const input = fixtureInput[Symbol.asyncIterator]();
 const home = 'https://localhost:44444/history';
 const mode = process.argv[2];
+const peerReply = `B from peer 구름 "<markup>" & 'reply'`;
 
 async function fixture(command, ...args) {
     process.stdout.write(JSON.stringify([command, ...args]) + '\n');
@@ -41,8 +42,8 @@ async function exchange(page) {
         await send.evaluate(button => button.click());
         assert.equal(await fixture('receipt', 'A from browser'), 1);
     } finally { await held.release(); }
-    await fixture('messages', 'B from peer');
-    await expect(text(page, 'B from peer')).toHaveCount(1);
+    await fixture('messages', peerReply);
+    await expect(text(page, peerReply)).toHaveCount(1);
     await expect(page.locator('#send-status')).toHaveText('Sent to IRC.');
     await checkExchange(page);
     assert.equal(await fixture('receipt', 'A from browser'), 1);
@@ -54,8 +55,9 @@ async function exchange(page) {
 }
 
 async function checkExchange(page) {
-    const exchange = rows(page).filter({has: page.locator('pre', {hasText: /^(A from browser|B from peer)$/})});
-    await expect(exchange.locator('pre')).toHaveText(['A from browser', 'B from peer']);
+    const exchange = rows(page).filter({has: page.getByText('A from browser', {exact: true})
+        .or(page.getByText(peerReply, {exact: true}))});
+    await expect(exchange.locator('pre')).toHaveText(['A from browser', peerReply]);
     await expect(exchange.locator('[data-submission-id]')).toBeHidden();
     await expect(exchange.locator('td:nth-child(2)')).toHaveText(['Collector', 'Peer']);
 }
@@ -93,7 +95,7 @@ async function failures(page) {
     await expect(send).toBeDisabled();
     await expect(page.getByRole('region', {name: 'Collection status', exact: true})).toContainText(/stopped|waiting/i);
     await expect(draft).toHaveValue('held through rejoin');
-    await expect(text(page, 'B from peer')).toHaveCount(1);
+    await expect(text(page, peerReply)).toHaveCount(1);
     await fixture('rejoin');
     await expect(send).toBeEnabled();
     assert.ok(!(await fixture('writes')).includes('PRIVMSG #send :held through rejoin'));
@@ -280,6 +282,10 @@ async function main() {
         });
         await signIn(page);
         await expect(page.locator('h1')).toHaveCSS('color', process.argv[4]);
+        if (mode === 'switched') {
+            console.error('PASS Chromium configured web directory switch');
+            return;
+        }
         if (mode === 'reopened') {
             if (!await text(page, 'A from browser').count()) {
                 await page.getByRole('link', {name: 'Earlier messages', exact: true}).click();
