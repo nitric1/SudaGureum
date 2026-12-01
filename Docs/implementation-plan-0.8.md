@@ -1,6 +1,6 @@
 # SudaGureum 0.8 implementation plan
 
-Review this plan with the [0.8 product plan](product-plan-0.8.md) before implementation. Each stage delivers a usable change through the normal browser and IRC paths, with its own build and acceptance checks. R5 applies to every stage.
+The four stages implement the [0.8 product plan](product-plan-0.8.md) through the browser and IRC connection. R5 applies to every stage. See [release acceptance](#release-acceptance) for the final results.
 
 ## S1 · Show the live roster and count (R1, R5)
 
@@ -19,8 +19,7 @@ either folded endpoint belongs to that channel's names or explicit membership/
 role events. Later chunks still establish previously unseen members. Unrelated
 NICK events leave the original assembly and its terminator intact. Related
 ambiguous renames drain the old assembly before a fresh NAMES query. Ambiguous
-unlabeled streams remain unavailable until reconnect. No database migration is
-introduced; roles, completion and WHOIS remain in S2 through S4.
+unlabeled streams remain unavailable until reconnect. The roster uses the existing database schema.
 
 Windows x64 Release MSBuild and CMake builds passed. Local acceptance passed
 `irc_membership.py`, `conversation_wss.py`, the controlled IRC and WSS checks,
@@ -34,9 +33,7 @@ by the WSS fixture. Windows fixture shutdown used Ctrl+Break.
 Affected regressions passed: `channel_part.py`, `channel_topic.py`,
 `stage5_reconnect.py`, `http_connections.py`, `web_templates.py`, `read_wss.py`
 (including the independent API worked example), `account_wss.py`,
-`submission_wss.py`, `irc_modes.py` and `archive_startup.py`. Independent QA
-retains ownership of the final 0.7 upgrade/rollback and HTTP baseline comparison;
-these local results do not constitute final review or QA approval.
+`submission_wss.py`, `irc_modes.py` and `archive_startup.py`.
 
 ## S2 · Display channel role prefixes (R2, R5)
 
@@ -81,10 +78,6 @@ archive rejection, conversation/roster WSS including bounds, the live browser
 suite and controlled IRC transport. Test commands are in the README and native
 test projects. No schema change, service or dependency was added.
 
-Independent 0.7 database upgrade/rollback and HTTP baseline QA remain a separate
-release gate. These development results do not constitute final review or QA
-approval.
-
 ## Additive WSS contract
 
 Preserve existing `/ws` envelopes, parameter sets, batches and resume positions. Once `conversation.open` succeeds, `members.open` opts in for its server, channel and generation. The first page returns state, membership, revision, case mapping and count. `members.page` uses an opaque cursor bound to that socket and snapshot. Limit pages to 128 members and 16 KiB of encoded JSON and keep one cursor per socket with a 15-second idle timeout refreshed only when advancing to the next page. Consume each cursor once so a reader cannot pin an old roster by repeating a page. Use decimal strings for counters. Reject malformed or stale requests and release cursors on completion or scope loss. A coalesced `members.changed` event carries scope and revision only. Assemble pages from one revision, discard them on membership or generation change, and fetch a replacement if a newer revision is pending. Retain write backpressure and recheck authorization before delivering pages. Document each new operation in the client reference when its stage ships. Treat `unknown_operation` as roster unavailable. [Existing WSS contract](conversation-api.md)
@@ -94,3 +87,11 @@ Preserve existing `/ws` envelopes, parameter sets, batches and resume positions.
 - After plan approval, build and verify each stage from the exact sources to be committed before creating its implementation commit. Use the existing Windows x64 MSBuild solution and CMake/vcpkg paths. Register any new C++ files in the Visual Studio project and filters and check CMake source discovery. Build both ways for new source integration and final acceptance. Run Python fixtures sequentially with OpenSSL and free HTTPS port 44444. Use the existing native WSS/template checks and Playwright with Chrome and deployed `Web` files. [Testing commands](../README.md#testing)
 - Preserve the 0.7 `WebRoutes` split, HTTP route contracts, TLS/origin and session rules in the upgrade, and existing history, unread, mention, send and recovery behavior. Run `Test/http_connections.py`, `Test/web_templates.py`, `Test/read_wss.py` and the independent `Test/api_worked_example.py` beside the stage checks. Verify same-named channels across server keys and accounts, switch during paging and recover a 0.7 subscription after disconnection. Compare existing HTTP contracts with the 0.7 baseline, accounting for the new roster markup and assets. [0.7 release acceptance](implementation-plan-0.7.md#release-acceptance)
 - Seed disposable 0.7 `User.db` and `Archive.db` files with a saved account, two same-named channels on different servers, history, read state and a completed send. Open them with 0.8 and its `Web` files, follow the saved message link, send and recover a submission, then reopen with the matching 0.7 binary and assets. Verify schemas and existing records, and read an archived channel after restart with the roster unavailable. Preserve incompatible-file rejection using `Test/archive_startup.py`. The upgrade uses the existing config and requires no database migration.
+
+## Release acceptance
+
+Independent QA passed R1–R5 in 32 steps using Windows x64 Release builds from MSBuild and CMake, local IRC peers and Chrome. Both builds completed the initial roster on the first matching `366` after an unrelated rename in another channel. A rename involving a member of the selected channel still triggered a fresh query when needed. [Roster regression](../Test/roster_nick.py)
+
+Both builds passed role precedence, keyboard completion with zero unintended sends, and private WHOIS with delayed replies. Isolation checks covered identically named channels on two IRC servers, concurrent tabs and sessions, and two accounts tested in separate installations.
+
+The 0.7 → 0.8 → 0.7 round trip preserved saved message links, read positions, completed sends and reconnect recovery for the 0.7 client. Each build passed 129 HTTPS comparisons with nine expected Web changes and identical SQLite state.
