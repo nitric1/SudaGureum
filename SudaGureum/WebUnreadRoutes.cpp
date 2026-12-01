@@ -5,6 +5,7 @@
 #include "HttpServer.h"
 #include "User.h"
 #include "WebChannelRoutes.h"
+#include "WebConversation.h"
 #include "WebRequests.h"
 #include "WebResponses.h"
 #include "WebServerRoutes.h"
@@ -171,6 +172,55 @@ namespace SudaGureum
             { jsonErrorResponse(response, 503, "Unread channels are temporarily unavailable."); }
             return true;
         }
+
+        bool acknowledgeRead(const WebTemplates &templates, HttpConnection &, const HttpRequest &request, HttpResponse &response)
+        {
+            if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
+            UserContext context;
+            if(!context.authorize(sessionKeyFromRequest(request)))
+            {
+                jsonErrorResponse(response, 401, "Sign in to continue."); return true;
+            }
+            if(!request.queries_.empty() || !onlyParameters(request.form_, {"channel", "displayed", "csrf"}) ||
+                request.form_.count("channel") != 1 || request.form_.count("displayed") != 1 || request.form_.count("csrf") != 1)
+            {
+                jsonErrorResponse(response, 400, "Provide one channel and displayed message boundary."); return true;
+            }
+            if(request.form_.find("csrf")->second != context.csrfToken())
+            {
+                jsonErrorResponse(response, 403, "The page has expired. Refresh and try again."); return true;
+            }
+            int64_t displayed = 0;
+            if(!positiveBoundary(request.form_, "displayed", displayed))
+            {
+                jsonErrorResponse(response, 400, "Invalid displayed message boundary."); return true;
+            }
+            try
+            {
+                auto user = Users::instance().user(context.userId());
+                const auto conversation = resolveJsonConversation(*user, request.form_, response);
+                if(!conversation) return true;
+                const auto saved = user->archive().acknowledgeRead(conversation->server_.name_, conversation->channel_.id_, displayed);
+                if(!saved)
+                {
+                    jsonErrorResponse(response, 400, "The displayed message does not belong to this channel."); return true;
+                }
+                rapidjson::StringBuffer buffer;
+                rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+                json.StartObject();
+                const auto &channel = saved->channels_.front();
+                json.Key("unread_scope"); json.String(context.unreadScope());
+                json.Key("channel"); json.String(std::to_string(channel.channelId_));
+                json.Key("read_position"); json.String(std::to_string(channel.readPosition_));
+                json.Key("unread"); json.String(std::to_string(channel.count_));
+                json.Key("unread_revision"); json.String(std::to_string(saved->revision_));
+                json.Key("error"); json.String(""); json.EndObject();
+                jsonResponse(response, 200, {buffer.GetString(), buffer.GetSize()});
+            }
+            catch(const std::exception &)
+            { jsonErrorResponse(response, 503, "Reading progress could not be saved. Try again."); }
+            return true;
+        }
     }
 
     void registerUnreadRoutes(HttpServer &server, const WebTemplates &templates)
@@ -178,6 +228,7 @@ namespace SudaGureum
         server.registerResourceProcessor("/unread", std::bind_front(showUnreadCatalog, std::cref(templates)));
         server.registerResourceProcessor("/unread-channels", std::bind_front(showUnreadChannels, std::cref(templates)));
         server.registerResourceProcessor("/unread-channels/updates", std::bind_front(showUnreadChannelUpdates, std::cref(templates)));
+        server.registerResourceProcessor("/read", std::bind_front(acknowledgeRead, std::cref(templates)));
     }
 
     void writeUnreadSnapshot(rapidjson::Writer<rapidjson::StringBuffer> &json, User &user,
