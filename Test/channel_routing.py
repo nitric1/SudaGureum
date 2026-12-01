@@ -77,6 +77,7 @@ def routing_case(executable, directory, certs):
             identifier = uuid.uuid4().hex
             check_messages(cookie, "/history", ["history #send"])
             check_messages(cookie, f"/history?channel={other}", ["history #other"])
+            check_messages(cookie, f"/history?CHANNEL={other}", ["history #other"])
             check_messages(cookie, f"/history?channel={left}", ["history #left"])
             check(not response_json(cookie, f"/send-availability?channel={left}")["available"], "Left channel writable")
             status, _, listing = request(path="/channels", cookie=cookie)
@@ -164,6 +165,10 @@ def routing_case(executable, directory, certs):
                 check(submit_to(cookie, token, invalid, uuid.uuid4().hex, "wrong target") == expected_status, invalid)
             check(request(path=f"/history?channel={first}&channel={other}", cookie=cookie)[0] == 400,
                   "Ambiguous channel selector was accepted")
+            check(request(path=f"/history?channel={first}&CHANNEL={other}", cookie=cookie)[0] == 400,
+                  "Mixed-case channel selectors were accepted")
+            check(request(path="/updates?AFTER=0&revision=0", cookie=cookie)[0] == 400,
+                  "Uppercase update cursor was accepted")
             check(submit_to(cookie, "0" * 64, other, uuid.uuid4().hex, "bad csrf") == 403, "Forged CSRF accepted")
             sign_out(cookie)
             check(request(path=f"/history?channel={other}", cookie=cookie)[0] == 303, "History session survived sign-out")

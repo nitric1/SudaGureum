@@ -12,18 +12,13 @@ namespace SudaGureum
         if(!positiveBoundary(parameters, "channel", selected))
             return ConversationError::InvalidReference;
 
-        auto catalog = user.servers();
-        for(auto server = catalog.begin(); server != catalog.end(); ++server)
+        const auto catalog = user.servers();
+        for(const auto &server : catalog)
         {
-            if(!selected && !server->originalProfile_) continue;
-            const auto channel = std::ranges::find_if(server->catalog_.channels_, [&](const ChannelRecord &record)
-                { return selected ? record.id_ == selected : record.channel_ == server->catalog_.initialChannel_; });
-            if(channel == server->catalog_.channels_.end()) continue;
-
-            auto record = *channel;
-            // The snapshot owns the selected server, including its catalog. Move it into the result.
-            auto node = catalog.extract(server);
-            return Conversation{std::move(node.value()), std::move(record)};
+            if(!selected && !server.originalProfile_) continue;
+            for(const auto &channel : server.catalog_.channels_)
+                if(selected ? channel.id_ == selected : channel.channel_ == server.catalog_.initialChannel_)
+                    return Conversation{server, channel};
         }
         return ConversationError::NotFound;
     }
