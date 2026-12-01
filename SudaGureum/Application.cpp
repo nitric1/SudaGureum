@@ -860,63 +860,6 @@ namespace SudaGureum
                 { jsonErrorResponse(response, 503, "Channel counts are temporarily unavailable."); }
                 return true;
             });
-        server.registerResourceProcessor("/join",
-            [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
-            {
-                if(!allowMethod(request, response, templates, HttpRequest::Method::POST)) return true;
-                UserContext context;
-                if(!context.authorize(sessionKeyFromRequest(request)))
-                {
-                    feedbackResponse(response, templates, 401, "Sign in to join a channel."); return true;
-                }
-                if(!request.queries_.empty() || !onlyParameters(request.form_, {"server", "name", "key", "csrf"}) ||
-                    request.form_.count("name") != 1 || request.form_.count("csrf") != 1)
-                {
-                    feedbackResponse(response, templates, 400, "Provide one channel name.", "/channels", "Channels"); return true;
-                }
-                if(request.form_.find("csrf")->second != context.csrfToken())
-                {
-                    feedbackResponse(response, templates, 403, "The join form has expired. Refresh and try again."); return true;
-                }
-                try
-                {
-                    auto user = Users::instance().user(context.userId());
-                    const auto key = request.form_.find("key");
-                    const auto target = request.form_.find("server");
-                    std::string serverName;
-                    if(target == request.form_.end())
-                    {
-                        const auto profiles = user->servers();
-                        if(profiles.size() != 1)
-                        {
-                            feedbackResponse(response, templates, 400, "Choose an IRC server to join this channel.", "/channels", "Channels");
-                            return true;
-                        }
-                        serverName = profiles.begin()->name_;
-                    }
-                    else serverName = target->second;
-                    const auto channel = user->joinServerChannel(serverName, request.form_.find("name")->second,
-                        key == request.form_.end() ? std::string{} : key->second);
-                    redirect(response, templates, historyUrl(channel.id_).c_str());
-                }
-                catch(const std::out_of_range &)
-                {
-                    feedbackResponse(response, templates, 404, "Server not found.", "/servers", "Servers");
-                }
-                catch(const std::domain_error &)
-                {
-                    feedbackResponse(response, templates, 409, "The previous departure is still awaiting IRC confirmation. Try joining again after it finishes.", "/channels", "Channels");
-                }
-                catch(const std::invalid_argument &)
-                {
-                    feedbackResponse(response, templates, 400, "Enter one valid UTF-8 channel name and optional key within the IRC byte limit, without spaces, commas, or protocol delimiters.", "/channels", "Channels");
-                }
-                catch(const std::exception &)
-                {
-                    feedbackResponse(response, templates, 503, "The channel could not be selected. Refresh the channel list and try again.", "/channels", "Channels");
-                }
-                return true;
-            });
         server.registerResourceProcessor("/rejoin",
             [&templates](HttpConnection &, const HttpRequest &request, HttpResponse &response)
             {
