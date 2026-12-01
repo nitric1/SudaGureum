@@ -129,13 +129,32 @@ namespace SudaGureum
             attempt->serverPassword_ = "only-server-secret"; attempt->nickServ_.password.clear();
             none(":Peer!u@host PRIVMSG Collector :reflected only-server-secret\r\n");
             none(":Peer!u@host PRIVMSG #send :channel-reflects-only-server-secret\r\n");
-            none("@ref=only-server-secret :Peer!u@host PRIVMSG Collector :credential-tag-marker\r\n");
+            wire("@ref=only-server-secret :Peer!u@host PRIVMSG Collector :credential-tag-marker\r\n");
             check(client->reflectsCredential(IrcMessage("Peer!only-server-secret@h", "PRIVMSG", {"Collector", "safe"})),
                 "Server password reflection required a NickServ password");
             wire(":Genuine!u@host PRIVMSG Collector :genuine-after-secret-marker\r\n");
-            check(direct.size() == before + 1, "Empty NickServ password made all chat look secret");
+            check(direct.size() == before + 2, "Private metadata or empty NickServ password suppressed ordinary chat");
             attempt->nickServ_.password = "nick-secret";
             none(":Other!u@host PRIVMSG Collector :reflected nick-secret\r\n");
+            for(bool nickServ : {false, true})
+            {
+                attempt->serverPassword_ = nickServ ? "" : "cat";
+                attempt->nickServ_.password = nickServ ? "cat" : "";
+                const auto projectedBefore = direct.size();
+                for(const auto *line : {
+                    ":Bob!cathy@host PRIVMSG Collector :hello\r\n",
+                    ":Bob!u@cat.host PRIVMSG Collector :hello\r\n",
+                    "@cat-key=ordinary :Bob!u@host PRIVMSG Collector :hello\r\n",
+                    "@meta=cat :Bob!u@host PRIVMSG Collector :hello\r\n"}) wire(line);
+                check(direct.size() == projectedBefore + 4 && direct.back().nickname_ == "Bob" && direct.back().message_ == "hello",
+                    "Unarchived private prefix/tag data suppressed a valid DM");
+                none(":Bob!u@host PRIVMSG Collector :reflected cat\r\n");
+                none(":cat!u@host PRIVMSG Collector :hello\r\n");
+                none(":Collector!u@host PRIVMSG cat :hello\r\n");
+                none(":Bob!u@cat.host PRIVMSG #send :public metadata credential\r\n");
+                check(client->messageForLog(IrcMessage("Bob!cathy@host", "PRIVMSG", {"Collector", "hello"})).find("cat") == std::string::npos,
+                    "Private raw metadata reached the wire log");
+            }
             attempt->nickServ_.password.clear(); attempt->serverPassword_.clear();
             attempt->startupCommands_ = StartupCommands("PRIVMSG Peer,Other :startup-private-marker\nNOTICE Bot :startup-notice-marker");
             client->writeStartupOrJoin(); socket->complete(); socket->complete();

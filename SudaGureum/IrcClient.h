@@ -338,7 +338,7 @@ namespace SudaGureum
         bool privateChat(const IrcMessage &message) const;
         std::optional<PersonalMessageArgs> classifyPersonalMessage(const IrcMessage &message, const std::string &label);
         bool handleNickServReply(const IrcMessage &message);
-        bool reflectsCredential(const IrcMessage &message) const;
+        bool reflectsCredential(const IrcMessage &message, bool privateFieldsOnly = false) const;
         void readyForChannels();
         void writeStartupOrJoin();
         bool reflectsStartupCommand(const IrcMessage &message) const;

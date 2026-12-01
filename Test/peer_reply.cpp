@@ -72,6 +72,29 @@ namespace SudaGureum
             auto poll = [&] { client->ioc_.restart(); client->ioc_.poll(); };
             auto wire = [&](const std::string &line)
             { require(IrcParser().parse(line, [&](const auto &message) { client->procMessage(message); }), "Bad reply fixture wire"); };
+            for(bool nickServ : {false, true})
+            {
+                client->attempt_->serverPassword_ = nickServ ? "" : "cat";
+                client->attempt_->nickServ_.password = nickServ ? "cat" : "";
+                for(const auto *line : {":Bob!cathy@host PRIVMSG Collector :hello\r\n",
+                                       ":Bob!u@cat.host PRIVMSG Collector :hello\r\n",
+                                       "@cat-key=safe :Bob!u@host PRIVMSG Collector :hello\r\n",
+                                       "@meta=cat :Bob!u@host PRIVMSG Collector :hello\r\n"}) wire(line);
+                const auto bob = user->archive().peerConversation("server", *PeerAddress::from("Bob", "rfc1459"));
+                require(bool(bob), "Private metadata suppressed first peer persistence");
+                const auto rows = user->archive().readRecentMessages("server", bob->id_, 100);
+                require(rows.size() == (nickServ ? 8 : 4) && std::ranges::all_of(rows, [](const auto &row)
+                    { return row.nickname_ == "Bob" && row.message_ == "hello"; }), "Private metadata leaked or changed stored sender/body");
+                wire(":Bob!u@host PRIVMSG Collector :reflected cat\r\n");
+                wire(":cat!u@host PRIVMSG Collector :hello\r\n");
+                require(user->archive().readRecentMessages("server", bob->id_, 100).size() == rows.size() &&
+                    !user->archive().peerConversation("server", *PeerAddress::from("cat", "rfc1459")),
+                    "Actual credential-bearing archive fields were persisted");
+            }
+            client->attempt_->serverPassword_.clear(); client->attempt_->nickServ_.password.clear();
+            require(captured.find("cathy") == std::string::npos && captured.find("cat.host") == std::string::npos &&
+                captured.find("cat-key") == std::string::npos && captured.find("reflected cat") == std::string::npos,
+                "Credential-bearing private raw metadata/body entered logs");
             wire(":Peer!u@h PRIVMSG Collector :incoming peer marker\r\n");
             const auto address = *PeerAddress::from("Peer", "rfc1459");
             const auto peer = *user->archive().peerConversation("server", address);

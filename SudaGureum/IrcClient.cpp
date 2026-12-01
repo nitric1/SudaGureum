@@ -2189,13 +2189,21 @@ namespace SudaGureum
         return false;
     }
 
-    bool IrcClient::reflectsCredential(const IrcMessage &message) const
+    bool IrcClient::reflectsCredential(const IrcMessage &message, bool privateFieldsOnly) const
     {
         if(!attempt_ || (attempt_->nickServ_.password.empty() && attempt_->serverPassword_.empty())) return false;
         const auto containsSecret = [&](const std::string &value) {
             return (!attempt_->nickServ_.password.empty() && value.find(attempt_->nickServ_.password) != std::string::npos) ||
                 (!attempt_->serverPassword_.empty() && value.find(attempt_->serverPassword_) != std::string::npos);
         };
+        if(privateFieldsOnly && privateChat(message))
+        {
+            // Private wire logs omit userhost, tags and recipients. The archive
+            // stores sender/body, plus the peer recipient for an own echo.
+            return containsSecret(getNicknameFromPrefix(message.prefix_)) ||
+                (message.params_.size() > 1 && containsSecret(message.params_[1])) ||
+                (isMyPrefix(message.prefix_) && !message.params_.empty() && containsSecret(message.params_[0]));
+        }
         return containsSecret(message.prefix_) || std::ranges::any_of(message.params_, containsSecret) ||
             std::ranges::any_of(message.tags_, [&](const auto &tag) { return containsSecret(tag.first) || containsSecret(tag.second); });
     }
@@ -2243,7 +2251,7 @@ namespace SudaGureum
         const bool serviceFeedback = ((service || ours) && message.command_ == "PRIVMSG") || message.command_ == "NOTICE" ||
             (waiting && message.command_ != "005" && message.command_.size() == 3 &&
                 message.command_.front() >= '0' && message.command_.front() <= '9');
-        return serviceFeedback && reflectsCredential(message);
+        return serviceFeedback && reflectsCredential(message, true);
     }
 
     void IrcClient::procMessage(const IrcMessage &message)
@@ -2296,7 +2304,7 @@ namespace SudaGureum
         const auto safeFeedback = privateReply.redact_ || peerRefusal ?
             IrcMessage(message.command_, {message.params_[0], message.params_[1], "IRC feedback details omitted."}) : message;
         if(handleNickServReply(message)) return;
-        if((message.command_ == "PRIVMSG" || message.command_ == "NOTICE") && reflectsCredential(message)) return;
+        if((message.command_ == "PRIVMSG" || message.command_ == "NOTICE") && reflectsCredential(message, true)) return;
         if(controlReply(message, label)) return;
         // Use the same negotiated own/attempt/conversation/submission identity as
         // archive reconciliation. The archive still verifies the reservation;
