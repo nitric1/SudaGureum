@@ -30,6 +30,9 @@
     <ClInclude Include="WebRequests.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="WebChannelRoutes.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="WebTemplates.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -126,6 +129,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="WebRequests.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="WebChannelRoutes.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="WebTemplates.cpp">

@@ -206,6 +206,7 @@
     <ClInclude Include="WebSessionRoutes.h" />
     <ClInclude Include="WebServerRoutes.h" />
     <ClInclude Include="WebRequests.h" />
+    <ClInclude Include="WebChannelRoutes.h" />
     <ClInclude Include="WebTemplates.h" />
   </ItemGroup>
   <ItemGroup>
@@ -239,6 +240,7 @@
     <ClCompile Include="WebSessionRoutes.cpp" />
     <ClCompile Include="WebServerRoutes.cpp" />
     <ClCompile Include="WebRequests.cpp" />
+    <ClCompile Include="WebChannelRoutes.cpp" />
     <ClCompile Include="WebTemplates.cpp" />
   </ItemGroup>
   <ItemGroup>
