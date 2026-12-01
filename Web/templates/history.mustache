@@ -42,7 +42,14 @@
     <form id="composer" method="post" action="/send" data-server="{{server_key}}" data-scope="{{composer_scope}}" data-latest="{{latest_url}}">
       <input type="hidden" name="channel" value="{{channel_id}}">
       <input type="hidden" name="csrf" value="{{csrf}}">
-      <p><label>Message <input id="draft" name="text" autocomplete="off" required></label></p>
+      <div class="draft-completion">
+        <p><label>Message <input id="draft" name="text" autocomplete="off" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="nickname-options" aria-describedby="nickname-completion-help" required></label></p>
+        <div id="nickname-completion" hidden>
+          <ul id="nickname-options" role="listbox" aria-label="Nickname matches"></ul>
+        </div>
+      </div>
+      <p id="nickname-completion-help" class="visually-hidden">Tab completes a nickname. For multiple matches, use Up and Down to choose and Enter to confirm. Escape dismisses; Tab leaves the choices.</p>
+      <p id="nickname-completion-status" role="status" class="visually-hidden"></p>
       <button id="send" type="submit" disabled>Send</button>
       <p id="send-availability" role="status">Checking channel availability…</p>
       <p id="channel-feedback" role="status"></p>

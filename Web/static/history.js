@@ -466,3 +466,133 @@
   window.addEventListener('pagehide', reset);
   document.querySelectorAll('form[action="/logout"]').forEach(form => form.addEventListener('submit', reset));
 })();
+
+// Nickname completion shares the synchronized roster and the composer's draft input path.
+(() => {
+  const form = document.getElementById('composer'), draft = document.getElementById('draft');
+  const chooser = document.getElementById('nickname-completion');
+  if (!form || !draft || !chooser) return;
+  const list = document.getElementById('nickname-options');
+  const status = document.getElementById('nickname-completion-status');
+  let choice = null, confirmation = null, enterHeld = false, composing = false;
+  const close = () => {
+    choice = confirmation = null; chooser.hidden = true; list.replaceChildren(); status.textContent = '';
+    draft.setAttribute('aria-expanded', 'false'); draft.removeAttribute('aria-activedescendant');
+  };
+  const roster = () => {
+    const source = window.SudaRoster, snapshot = source?.snapshot;
+    return source?.current && snapshot?.state === 'ready' && snapshot.server === form.dataset.server &&
+      snapshot.channel === form.elements.channel.value ? snapshot : null;
+  };
+  const fold = (text, mapping) => {
+    if (!['ascii', 'rfc1459', 'rfc1459-strict', 'strict-rfc1459'].includes(mapping)) return text;
+    return text.replace(/[A-Z\[\]\\^]/g, character => {
+      if (character >= 'A' && character <= 'Z') return character.toLowerCase();
+      if (mapping === 'ascii') return character;
+      if (character === '^') return mapping === 'rfc1459' ? '~' : character;
+      return {'[': '{', ']': '}', '\\': '|'}[character];
+    });
+  };
+  const fragment = () => {
+    const caret = draft.selectionStart;
+    if (caret === null || caret !== draft.selectionEnd) return null;
+    // A fragment must end at the caret. Do not complete through an existing nickname suffix.
+    if (/^[A-Za-z0-9_\-\[\]\\`^{}|~\p{L}\p{M}\p{N}]/u.test(draft.value.slice(caret))) return null;
+    const match = draft.value.slice(0, caret).match(/[A-Za-z0-9_\-\[\]\\`^{}|~\p{L}\p{M}\p{N}]+$/u);
+    return match ? {start: caret - match[0].length, end: caret, text: match[0]} : null;
+  };
+  const unchanged = saved => document.activeElement === draft && draft.value === saved.value &&
+    draft.selectionStart === saved.end && draft.selectionEnd === saved.end;
+  const valid = saved => !composing && roster() === saved.snapshot && unchanged(saved);
+  const invalidate = () => {
+    // A roster update can race the Enter intended for a visible choice. Retain
+    // that intent without retaining a stale nickname; consume its confirmation.
+    const saved = choice || confirmation;
+    const keep = saved && !composing && unchanged(saved);
+    close();
+    if (keep) confirmation = {value: saved.value, end: saved.end};
+  };
+  const complete = (saved, nickname) => {
+    if (!valid(saved) || draft.value.slice(saved.start, saved.end) === nickname) { close(); return; }
+    draft.setRangeText(nickname, saved.start, saved.end, 'end');
+    close();
+    // Reuse revision tracking and sessionStorage persistence; completion never submits the form.
+    draft.dispatchEvent(new Event('input', {bubbles: true}));
+    draft.focus({preventScroll: true});
+  };
+  const render = () => {
+    // Bound DOM work even when a large channel has thousands of matching nicknames.
+    const start = Math.floor(choice.active / 50) * 50, nodes = document.createDocumentFragment();
+    for (let index = start; index < Math.min(start + 50, choice.matches.length); ++index) {
+      const option = document.createElement('li'); option.id = 'nickname-option-' + index;
+      option.setAttribute('role', 'option'); option.setAttribute('aria-selected', String(index === choice.active));
+      option.setAttribute('aria-posinset', String(index + 1)); option.setAttribute('aria-setsize', String(choice.matches.length));
+      option.dataset.index = String(index); option.textContent = choice.matches[index]; nodes.append(option);
+    }
+    list.replaceChildren(nodes); chooser.hidden = false; draft.setAttribute('aria-expanded', 'true');
+    draft.setAttribute('aria-activedescendant', 'nickname-option-' + choice.active);
+    list.querySelector('[aria-selected="true"]').scrollIntoView({block: 'nearest'});
+    status.textContent = choice.matches.length + ' nickname matches.';
+  };
+  draft.addEventListener('keydown', event => {
+    if (event.defaultPrevented || composing || event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Enter' && enterHeld) { event.preventDefault(); return; }
+    if (confirmation) {
+      if (!unchanged(confirmation)) close();
+      else if (event.key === 'Enter') {
+        event.preventDefault(); enterHeld = true; close(); return;
+      } else {
+        if (event.key === 'Escape' || event.key === 'Tab') close();
+        // Editing, selection changes and blur clear the intent through their
+        // normal events. A modifier key alone must not turn confirmation into send.
+        return;
+      }
+    }
+    if (choice) {
+      // Tab and Shift+Tab always leave using the browser's ordinary focus order.
+      if (event.key === 'Tab') { close(); return; }
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) { close(); return; }
+      if (!valid(choice)) {
+        if (event.key === 'Enter') { event.preventDefault(); enterHeld = true; }
+        close(); return;
+      }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        choice.active = (choice.active + (event.key === 'ArrowDown' ? 1 : -1) + choice.matches.length) % choice.matches.length;
+        render(); return;
+      }
+      if (event.key === 'Enter') { event.preventDefault(); enterHeld = true; complete(choice, choice.matches[choice.active]); return; }
+      if (event.key === 'Escape') { event.preventDefault(); close(); return; }
+      close();
+    }
+    if (event.key !== 'Tab' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+    const snapshot = roster(), part = fragment();
+    if (!snapshot || !part) return;
+    const prefix = fold(part.text, snapshot.case_mapping);
+    const matches = snapshot.members.map(member => member.nickname).filter(nick => fold(nick, snapshot.case_mapping).startsWith(prefix));
+    if (!matches.length || (matches.length === 1 && matches[0] === part.text)) return;
+    event.preventDefault();
+    const saved = {snapshot, value: draft.value, start: part.start, end: part.end, matches, active: 0};
+    if (matches.length === 1) complete(saved, matches[0]);
+    else { choice = saved; render(); }
+  });
+  draft.addEventListener('input', close);
+  draft.addEventListener('blur', () => { close(); enterHeld = false; });
+  draft.addEventListener('click', close);
+  draft.addEventListener('compositionstart', () => { composing = true; close(); });
+  draft.addEventListener('compositionend', () => { composing = false; });
+  document.addEventListener('selectionchange', () => {
+    if (choice && !unchanged(choice) || confirmation && !unchanged(confirmation)) close();
+  });
+  window.addEventListener('keyup', event => { if (event.key === 'Enter') enterHeld = false; });
+  window.addEventListener('blur', () => { close(); enterHeld = false; });
+  list.addEventListener('pointerdown', event => { if (event.button === 0) event.preventDefault(); });
+  list.addEventListener('click', event => {
+    const option = event.target.closest('[role="option"]');
+    if (choice && option) complete(choice, choice.matches[Number(option.dataset.index)]);
+  });
+  for (const name of ['roster', 'roster-stale', 'conversation-scope', 'disconnected', 'resume'])
+    document.addEventListener('sudagureum:' + name, invalidate);
+  form.addEventListener('submit', close);
+  window.addEventListener('pagehide', close);
+})();

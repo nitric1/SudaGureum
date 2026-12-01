@@ -122,6 +122,7 @@ To exercise the signed-in page in a real browser, make the Node.js `playwright` 
 
 ```text
 python -B Test/stage3_browser.py <executable>
+python -B Test/nickname_completion.py <executable> --browser-channel chrome
 python -B Test/server_profiles.py <executable> --browser-channel chrome
 python -B Test/server_connections.py <executable> --browser-channel chrome
 python -B Test/server_password.py <executable> --browser-channel chrome
