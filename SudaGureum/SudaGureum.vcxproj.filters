@@ -36,6 +36,9 @@
     <ClInclude Include="WebConversation.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="WebUnreadRoutes.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="WebTemplates.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -138,6 +141,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="WebConversation.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="WebUnreadRoutes.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="WebTemplates.cpp">
