@@ -54,6 +54,7 @@ def browser(mode, irc, peer, values, archive, channel, heading_color):
     env = dict(os.environ, SUDA_TEST_USER=values['user_id'], SUDA_TEST_PASSWORD=PASSWORD)
     with subprocess.Popen(['node', str(script), mode, channel, heading_color], text=True, encoding='utf-8', env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+        next_control = len(getattr(irc, 'controls', ()))
         try:
             for line in process.stdout:
                 command, *args = json.loads(line)
@@ -85,6 +86,30 @@ def browser(mode, irc, peer, values, archive, channel, heading_color):
                 elif command == 'names':
                     from members_wss import names
                     names(irc, irc.collector(), '#send', args[0], end=args[1] if len(args) > 1 else True)
+                elif command == 'checkpoint':
+                    result = sum(record.connection is irc.collector() and record.command in
+                                 {'NICK', 'AWAY', 'TOPIC', 'MODE', 'INVITE', 'KICK', 'PRIVMSG', 'WHOIS'}
+                                 for record in irc.commands)
+                elif command == 'expect-control':
+                    record = irc.wait_control(next_control)
+                    _, _, raw = record.raw.partition(' ')
+                    check((raw if record.label else record.raw) == args[0], (record.raw, args[0]))
+                    result = next_control
+                    next_control += 1
+                elif command == 'confirm-control':
+                    irc.confirm(irc.controls[args[0]], batch=irc.labels)
+                elif command == 'refuse-control':
+                    irc.refuse(irc.controls[args[0]], args[1])
+                elif command == 'assert-no-actions':
+                    from stage2_integration import ping
+                    ping(irc, irc.collector(), 'Collector', 'no-action-fence')
+                    actual = sum(record.connection is irc.collector() and record.command in
+                                 {'NICK', 'AWAY', 'TOPIC', 'MODE', 'INVITE', 'KICK', 'PRIVMSG', 'WHOIS'}
+                                 for record in irc.commands)
+                    check(actual == args[0], ('Unexpected action frame', actual, args[0]))
+                elif command == 'fence':
+                    from stage2_integration import ping
+                    ping(irc, irc.collector(), 'Collector', 'action-fence')
                 else:
                     raise AssertionError(command)
                 process.stdin.write(json.dumps(result) + '\n')
@@ -96,7 +121,8 @@ def browser(mode, irc, peer, values, archive, channel, heading_color):
 
 
 def run(args, directory, certificates, seeded):
-    irc = BrowserIrc(echo=seeded)
+    from channel_controls_peer import ControlledChannelIrc
+    irc = ControlledChannelIrc(labels=args.action_labels) if args.channel_actions_only else BrowserIrc(echo=seeded)
     try:
         executable = args.executable.resolve()
         values = prepare(executable, directory, irc, certificates, '#send')
@@ -108,7 +134,7 @@ def run(args, directory, certificates, seeded):
         archive = Path(values['data_path']) / 'Archive.db'
         if seeded:
             seeded_archive(archive, values)
-        modes = ('roster',) if args.roster_only else (('seeded', 'reopened', 'switched') if seeded else ('empty', 'reopened', 'roster'))
+        modes = tuple('actions-' + action for action in (args.action or ('topic', 'role'))) if args.channel_actions_only else ('roster',) if args.roster_only else (('seeded', 'reopened', 'switched') if seeded else ('empty', 'reopened', 'roster'))
         for mode in modes:
             working_directory = directory / ('working-' + mode)
             working_directory.mkdir()
@@ -141,11 +167,14 @@ if __name__ == '__main__':
     parser.add_argument('--browser-channel', default='chrome')
     parser.add_argument('--openssl', default='openssl')
     parser.add_argument('--roster-only', action='store_true', help='Run the live roster Chrome acceptance only')
+    parser.add_argument('--channel-actions-only', action='store_true')
+    parser.add_argument('--action', action='append', choices=['topic', 'role'])
+    parser.add_argument('--action-labels', action='store_true')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='suda-live-browser-') as temp:
         root = Path(temp)
         certificate(root, args.openssl)
-        for seeded in ((False,) if args.roster_only else (False, True)):
+        for seeded in ((False,) if args.roster_only or args.channel_actions_only else (False, True)):
             directory = root / ('seeded' if seeded else 'empty')
             directory.mkdir()
             run(args, directory, root, seeded)

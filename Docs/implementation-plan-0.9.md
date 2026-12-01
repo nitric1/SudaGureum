@@ -48,6 +48,19 @@ old join tokens with and without a roster. Chrome passed two-tab topic edits,
 cancel, clear and composer entry. Existing composer, channel-part and submission
 regressions passed, including restored ACTION bodies containing U+2028/U+2029.
 
+### Member role implementation
+
+Voice and operator changes are available from the keyboard-operable member menu
+and `/mode`. Both use the live join and member token, with worker-side checks at
+the final write boundary. PREFIX support is published separately from permission.
+Received MODE remains the sole source of role changes and lower-role fallback.
+
+The exact Windows Release build passed plain/labeled WSS and Chrome checks for
+all four signed modes, including typed `MODE #send +o Peer` bytes and newer draft
+preservation. Refusal and stale-token cases passed. Native transport checks held
+a queued role across rename and nickname reuse and observed no write. Existing
+roster, topic, bounded paging and plain/labeled WHOIS regressions also passed.
+
 ## S3. Durable one-to-one conversations (R8-R12)
 
 ### Archive model and ownership

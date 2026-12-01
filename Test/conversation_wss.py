@@ -270,9 +270,9 @@ def main():
         resume_directory = directory / "resume"
         resume_directory.mkdir()
         resume_case(args.executable.resolve(), resume_directory, directory)
-        from members_wss import protocol_case, bounds_case
+        from members_wss import protocol_case, bounds_case, controls_case
         from roster_nick import rename_case
-        for name, run in (("members", protocol_case), ("member-bounds", bounds_case), ("member-renames", rename_case)):
+        for name, run in (("members", protocol_case), ("member-bounds", bounds_case), ("member-renames", rename_case), ("member-controls", controls_case)):
             target = directory / name
             target.mkdir()
             run(args.executable.resolve(), target, directory)

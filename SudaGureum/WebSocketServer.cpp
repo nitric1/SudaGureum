@@ -252,7 +252,8 @@ namespace SudaGureum
     void WebSocketConnection::dispatch(const SudaGureumRequest &request)
     {
         if(closing_ || !validSession()) return;
-        if(request.valid_ && (request.operation_ == "irc.nick" || request.operation_ == "irc.away" || request.operation_ == "channel.topic"))
+        if(request.valid_ && (request.operation_ == "irc.nick" || request.operation_ == "irc.away" || request.operation_ == "channel.topic" ||
+            request.operation_ == "channel.role"))
         {
             try { interactiveControl(request); }
             catch(const std::exception &) { error(request, "unavailable"); }
@@ -588,6 +589,7 @@ namespace SudaGureum
         json.Key("membership"); json.String(std::to_string(snapshot->membership_));
         json.Key("revision"); json.String(std::to_string(snapshot->revision_));
         json.Key("case_mapping"); json.String(snapshot->caseMapping_);
+        json.Key("role_modes"); json.String(snapshot->roleModes_);
         json.Key("mapping_generation"); json.String(std::to_string(snapshot->mappingGeneration_));
         json.Key("availability_generation"); json.String(std::to_string(snapshot->availabilityGeneration_));
         json.Key("count"); if(snapshot->state_ == "ready") json.String(std::to_string(snapshot->members_.size())); else json.Null();
@@ -629,6 +631,12 @@ namespace SudaGureum
         {
             json.Key("channel"); json.String(std::to_string(delivery.channelId_));
             json.Key("join"); json.String(delivery.scope_->joinToken_);
+            if(!delivery.scope_->memberToken_.empty())
+            {
+                json.Key("membership"); json.String(std::to_string(delivery.scope_->rosterMembership_));
+                json.Key("member"); json.String(delivery.scope_->memberToken_);
+                json.Key("nickname"); json.String(delivery.scope_->nickname_);
+            }
         }
         if(!delivery.scope_->detail_.empty()) { json.Key("detail"); json.String(delivery.scope_->detail_); }
         json.Key("state"); json.String(state); json.EndObject();
@@ -651,40 +659,60 @@ namespace SudaGureum
         for(auto it = params.MemberBegin(); it != params.MemberEnd(); ++it)
             if(!fields.emplace(it->name.GetString(), it->name.GetStringLength()).second || !it->value.IsString())
             { error(request, "invalid_request"); return; }
-        const bool away = request.operation_ == "irc.away", topic = request.operation_ == "channel.topic";
-        const auto argument = topic ? "text" : away ? "reason" : "nickname";
-        const std::string command = topic ? "TOPIC" : away ? "AWAY" : "NICK";
-        auto expected = std::set<std::string>{"server", "generation", argument};
-        if(topic) { expected.insert("channel"); expected.insert("join"); }
+        const bool away = request.operation_ == "irc.away", topic = request.operation_ == "channel.topic",
+            role = request.operation_ == "channel.role", invite = request.operation_ == "channel.invite", kick = request.operation_ == "channel.kick";
+        const bool channelOperation = topic || role || invite || kick, memberOperation = role || kick;
+        const auto argument = topic ? "text" : role ? "mode" : away || kick ? "reason" : "nickname";
+        const std::string command = topic ? "TOPIC" : role ? "MODE" : invite ? "INVITE" : kick ? "KICK" : away ? "AWAY" : "NICK";
+        auto expected = std::set<std::string>{"server", "generation"};
+        if(!kick || params.HasMember("reason")) expected.insert(argument);
+        if(channelOperation) { expected.insert("channel"); expected.insert("join"); }
+        if(memberOperation) { expected.insert("membership"); expected.insert("member"); }
         if(fields != expected)
         { error(request, "invalid_request"); return; }
         auto value = [&](const char *key) { return std::string(params[key].GetString(), params[key].GetStringLength()); };
         if(!conversationObserver_ || value("server") != server_ || value("generation") != generation_ ||
-            (topic && value("channel") != std::to_string(channelId_)))
+            (channelOperation && value("channel") != std::to_string(channelId_)))
         { error(request, "stale_scope"); return; }
-        if(!IrcClient::validControl(command, value(argument))) { error(request, "invalid_content"); return; }
+        const auto controlArgument = kick && !params.HasMember("reason") ? std::string{} : value(argument);
+        if(!IrcClient::validControl(command, controlArgument)) { error(request, "invalid_content"); return; }
         if(interactiveControl_) { error(request, "control_busy"); return; }
         const auto servers = user_->servers();
         const auto found = servers.find(server_);
         const auto accepted = Whois::Clock::now();
-        const auto target = topic ? user_->channelControlTarget(server_, channelId_, value("join"), accepted) : std::nullopt;
-        if(topic && !target) { error(request, "stale_scope"); return; }
+        const auto target = channelOperation ? user_->channelControlTarget(server_, channelId_, value("join"), accepted) : std::nullopt;
+        if(channelOperation && !target) { error(request, "stale_scope"); return; }
         const auto client = target ? target->client_ : found == servers.end() ? nullptr : found->ircClient_.lock();
         const auto connection = client ? client->connectionInfo() : IrcClient::ConnectionInfo{};
         if(!client || connection.state_ != IrcClient::ConnectionInfo::Connected)
         { error(request, "unavailable"); return; }
         auto scope = target ? target->scope_ : std::make_shared<IrcClient::ControlScope>();
-        scope->attempt_ = connection.attempt_; scope->command_ = command; scope->argument_ = value(argument);
+        scope->attempt_ = connection.attempt_; scope->command_ = command; scope->argument_ = controlArgument;
         scope->accepted_ = accepted;
+        if(memberOperation)
+        {
+            uint64_t membership = 0;
+            if(!counter(params["membership"], membership)) { error(request, "invalid_request"); return; }
+            const auto member = user_->whoisTarget(server_, channelId_, membership, value("member"), accepted);
+            if(!member || member->client_ != client || member->scope_->attempt_ != scope->attempt_ ||
+                member->scope_->membership_ != scope->membership_) { error(request, "stale_scope"); return; }
+            scope->nickname_ = member->scope_->nickname_; scope->memberToken_ = member->scope_->memberToken_;
+            scope->rosterMembership_ = member->scope_->rosterMembership_;
+            scope->mappingGeneration_ = member->scope_->mappingGeneration_; scope->availabilityGeneration_ = member->scope_->availabilityGeneration_;
+        }
         const auto weakScope = std::weak_ptr<IrcClient::ControlScope>(scope);
         const auto weakUser = std::weak_ptr<User>(user_);
         const auto weakClient = std::weak_ptr<IrcClient>(client);
         const auto session = session_;
-        scope->valid_ = [weakScope, weakUser, weakClient, session, server = server_, channel = topic ? channelId_ : 0]
+        scope->valid_ = [weakScope, weakUser, weakClient, session, server = server_, channel = channelOperation ? channelId_ : 0]
         {
             const auto scope = weakScope.lock(); const auto user = weakUser.lock(); const auto client = weakClient.lock();
             const auto authorized = UserSessions::instance().get(session.sessionKey_);
-            if(!scope || !scope->current_ || !user || !client || !authorized || authorized->userId_ != session.userId_) return false;
+            if(!scope || !scope->current_ || !user || !authorized || authorized->userId_ != session.userId_) return false;
+            // A confirmed KICK can remove its own dispatch member or join. The
+            // authorized view still receives the observed terminal result.
+            if(channel && scope->confirmed_) return true;
+            if(!client) return false;
             const auto current = user->serverInfo(client.get());
             return current && current->name_ == server && current->desiredConnection_ &&
                 client->connectionInfo().attempt_ == scope->attempt_ &&
@@ -693,7 +721,7 @@ namespace SudaGureum
         interactiveControl_ = scope;
         const auto subscription = subscription_;
         const auto generation = generation_, server = server_;
-        const auto controlChannel = topic ? channelId_ : 0;
+        const auto controlChannel = channelOperation ? channelId_ : 0;
         const std::weak_ptr<WebSocketConnection> weak = shared_from_this();
         auto reply = request; reply.parameters_.clear();
         client->dispatch([weak, scope, reply, subscription, generation, server, controlChannel](IrcClient &irc)

@@ -452,6 +452,18 @@ async function main() {
         });
         await signIn(page);
         await expect(page.locator('h1')).toHaveCSS('color', process.argv[4]);
+        if (mode.startsWith('actions-')) {
+            const flows = require('./channel_controls_browser.cjs');
+            await expect(page.locator('#channel-members')).toHaveAttribute('data-state', 'ready');
+            const second = await context.newPage(); await second.goto(page.url());
+            await expect(second.locator('#topic-text')).toHaveText(await page.locator('#topic-text').textContent());
+            const selected = {'actions-topic': 'topicUI', 'actions-role': 'roleUI', 'actions-invite': 'inviteUI',
+                'actions-kick': 'kickUI', 'actions-composer': 'composerChannels', 'actions-stale': 'staleConfirmation'}[mode];
+            await flows[selected]({first: page, second, fixture, expect});
+            await second.close();
+            console.error('PASS Chromium channel controls (' + mode + ')');
+            return;
+        }
         if (mode === 'roster') { await rosterChecks(page); return; }
         if (mode === 'switched') {
             console.error('PASS Chromium configured web directory switch');

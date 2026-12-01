@@ -336,6 +336,8 @@ namespace SudaGureum
     {
         auto roster = std::make_shared<Roster>();
         roster->state_ = state.rosterState_; roster->caseMapping_ = caseMapping();
+        for(char mode : std::string_view("vo"))
+            if(nicknamePrefixMap_.get<1>().find(mode) != nicknamePrefixMap_.get<1>().end()) roster->roleModes_ += mode;
         roster->membership_ = state.topicMembership_; roster->mappingGeneration_ = mappingGeneration_;
         if(roster->state_ == "ready")
             for(const auto &[key, member] : state.participants_)
@@ -813,9 +815,9 @@ namespace SudaGureum
         }
     }
 
-    void IrcClient::mode(const std::string &channel, const std::string &nickname, const std::string &modifier)
+    void IrcClient::mode(const std::string &channel, const std::string &modifier, const std::string &nickname)
     {
-        sendMessage(IrcMessage("MODE", {channel, nickname, modifier}));
+        queueLine("MODE " + channel + " " + modifier + " " + nickname, {}, false);
     }
 
     void IrcClient::privmsg(const std::string &target, const std::string &message)
@@ -825,8 +827,9 @@ namespace SudaGureum
 
     bool IrcClient::validControl(const std::string &command, const std::string &argument)
     {
-        if(command == "NICK") return Whois::validNickname(argument);
-        if((command != "AWAY" && command != "TOPIC") || argument.find_first_of(std::string("\0\r\n\x01", 4)) != std::string::npos) return false;
+        if(command == "NICK" || command == "INVITE") return Whois::validNickname(argument);
+        if(command == "MODE") return argument == "+v" || argument == "-v" || argument == "+o" || argument == "-o";
+        if((command != "AWAY" && command != "TOPIC" && command != "KICK") || argument.find_first_of(std::string("\0\r\n\x01", 4)) != std::string::npos) return false;
         try { decodeUtf8(argument); } catch(const std::exception &) { return false; }
         return encodeMessage(IrcMessage(command, command == "AWAY" && argument.empty() ? std::vector<std::string>{} : std::vector<std::string>{argument})).size() + 2 <= 512;
     }
@@ -842,6 +845,15 @@ namespace SudaGureum
             if(channel == channels_.end() || !scope->membership_ || channel->second.topicMembership_ != scope->membership_ ||
                 std::ranges::any_of(departingChannels_, [this, &scope](const auto &name) { return sameChannel(name, scope->channel_); }))
                 return false;
+            if(!scope->memberToken_.empty())
+            {
+                if(channel->second.rosterState_ != "ready" || scope->mappingGeneration_ != mappingGeneration_) return false;
+                const auto member = channel->second.participants_.find(nicknameKey(scope->nickname_));
+                if(member == channel->second.participants_.end() || member->second.token_ != scope->memberToken_ ||
+                    member->second.nickname_ != scope->nickname_) return false;
+            }
+            if(scope->command_ == "MODE" && (scope->argument_.size() != 2 ||
+                nicknamePrefixMap_.get<1>().find(scope->argument_[1]) == nicknamePrefixMap_.get<1>().end())) return false;
         }
         try { return scope->valid_ && scope->valid_(); }
         catch(const std::exception &) { return false; }
@@ -854,10 +866,11 @@ namespace SudaGureum
             attempt_->controlDispatched_ && attempt_->retiredControls_.size() < 32)
         {
             const auto &scope = *attempt_->control_;
-            const auto target = scope.command_ == "AWAY" ? (scope.argument_.empty() ? "clear" : "set") : scope.argument_;
+            const auto target = controlTarget(scope);
             attempt_->retiredControls_.push_back({scope.command_, target, attempt_->controlRecipient_, scope.channel_});
         }
         const auto retired = attempt_->control_;
+        retired->confirmed_ = state == "confirmed";
         {
             std::lock_guard<std::mutex> lock(bufferWriteLock_);
             std::erase_if(bufferToWrite_, [&](const auto &entry) { return entry->control_ == retired; });
@@ -867,20 +880,38 @@ namespace SudaGureum
         if(callback) callback(state);
     }
 
+    std::string IrcClient::controlTarget(const ControlScope &scope) const
+    {
+        if(scope.command_ == "AWAY") return scope.argument_.empty() ? "clear" : "set";
+        if(scope.command_ == "MODE") return scope.argument_ + " " + scope.nickname_;
+        if(scope.command_ == "KICK") return scope.nickname_;
+        return scope.argument_;
+    }
+
     bool IrcClient::ambiguousControl(const ControlScope &scope, const std::string &recipient, bool untagged) const
     {
         if(!scope.channel_.empty())
         {
+            const auto target = controlTarget(scope);
             if(attempt_->retiredControls_.size() >= 32) return true;
             if(attempt_->labelsEnabled_ && !untagged) return false;
             if(std::ranges::any_of(attempt_->retiredControls_, [&](const auto &old)
                 { return old.command_ == scope.command_ && sameChannel(old.channel_, scope.channel_) &&
-                    old.target_ == scope.argument_ && sameChannel(old.recipient_, recipient); })) return true;
+                    (scope.command_ == "TOPIC" ? old.target_ == target : sameChannel(old.target_, target)) && sameChannel(old.recipient_, recipient); })) return true;
             return std::ranges::any_of(attempt_->startupCommands_.lines(), [&](const auto &line)
-                { return boost::iequals(line.message.command_, scope.command_) && line.message.params_.size() >= 2 &&
-                    sameChannel(line.message.params_[0], scope.channel_) && line.message.params_[1] == scope.argument_; });
+            {
+                const auto &message = line.message;
+                const auto &p = message.params_;
+                if(!boost::iequals(message.command_, scope.command_)) return false;
+                if(scope.command_ == "INVITE")
+                    return p.size() == 2 && sameChannel(p[0], scope.argument_) && sameChannel(p[1], scope.channel_);
+                if(p.size() < 2 || !sameChannel(p[0], scope.channel_)) return false;
+                if(scope.command_ == "TOPIC") return p[1] == scope.argument_;
+                if(scope.command_ == "MODE") return p.size() == 3 && p[1] == scope.argument_ && sameChannel(p[2], scope.nickname_);
+                return scope.command_ == "KICK" && sameChannel(p[1], scope.nickname_);
+            });
         }
-        const auto target = scope.command_ == "AWAY" ? (scope.argument_.empty() ? "clear" : "set") : scope.argument_;
+        const auto target = controlTarget(scope);
         // Retired evidence is bounded and attempt-local. A different nickname target
         // remains usable; an indistinguishable retry is refused before writing.
         if(attempt_->retiredControls_.size() >= 32) return true;
@@ -900,7 +931,9 @@ namespace SudaGureum
     void IrcClient::requestControl(std::shared_ptr<ControlScope> scope, std::function<void(std::string)> callback)
     {
         if(!validControlScope(scope)) { callback("unavailable"); return; }
-        if(!validControl(scope->command_, scope->argument_)) { callback("refused"); return; }
+        if(!validControl(scope->command_, scope->argument_) ||
+            ((scope->command_ == "MODE" || scope->command_ == "KICK") && !Whois::validNickname(scope->nickname_)))
+        { callback("refused"); return; }
         if(attempt_->control_) { callback("busy"); return; }
         if(scope->command_ == "TOPIC")
         {
@@ -931,10 +964,18 @@ namespace SudaGureum
         });
         auto write = std::make_shared<PendingWrite>();
         write->attempt_ = attempt; write->control_ = scope;
-        const auto arguments = scope->command_ == "TOPIC" ? std::vector<std::string>{scope->channel_, scope->argument_} :
-            scope->command_ == "AWAY" && scope->argument_.empty() ? std::vector<std::string>{} : std::vector<std::string>{scope->argument_};
-        write->line_ = (attempt->controlLabel_.empty() ? "" : "@label=" + attempt->controlLabel_ + " ") +
-            encodeMessage(IrcMessage(scope->command_, arguments)) + "\r\n";
+        std::string native;
+        if(scope->command_ == "MODE") native = "MODE " + scope->channel_ + " " + scope->argument_ + " " + scope->nickname_;
+        else if(scope->command_ == "INVITE") native = "INVITE " + scope->argument_ + " " + scope->channel_;
+        else if(scope->command_ == "KICK") native = "KICK " + scope->channel_ + " " + scope->nickname_ +
+            (scope->argument_.empty() ? "" : " :" + scope->argument_);
+        else
+        {
+            const auto arguments = scope->command_ == "TOPIC" ? std::vector<std::string>{scope->channel_, scope->argument_} :
+                scope->command_ == "AWAY" && scope->argument_.empty() ? std::vector<std::string>{} : std::vector<std::string>{scope->argument_};
+            native = encodeMessage(IrcMessage(scope->command_, arguments));
+        }
+        write->line_ = (attempt->controlLabel_.empty() ? "" : "@label=" + attempt->controlLabel_ + " ") + native + "\r\n";
         const auto tagBytes = attempt->controlLabel_.empty() ? size_t{0} : size_t{8} + attempt->controlLabel_.size();
         if(tagBytes > 4096 || write->line_.size() - tagBytes > 512) { finishControl("refused"); return; }
         {
@@ -948,7 +989,8 @@ namespace SudaGureum
     {
         auto scope = attempt_->control_;
         const bool privateLabel = label.starts_with("control-");
-        const bool authoritativeEvent = message.command_ == "NICK" || message.command_ == "TOPIC";
+        const bool authoritativeEvent = message.command_ == "NICK" || message.command_ == "TOPIC" ||
+            message.command_ == "MODE" || message.command_ == "KICK";
         if(!scope || !attempt_->controlDispatched_)
             return privateLabel && !authoritativeEvent;
         if(!validControlScope(scope)) { finishControl("stale"); return privateLabel && !authoritativeEvent; }
@@ -969,7 +1011,11 @@ namespace SudaGureum
             sameChannel(getNicknameFromPrefix(message.prefix_), attempt_->controlRecipient_);
         const bool ownTopic = scope->command_ == "TOPIC" && message.command_ == "TOPIC" && args.size() == 2 &&
             isMyPrefix(message.prefix_) && sameChannel(args[0], scope->channel_) && args[1] == scope->argument_;
-        if((ownNick || ownTopic) && (labeled || (label.empty() && unique)))
+        const bool ownMode = scope->command_ == "MODE" && message.command_ == "MODE" && args.size() == 3 &&
+            isMyPrefix(message.prefix_) && sameChannel(args[0], scope->channel_) && args[1] == scope->argument_ && sameChannel(args[2], scope->nickname_);
+        const bool ownKick = scope->command_ == "KICK" && message.command_ == "KICK" && args.size() >= 2 &&
+            isMyPrefix(message.prefix_) && sameChannel(args[0], scope->channel_) && sameChannel(args[1], scope->nickname_);
+        if((ownNick || ownTopic || ownMode || ownKick) && (labeled || (label.empty() && unique)))
         {
             attempt_->controlOwnEvent_ = true;
             if(labeled || plain || attempt_->controlAck_) finishControl("confirmed");
@@ -994,9 +1040,19 @@ namespace SudaGureum
             if(message.command_ == "461" && args.size() >= 3 && args[1] == "AWAY" && (labeled || sharedAwayErrorUnique))
             { finishControl("refused"); return true; }
         }
-        if(scope->command_ == "TOPIC")
+        if(scope->command_ == "MODE" && message.command_ == "MODE" && args.size() == 3 &&
+            isMyPrefix(message.prefix_) && sameChannel(args[0], scope->channel_) && args[1] == scope->argument_ &&
+            sameChannel(args[2], scope->nickname_))
+        { finishControl("confirmed"); return false; }
+        if(scope->command_ == "INVITE" && message.command_ == "341" && args.size() >= 3 && recipient &&
+            sameChannel(args[1], scope->argument_) && sameChannel(args[2], scope->channel_))
+        { finishControl("confirmed"); return true; }
+        if(scope->command_ == "KICK" && message.command_ == "KICK" && args.size() >= 2 &&
+            isMyPrefix(message.prefix_) && sameChannel(args[0], scope->channel_) && sameChannel(args[1], scope->nickname_))
+        { finishControl("confirmed"); return false; }
+        if(!scope->channel_.empty())
         {
-            if(message.command_ == "TOPIC" && args.size() == 2 && isMyPrefix(message.prefix_) &&
+            if(scope->command_ == "TOPIC" && message.command_ == "TOPIC" && args.size() == 2 && isMyPrefix(message.prefix_) &&
                 sameChannel(args[0], scope->channel_) && args[1] == scope->argument_)
             { finishControl("confirmed"); return false; }
             // Channel-only numerics also answer startup commands and chat. A
@@ -1007,13 +1063,25 @@ namespace SudaGureum
                 (activeWrite_ && activeWrite_->callback_ && sameChannel(activeWrite_->target_, scope->channel_));
             const bool retiredTarget = attempt_->retiredControls_.size() >= 32 ||
                 std::ranges::any_of(attempt_->retiredControls_, [&](const auto &old) { return sameChannel(old.channel_, scope->channel_); });
-            if((message.command_ == "403" || message.command_ == "442" || message.command_ == "482") &&
-                recipient && args.size() >= 3 && sameChannel(args[1], scope->channel_) &&
+            const bool sharedRefusal = args.size() >= 3 && sameChannel(args[1], scope->channel_) &&
+                (message.command_ == "403" || message.command_ == "442" || message.command_ == "482");
+            const bool inviteRefusal = scope->command_ == "INVITE" && args.size() >= 3 &&
+                sameChannel(args[1], scope->argument_) && (message.command_ == "401" ||
+                    (message.command_ == "443" && args.size() >= 4 && sameChannel(args[2], scope->channel_)));
+            const bool kickRefusal = scope->command_ == "KICK" && message.command_ == "441" && args.size() >= 4 &&
+                sameChannel(args[1], scope->nickname_) && sameChannel(args[2], scope->channel_);
+            if(recipient && (sharedRefusal || inviteRefusal || kickRefusal) &&
                 (labeled || (!startupTarget && !sendOverlap && !retiredTarget)))
             { finishControl("refused"); return true; }
         }
-        if(labeled && recipient && message.command_.size() == 3 && message.command_[0] >= '4' && message.command_[0] <= '5' &&
-            (scope->channel_.empty() || (args.size() >= 3 && (sameChannel(args[1], scope->channel_) || args[1] == scope->command_))))
+        const bool numericError = message.command_.size() == 3 && message.command_[0] >= '4' && message.command_[0] <= '5';
+        bool numericTarget = scope->channel_.empty();
+        if(!numericTarget && args.size() >= 3)
+            numericTarget = sameChannel(args[1], scope->channel_) || args[1] == scope->command_ ||
+                (scope->command_ == "INVITE" && sameChannel(args[1], scope->argument_)) ||
+                (scope->command_ == "KICK" && sameChannel(args[1], scope->nickname_) && args.size() >= 4 &&
+                    sameChannel(args[2], scope->channel_));
+        if(labeled && recipient && numericError && numericTarget)
         { finishControl("refused"); return true; }
         if(message.command_ == "FAIL" && args.size() >= 3 && args[0] == scope->command_ &&
             (labeled || (plain && scope->command_ == "AWAY" && sharedAwayErrorUnique)))

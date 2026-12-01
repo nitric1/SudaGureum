@@ -53,6 +53,14 @@ class ControlledChannelIrc(LocalIrc):
         self.commands, self.controls, self.queries, self.errors = [], [], [], []
         super().__init__()
 
+    def collector(self):
+        return next(connection for connection in reversed(self.connections)
+                    if self.names.get(connection) == "Collector" and connection not in self.closed)
+
+    def wire_messages(self):
+        with self.changed:
+            return [(nick, line) for nick, line in self.frames if line.startswith("PRIVMSG ")]
+
     def _broadcast(self, record, event, *, batch=False):
         with self.changed:
             listeners = [(conn, set(channels)) for conn, channels in self.joined.items()]

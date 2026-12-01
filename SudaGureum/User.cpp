@@ -573,8 +573,14 @@ namespace SudaGureum
     {
         if(!scope.current_) return false;
         const auto target = channelControlTarget(server, channelId, scope.joinToken_, scope.accepted_);
-        return target && target->scope_->attempt_ == scope.attempt_ && target->scope_->membership_ == scope.membership_ &&
-            target->scope_->channel_ == scope.channel_;
+        if(!target || target->scope_->attempt_ != scope.attempt_ || target->scope_->membership_ != scope.membership_ ||
+            target->scope_->channel_ != scope.channel_) return false;
+        if(scope.memberToken_.empty()) return true;
+        const auto member = whoisTarget(server, channelId, scope.rosterMembership_, scope.memberToken_, scope.accepted_);
+        return member && member->client_ == target->client_ && member->scope_->attempt_ == scope.attempt_ &&
+            member->scope_->membership_ == scope.membership_ && member->scope_->nickname_ == scope.nickname_ &&
+            member->scope_->mappingGeneration_ == scope.mappingGeneration_ &&
+            member->scope_->availabilityGeneration_ == scope.availabilityGeneration_;
     }
 
     std::optional<User::WhoisTarget> User::whoisTarget(const std::string &server, int64_t channelId,

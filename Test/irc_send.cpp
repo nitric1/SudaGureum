@@ -248,6 +248,80 @@ namespace SudaGureum
             client->forceClose();
         }
 
+        static void channelControlFeedback(IrcClientPool &pool)
+        {
+            auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 996));
+            client->attempt_ = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");
+            auto socket = std::make_shared<ControlledSocket>(); client->attempt_->socket_ = socket;
+            auto attempt = client->attempt_;
+            attempt->registered_ = true; client->closed_ = false; client->nickname_ = "Collector";
+            auto &channel = client->channels_["#send"]; channel.topicMembership_ = 1;
+            attempt->startupCommands_ = StartupCommands("MODE #send +i");
+            attempt->startupWritten_ = 1;
+            auto scope = std::make_shared<IrcClient::ControlScope>();
+            scope->attempt_ = attempt->echoScope_; scope->command_ = "TOPIC"; scope->argument_ = "new topic";
+            scope->channel_ = "#send"; scope->membership_ = 1;
+            scope->accepted_ = Whois::Clock::now(); scope->valid_ = [] { return true; };
+            std::string state;
+            client->requestControl(scope, [&](std::string result) { state = result; });
+            client->procMessage(IrcMessage("local", "482", {"Collector", "#send", "startup or control"}));
+            check(state.empty(), "Plain shared startup refusal was stolen by TOPIC");
+            client->procMessage(IrcMessage("Collector!u@h", "TOPIC", {"#send", "new topic"}));
+            check(state == "confirmed", "Unique TOPIC evidence did not complete the control");
+            socket->complete();
+            attempt->labelsEnabled_ = true;
+            IrcMessage lateTopic("Collector!u@h", "TOPIC", {"#send", "late authoritative"});
+            lateTopic.tags_["label"] = "control-retired";
+            client->procMessage(lateTopic);
+            check(channel.topic_ == "late authoritative", "Retired label swallowed an authoritative topic");
+
+            channel.rosterState_ = "ready";
+            IrcClient::Participant peer("Peer"); peer.token_ = "current-member";
+            peer.roleModes_.set('v'); peer.roleModes_.set('o');
+            channel.participants_.emplace(client->nicknameKey("Peer"), std::move(peer));
+            scope = std::make_shared<IrcClient::ControlScope>();
+            scope->attempt_ = attempt->echoScope_; scope->command_ = "MODE"; scope->argument_ = "-o";
+            scope->channel_ = "#send"; scope->membership_ = 1; scope->nickname_ = "Peer"; scope->memberToken_ = "current-member";
+            scope->mappingGeneration_ = client->mappingGeneration_;
+            scope->accepted_ = Whois::Clock::now(); scope->valid_ = [] { return true; };
+            state.clear();
+            client->requestControl(scope, [&](std::string result) { state = result; });
+            check(socket->write_.ends_with("MODE #send -o Peer\r\n"), "MODE argument order or framing changed");
+            IrcMessage lateMode("Collector!u@h", "MODE", {"#send", "-v", "Peer"});
+            lateMode.tags_["label"] = "control-retired";
+            client->procMessage(lateMode);
+            check(state.empty() && !channel.participants_.at(client->nicknameKey("Peer")).roleModes_.test('v'),
+                "Retired MODE label settled the new request or lost authoritative state");
+            IrcMessage ownMode("Collector!u@h", "MODE", {"#send", "-o", "Peer"});
+            ownMode.tags_["label"] = attempt->controlLabel_;
+            client->procMessage(ownMode);
+            check(state == "confirmed", "Matching labelled MODE did not confirm");
+            client->forceClose();
+        }
+
+        static void queuedRoleControl(IrcClientPool &pool)
+        {
+            auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 994));
+            client->attempt_ = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");
+            auto socket = std::make_shared<ControlledSocket>(); client->attempt_->socket_ = socket;
+            client->attempt_->registered_ = true; client->closed_ = false; client->nickname_ = "Collector";
+            auto &channel = client->channels_["#send"]; channel.topicMembership_ = 1; channel.rosterState_ = "ready";
+            IrcClient::Participant peer("Peer"); peer.token_ = "old-member";
+            channel.participants_.emplace(client->nicknameKey("Peer"), std::move(peer));
+            client->sendMessage(IrcMessage("PING", {"hold-role"}));
+            auto scope = std::make_shared<IrcClient::ControlScope>();
+            scope->attempt_ = client->attempt_->echoScope_; scope->command_ = "MODE"; scope->argument_ = "+o";
+            scope->channel_ = "#send"; scope->membership_ = 1; scope->nickname_ = "Peer"; scope->memberToken_ = "old-member";
+            scope->mappingGeneration_ = client->mappingGeneration_; scope->accepted_ = Whois::Clock::now(); scope->valid_ = [] { return true; };
+            std::string state;
+            client->requestControl(scope, [&](std::string result) { state = result; });
+            client->procMessage(IrcMessage("Peer!u@h", "NICK", {"Renamed"}));
+            client->procMessage(IrcMessage("Peer!replacement@h", "JOIN", {"#send"}));
+            socket->complete();
+            check(state == "stale" && socket->writes_ == 1, "Queued role reached a renamed or reused member");
+            client->forceClose();
+        }
+
         static int run()
         {
             IrcClientPool pool;
@@ -256,6 +330,8 @@ namespace SudaGureum
             controlBarrier(pool);
             controlAttribution(pool);
             queuedChannelControl(pool);
+            channelControlFeedback(pool);
+            queuedRoleControl(pool);
             check(!Submission::validText("#send", "\x01" "ACTION body\x01") &&
                 Submission::validAction("#send", std::string(486, 'a')) &&
                 !Submission::validAction("#send", std::string(487, 'a')) &&

@@ -314,6 +314,11 @@ def main():
         directory = root / "resync"
         directory.mkdir()
         prefix_resync_case(executable, directory, root)
+        from channel_actions import run as action_case
+        for labels in (False, True):
+            directory = root / ("outgoing-roles-" + str(labels))
+            directory.mkdir()
+            action_case(executable, directory, root, "role", labels)
 
 
 if __name__ == "__main__":

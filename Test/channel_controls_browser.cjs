@@ -1,0 +1,184 @@
+'use strict';
+// Reusable Playwright channel control flows; importing does not launch a browser.
+// Reuse the existing Python <-> Node fixture bridge; required additions:
+// checkpoint -> action-frame count; expect-control(exact) -> held record index;
+// confirm-control(index), refuse-control(index,numeric), assert-no-actions(count);
+// irc(...lines), fence(). All control replies remain explicitly held.
+// Action frames include TOPIC queries, MODE, INVITE, KICK, PRIVMSG, WHOIS, NICK and AWAY.
+
+function row(page, nickname) {
+  return page.locator('.member-row').filter({has: page.getByText(nickname, {exact: true})});
+}
+async function menu(page, nickname) {
+  const button = row(page, nickname).getByRole('button', {name: 'Actions for ' + nickname, exact: true});
+  await button.focus();
+  await button.press('Enter');
+}
+async function submit(page, text) {
+  await page.locator('#draft').fill(text);
+  await page.locator('#draft').press('Enter');
+}
+async function release(fixture, frame) {
+  const index = await fixture('expect-control', frame);
+  await fixture('confirm-control', index);
+}
+
+async function topicUI({first, second, fixture, expect}) {
+  const text = first.locator('#topic-text'), other = second.locator('#topic-text');
+  const original = await text.textContent();
+  const checkpoint = await fixture('checkpoint');
+  await first.getByRole('button', {name: 'Edit topic', exact: true}).click();
+  const editor = first.getByLabel('Topic text', {exact: true});
+  await expect(editor).toHaveValue(original === 'No topic is set.' ? '' : original);
+  await editor.fill('cancelled edit');
+  await first.getByRole('button', {name: 'Cancel topic edit', exact: true}).click();
+  await fixture('assert-no-actions', checkpoint);
+  await expect(text).toHaveText(original);
+
+  await first.getByRole('button', {name: 'Edit topic', exact: true}).click();
+  await editor.fill('two  spaces <b>& 구름');
+  await first.getByRole('button', {name: 'Save topic', exact: true}).click();
+  const held = await fixture('expect-control', 'TOPIC #send :two  spaces <b>& 구름');
+  await expect(text).toHaveText(original);
+  await expect(other).toHaveText(original);
+  await fixture('confirm-control', held);
+  await expect(text).toHaveText('two  spaces <b>& 구름');
+  await expect(other).toHaveText('two  spaces <b>& 구름');
+  await expect(text.locator('b')).toHaveCount(0);
+
+  await first.getByRole('button', {name: 'Edit topic', exact: true}).click();
+  await first.getByRole('button', {name: 'Clear topic', exact: true}).click();
+  await release(fixture, 'TOPIC #send :');
+  await expect(text).toHaveText('No topic is set.');
+  await expect(other).toHaveText('No topic is set.');
+
+  await first.getByRole('button', {name: 'Edit topic', exact: true}).click();
+  await editor.fill('refused text');
+  await first.getByRole('button', {name: 'Save topic', exact: true}).click();
+  const denied = await fixture('expect-control', 'TOPIC #send :refused text');
+  await fixture('refuse-control', denied, '482');
+  await expect(text).toHaveText('No topic is set.');
+  await expect(editor).toHaveValue('refused text');
+}
+
+async function roleUI({first, fixture, expect}) {
+  const checkpoint = await fixture('checkpoint');
+  const opener = row(first, 'Peer').getByRole('button', {name: 'Actions for Peer', exact: true});
+  await opener.focus(); await opener.press('ArrowUp');
+  const last = first.getByRole('menuitem', {name: 'Revoke operator', exact: true});
+  await expect(last).toBeFocused(); await last.press('Escape');
+  await expect(opener).toBeFocused(); await fixture('assert-no-actions', checkpoint);
+  // Seed @+Peer. All four actions must be available independently of highest role.
+  for (const [label, mode, prefix] of [
+    ['Revoke operator', '-o', '+'], ['Grant operator', '+o', '@'],
+    ['Revoke voice', '-v', '@'], ['Revoke operator', '-o', ''],
+    ['Grant voice', '+v', '+']
+  ]) {
+    const beforeRevision = await first.evaluate(() => window.SudaRoster.snapshot.revision);
+    await menu(first, 'Peer');
+    const item = first.getByRole('menuitem', {name: label, exact: true});
+    await item.focus(); await item.press('Enter');
+    await release(fixture, 'MODE #send ' + mode + ' Peer');
+    await expect(first.locator('#channel-control-status')).toHaveText('IRC confirmed ' + mode + ' for Peer.');
+    await first.waitForFunction(previous => window.SudaRoster.current && window.SudaRoster.snapshot.revision !== previous, beforeRevision);
+    await expect(row(first, 'Peer').locator('.member-prefix')).toHaveText(prefix);
+    await expect(row(first, 'Peer').locator('.member-nickname')).toHaveText('Peer');
+  }
+  for (const mode of ['+o', '-o', '+v', '-v']) {
+    await submit(first, '/mode ' + mode + ' Peer');
+    const held = await fixture('expect-control', 'MODE #send ' + mode + ' Peer');
+    await first.locator('#draft').fill('newer role draft');
+    await fixture('confirm-control', held);
+    await expect(first.locator('#draft')).toHaveValue('newer role draft');
+    await expect(first.locator('#send-status')).toHaveText('IRC confirmed the channel command.');
+  }
+}
+
+async function inviteUI({first, fixture, expect}) {
+  const count = await first.locator('.member-row').count();
+  await first.getByLabel('Invite nickname', {exact: true}).fill('Visitor');
+  await first.getByRole('button', {name: 'Invite', exact: true}).click();
+  await release(fixture, 'INVITE Visitor #send');
+  await expect(first.locator('.member-row')).toHaveCount(count);
+  await expect(row(first, 'Visitor')).toHaveCount(0);
+
+  await first.getByLabel('Invite nickname', {exact: true}).fill('Denied');
+  await first.getByRole('button', {name: 'Invite', exact: true}).click();
+  const denied = await fixture('expect-control', 'INVITE Denied #send');
+  await fixture('refuse-control', denied, '482');
+  await expect(first.getByLabel('Invite nickname', {exact: true})).toHaveValue('Denied');
+  await expect(first.locator('.member-row')).toHaveCount(count);
+}
+
+async function kickUI({first, fixture, expect}) {
+  const checkpoint = await fixture('checkpoint');
+  await menu(first, 'Peer');
+  await first.getByRole('menuitem', {name: 'Kick', exact: true}).click();
+  const confirmation = first.getByRole('dialog', {name: 'Confirm kick', exact: true});
+  await expect(confirmation).toContainText('#send');
+  await expect(confirmation).toContainText('Peer');
+  await confirmation.getByRole('button', {name: 'Cancel', exact: true}).click();
+  await fixture('assert-no-actions', checkpoint);
+  await expect(row(first, 'Peer')).toHaveCount(1);
+
+  await menu(first, 'Peer');
+  await first.getByRole('menuitem', {name: 'Kick', exact: true}).click();
+  await confirmation.getByLabel('Reason (optional)', {exact: true}).fill('two  spaces 구름');
+  await confirmation.getByRole('button', {name: 'Kick Peer', exact: true}).click();
+  const held = await fixture('expect-control', 'KICK #send Peer :two  spaces 구름');
+  await expect(row(first, 'Peer')).toHaveCount(1);
+  await fixture('confirm-control', held);
+  await expect(row(first, 'Peer')).toHaveCount(0);
+}
+
+async function composerChannels({first, fixture, expect}) {
+  for (const [input, wire] of [
+    ['/topic from  composer', 'TOPIC #send :from  composer'],
+    ['/mode +o Peer', 'MODE #send +o Peer'], ['/mode -o Peer', 'MODE #send -o Peer'],
+    ['/mode +v Peer', 'MODE #send +v Peer'], ['/mode -v Peer', 'MODE #send -v Peer'],
+    ['/invite Visitor', 'INVITE Visitor #send']
+  ]) {
+    await submit(first, input);
+    const held = await fixture('expect-control', wire);
+    await first.locator('#draft').fill('newer edit');
+    await fixture('confirm-control', held);
+    await expect(first.locator('#draft')).toHaveValue('newer edit');
+  }
+  const checkpoint = await fixture('checkpoint');
+  await submit(first, '/topic'); // Known local topic only; must emit no IRC query.
+  await fixture('assert-no-actions', checkpoint);
+  for (const input of ['/mode +ov Peer', '/mode +o Peer Other', '/mode #other +o Peer',
+                       '/invite A,B', '/invite A B', '/kick', '/kick Missing']) {
+    await submit(first, input);
+    await fixture('fence');
+    await fixture('assert-no-actions', checkpoint);
+    await expect(first.locator('#draft')).toHaveValue(input);
+  }
+  await submit(first, '/kick Peer');
+  const confirmation = first.getByRole('dialog', {name: 'Confirm kick', exact: true});
+  await expect(confirmation).toBeVisible();
+  await fixture('assert-no-actions', checkpoint);
+  await confirmation.getByRole('button', {name: 'Cancel', exact: true}).click();
+  await fixture('assert-no-actions', checkpoint);
+  await expect(first.locator('#draft')).toHaveValue('/kick Peer');
+  await submit(first, '/kick Peer');
+  await confirmation.getByRole('button', {name: 'Kick Peer', exact: true}).click();
+  await release(fixture, 'KICK #send Peer');
+  await expect(row(first, 'Peer')).toHaveCount(0);
+}
+
+async function staleConfirmation({first, fixture, expect}) {
+  const checkpoint = await fixture('checkpoint');
+  await menu(first, 'Peer');
+  await first.getByRole('menuitem', {name: 'Kick', exact: true}).click();
+  const confirmation = first.getByRole('dialog', {name: 'Confirm kick', exact: true});
+  await expect(confirmation).toBeVisible();
+  await fixture('irc', ':Peer!old@host NICK Renamed', ':Peer!replacement@host JOIN #send');
+  await expect(confirmation).toBeHidden();
+  await fixture('assert-no-actions', checkpoint);
+  // Repeat with own PART/JOIN and auto_names=False in a separate installation:
+  // Topic/Invite regain the new join scope; member actions remain unavailable.
+}
+
+module.exports = {topicUI, roleUI, inviteUI, kickUI, composerChannels, staleConfirmation};
+

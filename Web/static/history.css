@@ -40,3 +40,7 @@ tr:target {
 #whois-details { overflow-wrap: anywhere; }
 #whois-details dt { font-weight: bold; }
 #whois-details dd { margin-inline-start: 1em; white-space: pre-wrap; }
+
+.member-menu { display: inline-block; position: relative; margin-inline-start: .5rem; }
+.member-menu [role="menu"] { position: absolute; inset-inline-end: 0; z-index: 1; min-width: 10rem; background: Canvas; color: CanvasText; border: 1px solid currentColor; padding: .25rem; }
+.member-menu [role="menuitem"] { display: block; width: 100%; text-align: start; }

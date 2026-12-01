@@ -606,3 +606,22 @@ or normal response barrier retains the existing send outcome rules.
 
 Composer command bodies preserve valid Unicode line and paragraph separators
 (U+2028 and U+2029), including when restoring an ACTION as editable `/me` input.
+
+### Channel member roles
+
+`members.open` and member pages include `role_modes`, a string containing the
+supported `v` and/or `o` modes from effective PREFIX. This describes available
+operations, not the local user's permission or a member's complete roles.
+
+```json
+{"type":"request","id":"role-1","op":"channel.role","params":{"server":"network-a","channel":"9007199254741011","generation":"view-1","join":"opaque-token","membership":"8","member":"opaque-member-token","mode":"+o"}}
+```
+
+Allow exactly `+v`, `-v`, `+o` and `-o`. A row action and `/mode +o nickname`
+resolve the same current member token; callers cannot supply a raw nickname to
+this operation. The worker rechecks the live join, roster identity, mapping and
+availability before dispatch. Rename, departure or replacement invalidates an
+old member. The request emits one `MODE #channel +o nickname` in that order.
+Only matching authoritative MODE evidence confirms the action and changes the
+roster. A refusal leaves the roster intact. Results also echo `membership`,
+`member` and the resolved `nickname`; WHOIS retains its independent state.

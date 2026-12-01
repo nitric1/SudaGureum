@@ -53,6 +53,11 @@
     const match = /^\/([^ ]+)(?: ([\s\S]*))?$/.exec(text);
     if (!match) throw new Error('Enter a supported command or use // for a literal slash.');
     const command = match[1].replace(/[A-Z]/g, c => c.toLowerCase()), argument = match[2] || '';
+    if (command === 'mode') {
+      const parts = /^([+-][vo]) +([^ ]+)$/.exec(argument);
+      if (!parts) throw new Error('Use /mode +v, -v, +o or -o followed by one current nickname.');
+      return {operation: 'channel.role', mode: parts[1], ...memberForCommand(parts[2])};
+    }
     if (command === 'topic') {
       if (!argument) return {operation: 'topic.local'};
       if (/[\0\r\n\x01]/.test(argument) || new TextEncoder().encode('TOPIC ' + form.dataset.target + ' :' + argument + '\r\n').length > 512)
@@ -77,6 +82,20 @@
   const validNick = text => {
     if (!text || new TextEncoder().encode(text).length > 504 || /[\u0000-\u0020\u007f-\u009f]/u.test(text)) return false;
     return Array.from(text).every((c, i) => c.codePointAt(0) >= 128 || /[A-Za-z\[\]\\`_^{|}]/.test(c) || i > 0 && /[0-9-]/.test(c));
+  };
+  const memberForCommand = nickname => {
+    const snapshot = window.SudaRoster?.snapshot;
+    if (!validNick(nickname) || !window.SudaRoster?.current || !snapshot || snapshot.state !== 'ready' ||
+        snapshot.server !== form.dataset.server || snapshot.channel !== channel || snapshot.generation !== selection)
+      throw new Error('Wait for current channel members before selecting this nickname.');
+    const key = text => {
+      if (!['ascii', 'rfc1459', 'rfc1459-strict', 'strict-rfc1459'].includes(snapshot.case_mapping)) return text;
+      return text.replace(/[A-Z\[\]\\^]/g, c => c >= 'A' && c <= 'Z' ? c.toLowerCase() : snapshot.case_mapping === 'ascii' ? c :
+        c === '^' ? snapshot.case_mapping === 'rfc1459' ? '~' : c : {'[': '{', ']': '}', '\\': '|'}[c]);
+    };
+    const member = snapshot.members.find(member => key(member.nickname) === key(nickname));
+    if (!member) throw new Error('Select a current channel member.');
+    return {membership: snapshot.membership, member: member.member, nickname: member.nickname};
   };
   let cursor = table.dataset.cursor, sendRevision = table.dataset.revision, collectionCursor = collection.dataset.cursor;
   let topicRevision = topic.dataset.revision;
@@ -113,7 +132,7 @@
   } catch (_) {}
   const updateSend = () => {
     const control = /^\/(?:nick|away)(?: |$)/i.test(draft.value);
-    const localTopic = /^\/topic *$/i.test(draft.value), channelControl = /^\/topic(?: |$)/i.test(draft.value);
+    const localTopic = /^\/topic *$/i.test(draft.value), channelControl = /^\/(?:topic|mode)(?: |$)/i.test(draft.value);
     send.disabled = stopped || controlPosting || !!pending || (localTopic ? false : channelControl ? !channelControlJoin || !selection :
       control ? !serverReady || !selection : !available);
     document.dispatchEvent(new CustomEvent('sudagureum:channel-controls'));
@@ -268,7 +287,8 @@
     controlPosting = true; updateSend();
     try {
       const result = await window.SudaLive.request(operation, {server: form.dataset.server, channel, generation, join, ...arguments_});
-      if (stopped || selection !== generation || channelControlJoin !== join || result.server !== form.dataset.server ||
+      const confirmedDeparture = operation === 'channel.kick' && result.state === 'confirmed' && channelControlJoin === null;
+      if (stopped || selection !== generation || !confirmedDeparture && channelControlJoin !== join || result.server !== form.dataset.server ||
           result.channel !== channel || result.generation !== generation || result.join !== join) return null;
       return result;
     } finally { controlPosting = false; updateSend(); }
@@ -289,16 +309,19 @@
       show(knownTopic === null ? 'No topic has been received from IRC.' : knownTopic || 'No topic is set.');
       return;
     }
-    if (parsed.operation === 'channel.topic') {
+    if (parsed.operation.startsWith('channel.')) {
       const attempt = {text: draft.value, revision};
-      show('Waiting for IRC confirmation…');
       try {
-        const result = await requestChannelControl(parsed.operation, {text: parsed.text});
+        const args = parsed.operation === 'channel.topic' ? {text: parsed.text} : {membership: parsed.membership, member: parsed.member, mode: parsed.mode};
+        show('Waiting for IRC confirmation…');
+        const result = await requestChannelControl(parsed.operation, args);
         if (!result) return;
         if (result.state === 'confirmed' || result.state === 'unchanged') {
           if (revision === attempt.revision && draft.value === attempt.text) draft.value = '';
-          show(result.state === 'unchanged' ? 'The topic is already current.' : 'IRC confirmed the topic.');
-        } else show(result.state === 'refused' ? 'IRC refused the topic. Keep your draft.' : 'Topic unconfirmed. Keep your draft; it will not be replayed.');
+          show(result.state === 'unchanged' ? 'The topic is already current.' : 'IRC confirmed the channel command.');
+        } else show(result.detail || (result.state === 'refused' ? 'IRC refused the channel command. Keep your draft.' :
+          result.state === 'busy' ? 'Another IRC command is pending. Keep your draft.' :
+          'Channel command unconfirmed. Keep your draft; it will not be replayed.'));
       } catch (error) { if (!stopped) show(error.message); }
       finally { save(); updateSend(); }
       return;
@@ -523,6 +546,15 @@
             const actions = document.createElement('span'); actions.className = 'member-actions';
             const whois = document.createElement('button'); whois.type = 'button'; whois.className = 'member-whois';
             whois.textContent = 'WHOIS'; whois.setAttribute('aria-label', 'Look up ' + member.nickname); actions.append(whois);
+            const menu = document.createElement('details'); menu.className = 'member-menu';
+            const summary = document.createElement('summary'); summary.textContent = 'Actions';
+            summary.setAttribute('role', 'button'); summary.setAttribute('aria-label', 'Actions for ' + member.nickname);
+            const options = document.createElement('div'); options.setAttribute('role', 'menu');
+            for (const [action, label] of [['+v', 'Grant voice'], ['-v', 'Revoke voice'], ['+o', 'Grant operator'], ['-o', 'Revoke operator']]) {
+              const button = document.createElement('button'); button.type = 'button'; button.setAttribute('role', 'menuitem');
+              button.dataset.channelAction = action; button.textContent = label; button.disabled = true; options.append(button);
+            }
+            menu.append(summary, options); actions.append(menu);
             const prefix = document.createElement('span'); prefix.className = 'member-prefix';
             prefix.textContent = typeof member.prefix === 'string' ? member.prefix : '';
             row.append(prefix, nick, actions); fragment.append(row);
@@ -871,5 +903,60 @@
   for (const name of ['channel-controls', 'disconnected', 'conversation-scope'])
     document.addEventListener('sudagureum:' + name, update);
   window.addEventListener('pagehide', close);
+  update();
+})();
+
+
+// Member roles share roster identity with WHOIS without owning its lookup state.
+(() => {
+  const list = document.getElementById('members-list'), status = document.getElementById('channel-control-status');
+  if (!list || !status || !window.SudaChannelControls) return;
+  const snapshot = () => {
+    const scope = window.SudaChannelControls.binding, roster = window.SudaRoster?.snapshot;
+    return scope && window.SudaRoster?.current && roster?.state === 'ready' &&
+      ['server', 'channel', 'generation'].every(key => scope[key] === roster[key]) ? roster : null;
+  };
+  const target = row => {
+    const roster = snapshot(), member = roster?.members.find(member => member.member === row.dataset.member);
+    return member ? {membership: roster.membership, member: member.member, nickname: member.nickname} : null;
+  };
+  const current = selected => {
+    const roster = snapshot();
+    return roster && selected.membership === roster.membership &&
+      roster.members.some(member => member.member === selected.member && member.nickname === selected.nickname);
+  };
+  window.SudaMemberActions = Object.freeze({target, current});
+  const update = () => {
+    const roster = snapshot(), controls = window.SudaChannelControls;
+    for (const button of list.querySelectorAll('[data-channel-action]'))
+      button.disabled = !roster || controls.busy || button.dataset.channelAction !== 'kick' && !roster.role_modes?.includes(button.dataset.channelAction[1]);
+    if (!roster || controls.busy) for (const menu of list.querySelectorAll('.member-menu')) menu.open = false;
+  };
+  list.addEventListener('click', async event => {
+    const button = event.target.closest('[data-channel-action]');
+    if (!button || button.disabled || !/^[+-][vo]$/.test(button.dataset.channelAction)) return;
+    const selected = target(button.closest('.member-row')), binding = window.SudaChannelControls.binding;
+    if (!selected) return;
+    button.closest('details').open = false; status.textContent = 'Waiting for IRC confirmation…';
+    try {
+      const result = await window.SudaChannelControls.request('channel.role',
+        {membership: selected.membership, member: selected.member, mode: button.dataset.channelAction});
+      if (!result || !window.SudaChannelControls.binding || binding.join !== window.SudaChannelControls.binding.join) return;
+      status.textContent = result.state === 'confirmed' ? 'IRC confirmed ' + button.dataset.channelAction + ' for ' + selected.nickname + '.' :
+        result.state === 'refused' ? 'IRC refused the role change.' : 'Role change unconfirmed. It will not be replayed.';
+    } catch (error) { status.textContent = error.code ? error.message : 'Role change unconfirmed. It will not be replayed.'; }
+  });
+  list.addEventListener('keydown', event => {
+    const menu = event.target.closest('.member-menu'); if (!menu) return;
+    if (event.key === 'Escape') { event.preventDefault(); menu.open = false; menu.querySelector('summary').focus(); return; }
+    if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+    const buttons = [...menu.querySelectorAll('[role="menuitem"]')].filter(button => !button.disabled); if (!buttons.length) return;
+    event.preventDefault(); menu.open = true;
+    const index = buttons.indexOf(event.target), delta = event.key === 'ArrowUp' ? -1 : 1;
+    const next = index < 0 ? (delta < 0 ? buttons.length - 1 : 0) : (index + delta + buttons.length) % buttons.length;
+    buttons[event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : next].focus();
+  });
+  for (const name of ['channel-controls', 'roster', 'roster-stale', 'conversation-scope', 'disconnected'])
+    document.addEventListener('sudagureum:' + name, update);
   update();
 })();

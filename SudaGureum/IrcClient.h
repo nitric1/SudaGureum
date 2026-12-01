@@ -65,7 +65,7 @@ namespace SudaGureum
 
         struct Roster
         {
-            std::string state_ = "unavailable", caseMapping_ = "rfc1459";
+            std::string state_ = "unavailable", caseMapping_ = "rfc1459", roleModes_;
             uint64_t membership_ = 0, revision_ = 0, mappingGeneration_ = 0, availabilityGeneration_ = 0;
             std::vector<Participant> members_;
         };
@@ -233,7 +233,7 @@ namespace SudaGureum
         void join(const std::string &channel);
         void join(const std::string &channel, const std::string &key);
         bool part(const std::string &channel, const std::string &message);
-        void mode(const std::string &channel, const std::string &nickname, const std::string &modifier);
+        void mode(const std::string &channel, const std::string &modifier, const std::string &nickname);
 
         // not channel-specific
         void privmsg(const std::string &target, const std::string &message);
@@ -245,8 +245,9 @@ namespace SudaGureum
         struct ControlScope
         {
             std::string attempt_, command_, argument_;
-            std::string channel_, joinToken_, detail_;
-            uint64_t membership_ = 0;
+            std::string channel_, joinToken_, detail_, nickname_, memberToken_;
+            uint64_t membership_ = 0, rosterMembership_ = 0, mappingGeneration_ = 0, availabilityGeneration_ = 0;
+            std::atomic<bool> confirmed_{false};
             Whois::Clock::time_point accepted_;
             std::atomic<bool> current_{true};
             std::function<bool()> valid_;
@@ -346,6 +347,7 @@ namespace SudaGureum
         bool validControlScope(const std::shared_ptr<ControlScope> &scope);
         void finishControl(const std::string &state);
         bool controlReply(const IrcMessage &message, const std::string &label);
+        std::string controlTarget(const ControlScope &scope) const;
         bool ambiguousControl(const ControlScope &scope, const std::string &recipient, bool untagged = false) const;
 
     private:
