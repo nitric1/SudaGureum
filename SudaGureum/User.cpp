@@ -537,7 +537,8 @@ namespace SudaGureum
     {
         std::lock_guard<std::mutex> lock(collectionStateLock_);
         const auto key = std::make_pair(serverName, channel);
-        return {topics_[key], memberships_[key], sendAvailability_[key], sendStates_[key].feedback_, sendStates_[key].revision_};
+        return {topics_[key], memberships_[key], sendAvailability_[key], sendStates_[key].feedback_, sendStates_[key].revision_,
+            memberships_[key].state_ == MembershipInfo::Joined ? topics_[key].joinToken_ : std::string{}};
     }
 
     std::shared_ptr<const User::Roster> User::roster(const std::string &server, int64_t channelId)
@@ -545,6 +546,35 @@ namespace SudaGureum
         std::lock_guard<std::mutex> lock(collectionStateLock_);
         const auto found = rosters_.find({server, channelId});
         return found == rosters_.end() ? std::make_shared<const Roster>() : found->second;
+    }
+
+    std::optional<User::ControlTarget> User::channelControlTarget(const std::string &server, int64_t channelId,
+        const std::string &joinToken, Whois::Clock::time_point accepted)
+    {
+        std::scoped_lock lock(serversLock_, collectionStateLock_);
+        const auto profile = servers_.find(server);
+        if(profile == servers_.end() || profile->name_ != server || !profile->desiredConnection_) return std::nullopt;
+        const auto client = profile->ircClient_.lock();
+        const auto record = std::ranges::find(profile->catalog_.channels_, channelId, &ChannelRecord::id_);
+        if(!client || record == profile->catalog_.channels_.end() || !record->desiredMembership_) return std::nullopt;
+        const auto key = std::make_pair(server, record->channel_);
+        const auto state = memberships_.find(key);
+        const auto topic = topics_.find(key);
+        if(state == memberships_.end() || state->second.state_ != MembershipInfo::Joined || topic == topics_.end() ||
+            joinToken.empty() || topic->second.joinToken_ != joinToken || topic->second.attempt_.empty() ||
+            !topic->second.membership_) return std::nullopt;
+        auto scope = std::make_shared<IrcClient::ControlScope>();
+        scope->channel_ = record->channel_; scope->attempt_ = topic->second.attempt_;
+        scope->membership_ = topic->second.membership_; scope->joinToken_ = joinToken; scope->accepted_ = accepted;
+        return ControlTarget{client, std::move(scope)};
+    }
+
+    bool User::currentChannelControl(const std::string &server, int64_t channelId, const IrcClient::ControlScope &scope)
+    {
+        if(!scope.current_) return false;
+        const auto target = channelControlTarget(server, channelId, scope.joinToken_, scope.accepted_);
+        return target && target->scope_->attempt_ == scope.attempt_ && target->scope_->membership_ == scope.membership_ &&
+            target->scope_->channel_ == scope.channel_;
     }
 
     std::optional<User::WhoisTarget> User::whoisTarget(const std::string &server, int64_t channelId,
@@ -681,7 +711,7 @@ namespace SudaGureum
             topic.current_ = false;
             ++topic.revision_;
         }
-        topic.attempt_.clear();
+        topic.attempt_.clear(); topic.joinToken_.clear();
         topic.membership_ = 0;
     }
 
@@ -1058,6 +1088,10 @@ namespace SudaGureum
         topic.attempt_ = args.attempt_;
         topic.membership_ = args.membership_;
         topic.rosterMembership_ = ++nextRosterMembership_;
+        std::array<uint8_t, 16> joinBytes;
+        if(fillSecureRandomBytes(joinBytes))
+            for(auto byte : joinBytes) topic.joinToken_ += std::format("{:02x}", byte);
+        else Log::instance().error("Cannot create a channel control join token.");
         sendStates_[{info->name_, channel}].feedback_.clear();
     }
 

@@ -162,7 +162,7 @@ def browser_case(executable, directory, certs, browser_channel):
             env = dict(os.environ, SUDA_TEST_USER=values["user_id"], SUDA_TEST_PASSWORD=PASSWORD)
             command_line = ["node", Path(__file__).with_suffix(".cjs"), browser_channel]
             with closing(Peer(irc, "#two")) as peer, subprocess.Popen(command_line,
-                                  env=env, stdout=subprocess.PIPE, text=True) as browser:
+                                  env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as browser:
                 try:
                     for command in browser.stdout:
                         if command.strip() == "initial topic":
@@ -171,6 +171,13 @@ def browser_case(executable, directory, certs, browser_channel):
                             set_topic(peer, "#two", "<strong>live & literal</strong>")
                         elif command.strip() == "clear topic":
                             set_topic(peer, "#two", "")
+                        elif command.strip() == "controls frames":
+                            import json
+                            ping(irc, conn, "Collector", "browser-controls-fence")
+                            with irc.changed:
+                                frames = [line for nick, line in irc.frames if nick == "Collector" and line.startswith("TOPIC ")]
+                            browser.stdin.write(json.dumps(frames) + "\n")
+                            browser.stdin.flush()
                     check(browser.wait(timeout=10) == 0, "Browser topic scenario failed")
                 finally:
                     if browser.poll() is None:
@@ -195,6 +202,11 @@ if __name__ == "__main__":
         directory = root / "changes"
         directory.mkdir()
         change_case(args.executable.resolve(), directory, root)
+        from topic_controls import run as control_case
+        for labels, auto_names in ((False, True), (True, True), (False, False)):
+            directory = root / ("controls-" + str(labels) + "-" + str(auto_names))
+            directory.mkdir()
+            control_case(args.executable.resolve(), directory, root, labels, auto_names)
         if args.browser_channel:
             directory = root / "browser"
             directory.mkdir()

@@ -117,7 +117,8 @@ class CommandIrc(SendingIrc):
                         self.send(conn, f":local PONG local :{value.lstrip(':')}\r\n".encode())
                     elif command == "PRIVMSG":
                         self.message_labels[value] = label
-                        if value.endswith((" :\x01ACTION refused action\x01", " :\x01ACTION   refused action\x01", " :/nick Alice", " :/nick APILiteral")):
+                        if value.endswith((" :\x01ACTION refused action\x01", " :\x01ACTION   refused action\x01",
+                                           " :\x01ACTION unicode\u2028refused action\u2029body\x01", " :/nick Alice", " :/nick APILiteral")):
                             self.send(conn, f"{tag}:local 404 {nick} #send :Action refused\r\n".encode())
                             continue
                         for other in list(self.connections):

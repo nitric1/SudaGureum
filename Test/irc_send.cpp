@@ -219,6 +219,35 @@ namespace SudaGureum
             std::cout << "PASS: targeted startup/retired controls, empty AWAY, mid-request nick and split label proof\n";
         }
 
+        static void queuedChannelControl(IrcClientPool &pool)
+        {
+            auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 995));
+            client->attempt_ = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");
+            auto socket = std::make_shared<ControlledSocket>(); client->attempt_->socket_ = socket;
+            client->attempt_->registered_ = true; client->closed_ = false; client->nickname_ = "Collector";
+            auto &channel = client->channels_["#send"]; channel.topicMembership_ = 1;
+            client->sendMessage(IrcMessage("PING", {"hold-channel"}));
+            auto scope = std::make_shared<IrcClient::ControlScope>();
+            scope->attempt_ = client->attempt_->echoScope_; scope->command_ = "TOPIC"; scope->argument_ = "old join";
+            scope->channel_ = "#send"; scope->membership_ = 1;
+            scope->accepted_ = Whois::Clock::now(); scope->valid_ = [] { return true; };
+            std::string state;
+            client->requestControl(scope, [&](std::string result) { state = result; });
+            channel.topicMembership_ = 2; // A new join, even with no ready roster.
+            socket->complete();
+            check(state == "stale" && socket->writes_ == 1, "Old-join topic reached IRC");
+            scope = std::make_shared<IrcClient::ControlScope>();
+            scope->attempt_ = client->attempt_->echoScope_; scope->command_ = "TOPIC"; scope->argument_ = "";
+            scope->channel_ = "#send"; scope->membership_ = 2;
+            scope->accepted_ = Whois::Clock::now(); scope->valid_ = [] { return true; };
+            client->requestControl(scope, [&](std::string result) { state = result; });
+            check(socket->write_ == "TOPIC #send :\r\n", "Topic clear lost its empty trailing parameter");
+            check(state == "stale", "A topic write fabricated confirmation");
+            client->procMessage(IrcMessage("Collector!u@h", "TOPIC", {"#send", ""}));
+            check(state == "confirmed", "A never-dispatched old scope blocked a fresh topic confirmation");
+            client->forceClose();
+        }
+
         static int run()
         {
             IrcClientPool pool;
@@ -226,6 +255,7 @@ namespace SudaGureum
             queuedControl(pool);
             controlBarrier(pool);
             controlAttribution(pool);
+            queuedChannelControl(pool);
             check(!Submission::validText("#send", "\x01" "ACTION body\x01") &&
                 Submission::validAction("#send", std::string(486, 'a')) &&
                 !Submission::validAction("#send", std::string(487, 'a')) &&

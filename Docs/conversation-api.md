@@ -568,3 +568,26 @@ target before it can be paired with ACK. An exact labeled own NICK remains autho
 Startup `AWAY :` is a clear just like parameterless AWAY. Confirmed own renames move both
 active AWAY recipient evidence and retired recipient records together, preserving safe
 set/clear confirmation while withholding ambiguous shared refusals.
+
+### Channel topic control
+
+The channel conversation state also publishes
+`controls:{"available":true,"join":"opaque-token"}`.
+The token changes for every confirmed own JOIN and is null while no live join is
+available. It is independent of roster readiness. It is an invalidation token,
+not authorization; use the authenticated session and selected view.
+
+```json
+{"type":"request","id":"topic-1","op":"channel.topic","params":{"server":"network-a","channel":"9007199254741011","generation":"view-1","join":"opaque-token","text":"A topic with spaces"}}
+```
+
+An explicit empty text clears the topic. The operation shares the connection's
+single interactive-control slot and eight-second deadline with Nick and Away.
+The result echoes server, channel, generation and join, plus the existing
+confirmed/refused/busy/stale/unavailable/unconfirmed state. An accepted write
+does not confirm a topic; display changes arrive on the normal authoritative
+topic stream. Stale join tokens cannot cross leave/rejoin even without a roster.
+No control becomes a chat submission, and reconnect never replays it.
+
+Composer command bodies preserve valid Unicode line and paragraph separators
+(U+2028 and U+2029), including when restoring an ACTION as editable `/me` input.

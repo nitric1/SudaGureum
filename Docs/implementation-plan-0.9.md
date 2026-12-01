@@ -34,7 +34,21 @@ Use a compact keyboard-operable menu beside WHOIS. Disable member actions when t
 
 **Accept S2.** Extend `Test/channel_topic.py`, `Test/irc_modes.py`, `Test/members_wss.py` and the Playwright roster fixture. Use two tabs, a renamed/reused nick, a self rejoin, an operator and a non-operator. Verify edit, cancel and empty topic on the wire, all four signed modes (including typed `/mode +o someone`), role fallback, invite accept/refuse, kick with/without reason, cancel and server denial. Hold an action across rename or rejoin and assert zero writes on stale scope. Interleave a plain 403/482 with an unrelated operation, a startup response and chat feedback. Confirm no false success, channel send failure or WHOIS completion. Repeat attribution with labels. Rerun part, roster, startup and WHOIS regressions.
 
-## S3. Durable one-to-one conversations (R8–R12)
+### Topic implementation
+
+The topic display now offers editing, cancellation and explicit clearing through
+the same authenticated dispatcher as `/topic`. Live join tokens are published
+independently of roster readiness and invalidated on leave, reconnect and rejoin.
+Only authoritative IRC topic events change the display. The existing bounded
+retired-control evidence and labeled-response proof remain in use.
+
+Windows x64 Release MSBuild and native transport checks passed. The controlled
+topic WSS cases passed for plain and labeled replies, refusal, empty text and
+old join tokens with and without a roster. Chrome passed two-tab topic edits,
+cancel, clear and composer entry. Existing composer, channel-part and submission
+regressions passed, including restored ACTION bodies containing U+2028/U+2029.
+
+## S3. Durable one-to-one conversations (R8-R12)
 
 ### Archive model and ownership
 

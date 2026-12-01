@@ -142,6 +142,19 @@ const fixture = async (command, ...args) => {
     await expect(status).toContainText('Action refused');
     const leadingFrames = await fixture('frames');
     assert.equal(leadingFrames.filter(line => line === 'PRIVMSG #send :\x01ACTION   refused action\x01').length, 2, 'Recovery stripped ACTION leading spaces');
+    const separatorBody = 'unicode\u2028refused action\u2029body';
+    const separatorId = await page.evaluate(async body => {
+      const form = document.getElementById('composer'), id = crypto.randomUUID().replaceAll('-', '');
+      await window.SudaLive.request('submission.action', {server: form.dataset.server, channel: form.elements.channel.value, id, text: body});
+      return id;
+    }, separatorBody);
+    await page.reload(); await expect(send).toBeEnabled();
+    await page.locator('[data-recover-id="' + separatorId + '"]').first().click();
+    await expect(draft).toHaveValue('/me ' + separatorBody); await send.click();
+    await expect(status).toContainText('Action refused');
+    const separatorFrames = await fixture('frames');
+    assert.equal(separatorFrames.filter(line => line === 'PRIVMSG #send :\x01ACTION ' + separatorBody + '\x01').length, 2,
+      'Recovered ACTION changed valid Unicode line or paragraph separators');
     const afterActions = await fixture('frames');
     for (const body of ['waves with echo', 'waves without echo', 'newer edit', 'lost reply'])
       assert.equal(afterActions.filter(line => line === 'PRIVMSG #send :\x01ACTION ' + body + '\x01').length, 1, 'ACTION replayed: ' + body);

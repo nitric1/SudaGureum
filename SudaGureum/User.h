@@ -116,6 +116,14 @@ namespace SudaGureum
         TopicInfo topicInfo(const std::string &serverName, const std::string &channel);
         using Roster = IrcClient::Roster;
         std::shared_ptr<const Roster> roster(const std::string &server, int64_t channelId);
+        struct ControlTarget
+        {
+            std::shared_ptr<IrcClient> client_;
+            std::shared_ptr<IrcClient::ControlScope> scope_;
+        };
+        std::optional<ControlTarget> channelControlTarget(const std::string &server, int64_t channelId,
+            const std::string &joinToken, Whois::Clock::time_point accepted);
+        bool currentChannelControl(const std::string &server, int64_t channelId, const IrcClient::ControlScope &scope);
         struct WhoisTarget
         {
             std::shared_ptr<IrcClient> client_;
@@ -135,6 +143,7 @@ namespace SudaGureum
             bool sendAvailable_;
             std::string feedback_;
             uint64_t sendRevision_;
+            std::string joinToken_;
         };
         ConversationState conversationState(const std::string &serverName, const std::string &channel);
 
@@ -195,7 +204,7 @@ namespace SudaGureum
         std::map<std::pair<std::string, std::string>, MembershipInfo> memberships_;
         struct TopicState : TopicInfo
         {
-            std::string attempt_;
+            std::string attempt_, joinToken_;
             uint64_t membership_ = 0, rosterMembership_ = 0;
         };
         std::map<std::pair<std::string, std::string>, TopicState> topics_;

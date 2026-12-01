@@ -60,6 +60,7 @@ namespace SudaGureum
             std::shared_ptr<IrcClient::ControlScope> scope_;
             SudaGureumRequest request_;
             std::string server_, generation_;
+            int64_t channelId_ = 0;
         };
         std::string controlResult(const ControlDelivery &delivery, const std::string &state) const;
         void interactiveControl(const SudaGureumRequest &request);

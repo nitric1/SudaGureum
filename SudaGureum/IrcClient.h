@@ -245,6 +245,8 @@ namespace SudaGureum
         struct ControlScope
         {
             std::string attempt_, command_, argument_;
+            std::string channel_, joinToken_;
+            uint64_t membership_ = 0;
             Whois::Clock::time_point accepted_;
             std::atomic<bool> current_{true};
             std::function<bool()> valid_;
@@ -341,7 +343,7 @@ namespace SudaGureum
         void handleWrite(const std::shared_ptr<Attempt> &attempt, const std::error_code &ec, size_t bytesTransferred);
         void handleCloseTimeout(const std::error_code &ec);
         void procMessage(const IrcMessage &message);
-        bool validControlScope(const std::shared_ptr<ControlScope> &scope) const;
+        bool validControlScope(const std::shared_ptr<ControlScope> &scope);
         void finishControl(const std::string &state);
         bool controlReply(const IrcMessage &message, const std::string &label);
         bool ambiguousControl(const ControlScope &scope, const std::string &recipient, bool untagged = false) const;

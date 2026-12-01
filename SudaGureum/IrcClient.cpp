@@ -157,9 +157,9 @@ namespace SudaGureum
         std::string controlLabel_, controlRecipient_;
         uint64_t controlSequence_ = 0;
         bool controlDispatched_ = false;
-        struct RetiredControl { std::string command_, target_, recipient_; };
+        struct RetiredControl { std::string command_, target_, recipient_, channel_; };
         std::vector<RetiredControl> retiredControls_;
-        bool controlOwnNick_ = false, controlAck_ = false;
+        bool controlOwnEvent_ = false, controlAck_ = false;
         IrcParser parser_;
         std::array<char, 65536> buffer_{};
         std::string echoScope_;
@@ -826,16 +826,25 @@ namespace SudaGureum
     bool IrcClient::validControl(const std::string &command, const std::string &argument)
     {
         if(command == "NICK") return Whois::validNickname(argument);
-        if(command != "AWAY" || argument.find_first_of(std::string("\0\r\n\x01", 4)) != std::string::npos) return false;
+        if((command != "AWAY" && command != "TOPIC") || argument.find_first_of(std::string("\0\r\n\x01", 4)) != std::string::npos) return false;
         try { decodeUtf8(argument); } catch(const std::exception &) { return false; }
-        return encodeMessage(IrcMessage("AWAY", argument.empty() ? std::vector<std::string>{} : std::vector<std::string>{argument})).size() + 2 <= 512;
+        return encodeMessage(IrcMessage(command, command == "AWAY" && argument.empty() ? std::vector<std::string>{} : std::vector<std::string>{argument})).size() + 2 <= 512;
     }
 
-    bool IrcClient::validControlScope(const std::shared_ptr<ControlScope> &scope) const
+    bool IrcClient::validControlScope(const std::shared_ptr<ControlScope> &scope)
     {
-        return scope && scope->current_ && !closed_ && !quitReady_ && attempt_ &&
-            attempt_->echoScope_ == scope->attempt_ && attempt_->registered_ && attempt_->expectedAccount_.empty() &&
-            attempt_->startupWritten_ == attempt_->startupCommands_.lines().size() && scope->valid_ && scope->valid_();
+        if(!scope || !scope->current_ || closed_ || quitReady_ || !attempt_ ||
+            attempt_->echoScope_ != scope->attempt_ || !attempt_->registered_ || !attempt_->expectedAccount_.empty() ||
+            attempt_->startupWritten_ != attempt_->startupCommands_.lines().size()) return false;
+        if(!scope->channel_.empty())
+        {
+            const auto channel = findChannel(scope->channel_);
+            if(channel == channels_.end() || !scope->membership_ || channel->second.topicMembership_ != scope->membership_ ||
+                std::ranges::any_of(departingChannels_, [this, &scope](const auto &name) { return sameChannel(name, scope->channel_); }))
+                return false;
+        }
+        try { return scope->valid_ && scope->valid_(); }
+        catch(const std::exception &) { return false; }
     }
 
     void IrcClient::finishControl(const std::string &state)
@@ -846,7 +855,7 @@ namespace SudaGureum
         {
             const auto &scope = *attempt_->control_;
             const auto target = scope.command_ == "AWAY" ? (scope.argument_.empty() ? "clear" : "set") : scope.argument_;
-            attempt_->retiredControls_.push_back({scope.command_, target, attempt_->controlRecipient_});
+            attempt_->retiredControls_.push_back({scope.command_, target, attempt_->controlRecipient_, scope.channel_});
         }
         const auto retired = attempt_->control_;
         {
@@ -860,6 +869,17 @@ namespace SudaGureum
 
     bool IrcClient::ambiguousControl(const ControlScope &scope, const std::string &recipient, bool untagged) const
     {
+        if(!scope.channel_.empty())
+        {
+            if(attempt_->retiredControls_.size() >= 32) return true;
+            if(attempt_->labelsEnabled_ && !untagged) return false;
+            if(std::ranges::any_of(attempt_->retiredControls_, [&](const auto &old)
+                { return old.command_ == scope.command_ && sameChannel(old.channel_, scope.channel_) &&
+                    old.target_ == scope.argument_ && sameChannel(old.recipient_, recipient); })) return true;
+            return std::ranges::any_of(attempt_->startupCommands_.lines(), [&](const auto &line)
+                { return boost::iequals(line.message.command_, scope.command_) && line.message.params_.size() >= 2 &&
+                    sameChannel(line.message.params_[0], scope.channel_) && line.message.params_[1] == scope.argument_; });
+        }
         const auto target = scope.command_ == "AWAY" ? (scope.argument_.empty() ? "clear" : "set") : scope.argument_;
         // Retired evidence is bounded and attempt-local. A different nickname target
         // remains usable; an indistinguishable retry is refused before writing.
@@ -886,7 +906,7 @@ namespace SudaGureum
         if(Whois::Clock::now() >= scope->accepted_ + std::chrono::seconds(8)) { callback("unconfirmed"); return; }
         auto attempt = attempt_;
         attempt->control_ = scope; attempt->controlCallback_ = std::move(callback);
-        attempt->controlDispatched_ = false; attempt->controlOwnNick_ = false; attempt->controlAck_ = false;
+        attempt->controlDispatched_ = false; attempt->controlOwnEvent_ = false; attempt->controlAck_ = false;
         attempt->controlLabel_ = attempt->labelsEnabled_ ?
             "control-" + attempt->echoScope_ + "-" + std::format("{:016x}", ++attempt->controlSequence_) : "";
         attempt->controlTimer_.expires_at(scope->accepted_ + std::chrono::seconds(8));
@@ -896,9 +916,11 @@ namespace SudaGureum
         });
         auto write = std::make_shared<PendingWrite>();
         write->attempt_ = attempt; write->control_ = scope;
+        const auto arguments = scope->command_ == "TOPIC" ? std::vector<std::string>{scope->channel_, scope->argument_} :
+            scope->command_ == "AWAY" && scope->argument_.empty() ? std::vector<std::string>{} : std::vector<std::string>{scope->argument_};
         write->line_ = (attempt->controlLabel_.empty() ? "" : "@label=" + attempt->controlLabel_ + " ") +
-            encodeMessage(IrcMessage(scope->command_, scope->command_ == "AWAY" && scope->argument_.empty() ?
-                std::vector<std::string>{} : std::vector<std::string>{scope->argument_})) + "\r\n";
+            encodeMessage(IrcMessage(scope->command_, arguments)) + "\r\n";
+        if(write->line_.size() > 512) { finishControl("refused"); return; }
         {
             std::lock_guard<std::mutex> lock(bufferWriteLock_);
             bufferToWrite_.push_back(std::move(write));
@@ -910,11 +932,12 @@ namespace SudaGureum
     {
         auto scope = attempt_->control_;
         const bool privateLabel = label.starts_with("control-");
+        const bool authoritativeEvent = message.command_ == "NICK" || message.command_ == "TOPIC";
         if(!scope || !attempt_->controlDispatched_)
-            return privateLabel && message.command_ != "NICK";
-        if(!validControlScope(scope)) { finishControl("stale"); return privateLabel && message.command_ != "NICK"; }
+            return privateLabel && !authoritativeEvent;
+        if(!validControlScope(scope)) { finishControl("stale"); return privateLabel && !authoritativeEvent; }
         if(Whois::Clock::now() >= scope->accepted_ + std::chrono::seconds(8))
-        { finishControl("unconfirmed"); return privateLabel && message.command_ != "NICK"; }
+        { finishControl("unconfirmed"); return privateLabel && !authoritativeEvent; }
         const auto &args = message.params_;
         const bool labeled = !label.empty() && label == attempt_->controlLabel_;
         const bool unique = !ambiguousControl(*scope, attempt_->controlRecipient_, true);
@@ -922,19 +945,21 @@ namespace SudaGureum
         if(labeled && message.command_ == "ACK")
         {
             attempt_->controlAck_ = true;
-            if(attempt_->controlOwnNick_) finishControl("confirmed");
+            if(attempt_->controlOwnEvent_) finishControl("confirmed");
             return true;
         }
         const bool ownNick = scope->command_ == "NICK" && message.command_ == "NICK" && args.size() == 1 &&
             isMyPrefix(message.prefix_) && args[0] == scope->argument_ &&
             sameChannel(getNicknameFromPrefix(message.prefix_), attempt_->controlRecipient_);
-        if(ownNick && (labeled || (label.empty() && unique)))
+        const bool ownTopic = scope->command_ == "TOPIC" && message.command_ == "TOPIC" && args.size() == 2 &&
+            isMyPrefix(message.prefix_) && sameChannel(args[0], scope->channel_) && args[1] == scope->argument_;
+        if((ownNick || ownTopic) && (labeled || (label.empty() && unique)))
         {
-            attempt_->controlOwnNick_ = true;
+            attempt_->controlOwnEvent_ = true;
             if(labeled || plain || attempt_->controlAck_) finishControl("confirmed");
             return false; // Always retain the authoritative identity/roster event.
         }
-        if(!labeled && !plain) return privateLabel && message.command_ != "NICK";
+        if(!labeled && !plain) return privateLabel && !authoritativeEvent;
         const bool recipient = !args.empty() && sameChannel(args[0], nickname_);
         const bool sharedAwayErrorUnique = !std::ranges::any_of(attempt_->retiredControls_, [&](const auto &old)
             { return old.command_ == "AWAY" && sameChannel(old.recipient_, attempt_->controlRecipient_); }) &&
@@ -953,12 +978,31 @@ namespace SudaGureum
             if(message.command_ == "461" && args.size() >= 3 && args[1] == "AWAY" && (labeled || sharedAwayErrorUnique))
             { finishControl("refused"); return true; }
         }
-        if(labeled && recipient && message.command_.size() == 3 && message.command_[0] >= '4' && message.command_[0] <= '5')
+        if(scope->command_ == "TOPIC")
+        {
+            if(message.command_ == "TOPIC" && args.size() == 2 && isMyPrefix(message.prefix_) &&
+                sameChannel(args[0], scope->channel_) && args[1] == scope->argument_)
+            { finishControl("confirmed"); return false; }
+            // Channel-only numerics also answer startup commands and chat. A
+            // label establishes ownership; plain evidence needs a unique owner.
+            const bool startupTarget = std::ranges::any_of(attempt_->startupCommands_.lines(), [&](const auto &line)
+                { return std::ranges::any_of(line.message.params_, [&](const auto &value) { return sameChannel(value, scope->channel_); }); });
+            const bool sendOverlap = (awaitingResponse_ && sameChannel(awaitingResponse_->target_, scope->channel_)) ||
+                (activeWrite_ && activeWrite_->callback_ && sameChannel(activeWrite_->target_, scope->channel_));
+            const bool retiredTarget = attempt_->retiredControls_.size() >= 32 ||
+                std::ranges::any_of(attempt_->retiredControls_, [&](const auto &old) { return sameChannel(old.channel_, scope->channel_); });
+            if((message.command_ == "403" || message.command_ == "442" || message.command_ == "482") &&
+                recipient && args.size() >= 3 && sameChannel(args[1], scope->channel_) &&
+                (labeled || (!startupTarget && !sendOverlap && !retiredTarget)))
+            { finishControl("refused"); return true; }
+        }
+        if(labeled && recipient && message.command_.size() == 3 && message.command_[0] >= '4' && message.command_[0] <= '5' &&
+            (scope->channel_.empty() || (args.size() >= 3 && (sameChannel(args[1], scope->channel_) || args[1] == scope->command_))))
         { finishControl("refused"); return true; }
         if(message.command_ == "FAIL" && args.size() >= 3 && args[0] == scope->command_ &&
             (labeled || (plain && scope->command_ == "AWAY" && sharedAwayErrorUnique)))
         { finishControl("refused"); return true; }
-        return privateLabel && message.command_ != "NICK";
+        return privateLabel && !authoritativeEvent;
     }
 
     void IrcClient::submitChannelMessage(std::string target, std::string message, SubmissionStartCallback started,
@@ -1798,7 +1842,7 @@ namespace SudaGureum
                 if(auto found = attempt_->responseBatches_.find(id.substr(1)); found != attempt_->responseBatches_.end())
                 {
                     if(awaitingResponse_ && awaitingResponse_->barrier_ == found->second) finishResponseWindow(false);
-                    if(attempt_->control_ && attempt_->controlLabel_ == found->second && attempt_->controlOwnNick_)
+                    if(attempt_->control_ && attempt_->controlLabel_ == found->second && attempt_->controlOwnEvent_)
                         finishControl(!validControlScope(attempt_->control_) ? "stale" :
                             Whois::Clock::now() >= attempt_->control_->accepted_ + std::chrono::seconds(8) ? "unconfirmed" : "confirmed");
                     attempt_->responseBatches_.erase(found);

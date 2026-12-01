@@ -12,6 +12,14 @@
     <h3>Topic</h3>
     <p id="topic-status" role="status">{{topic_status}}</p>
     <p id="topic-text"{{^has_topic}} hidden{{/has_topic}}>{{topic_text}}</p>
+    <button id="topic-edit" type="button" disabled>Edit topic</button>
+    <form id="topic-editor" hidden>
+      <p><label>Topic text <input id="topic-draft" autocomplete="off"></label></p>
+      <button id="topic-save" type="submit">Save topic</button>
+      <button id="topic-clear" type="button">Clear topic</button>
+      <button id="topic-cancel" type="button">Cancel topic edit</button>
+    </form>
+    <p id="topic-feedback" role="status"></p>
   </section>
   <section id="channel-members" aria-label="Channel members" data-state="unavailable" data-membership="0" data-revision="0">
     <h3>Members <span id="members-count"></span></h3>
@@ -55,7 +63,7 @@
       </div>
       <p id="nickname-completion-help" class="visually-hidden">Tab completes a nickname. For multiple matches, use Up and Down to choose and Enter to confirm. Escape dismisses; Tab leaves the choices.</p>
       <p id="nickname-completion-status" role="status" class="visually-hidden"></p>
-      <p>Commands: /nick NewNick; /away [reason] sets or clears away; /me text sends an action. Start with // to send a literal slash.</p>
+      <p>Commands: /nick NewNick; /away [reason] sets or clears away; /me text sends an action; /topic [text] shows or sets the topic. Start with // to send a literal slash.</p>
       <button id="send" type="submit" disabled>Send</button>
       <p id="send-availability" role="status">Checking channel availability…</p>
       <p id="channel-feedback" role="status"></p>

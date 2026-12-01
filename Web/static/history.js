@@ -46,12 +46,19 @@
   const storageKey = 'SudaGureumDraft:' + form.dataset.scope;
   let pending = null, lastAttempt = null, revision = 0, stopped = false, available = false, posting = false;
   let selection = null, serverReady = false, controlPosting = false;
+  let channelControlJoin = null, knownTopic = null;
   const parseComposer = text => {
     if (!text.startsWith('/')) return {operation: 'submission.send', payload: text};
     if (text.startsWith('//')) return {operation: 'submission.send', payload: text.slice(1)};
-    const match = /^\/([^ ]+)(?: (.*))?$/.exec(text);
+    const match = /^\/([^ ]+)(?: ([\s\S]*))?$/.exec(text);
     if (!match) throw new Error('Enter a supported command or use // for a literal slash.');
     const command = match[1].replace(/[A-Z]/g, c => c.toLowerCase()), argument = match[2] || '';
+    if (command === 'topic') {
+      if (!argument) return {operation: 'topic.local'};
+      if (/[\0\r\n\x01]/.test(argument) || new TextEncoder().encode('TOPIC ' + form.dataset.target + ' :' + argument + '\r\n').length > 512)
+        throw new Error('Enter a topic within the IRC byte limit, without protocol or CTCP delimiters.');
+      return {operation: 'channel.topic', text: argument};
+    }
     if (command === 'me') return {operation: 'submission.action', payload: argument};
     if (command === 'away') {
       if (/[\0\r\n\x01]/.test(argument) || new TextEncoder().encode(argument).length > 504)
@@ -106,7 +113,11 @@
   } catch (_) {}
   const updateSend = () => {
     const control = /^\/(?:nick|away)(?: |$)/i.test(draft.value);
-    send.disabled = stopped || controlPosting || !!pending || (control ? !serverReady || !selection : !available);
+    const localTopic = /^\/topic *$/i.test(draft.value), channelControl = /^\/topic(?: |$)/i.test(draft.value);
+    send.disabled = stopped || controlPosting || !!pending || (localTopic ? false : channelControl ? !channelControlJoin || !selection :
+      control ? !serverReady || !selection : !available);
+    document.dispatchEvent(new CustomEvent('sudagureum:channel-controls'));
+
   };
   document.addEventListener('sudagureum:account', event => {
     serverReady = event.detail.state.servers.some(server => server.key === form.dataset.server && server.connection.state === 'connected');
@@ -250,12 +261,48 @@
     }
   };
   checkSubmission.onclick = () => { lookupFailures = 0; lookupPending(); };
+  const requestChannelControl = async (operation, arguments_) => {
+    if (stopped || controlPosting || pending || !selection || !channelControlJoin)
+      throw new Error('This live channel is unavailable. Keep your text.');
+    const generation = selection, join = channelControlJoin;
+    controlPosting = true; updateSend();
+    try {
+      const result = await window.SudaLive.request(operation, {server: form.dataset.server, channel, generation, join, ...arguments_});
+      if (stopped || selection !== generation || channelControlJoin !== join || result.server !== form.dataset.server ||
+          result.channel !== channel || result.generation !== generation || result.join !== join) return null;
+      return result;
+    } finally { controlPosting = false; updateSend(); }
+  };
+  window.SudaChannelControls = Object.freeze({
+    get binding() { return !stopped && selection && channelControlJoin ? {server: form.dataset.server, channel, generation: selection, join: channelControlJoin} : null; },
+    get busy() { return controlPosting || !!pending; },
+    get topic() { return knownTopic; },
+    request: requestChannelControl
+  });
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (pending || stopped || controlPosting) return;
     let parsed;
     try { parsed = parseComposer(draft.value); }
     catch (error) { show(error.message); return; }
+    if (parsed.operation === 'topic.local') {
+      show(knownTopic === null ? 'No topic has been received from IRC.' : knownTopic || 'No topic is set.');
+      return;
+    }
+    if (parsed.operation === 'channel.topic') {
+      const attempt = {text: draft.value, revision};
+      show('Waiting for IRC confirmation…');
+      try {
+        const result = await requestChannelControl(parsed.operation, {text: parsed.text});
+        if (!result) return;
+        if (result.state === 'confirmed') {
+          if (revision === attempt.revision && draft.value === attempt.text) draft.value = '';
+          show('IRC confirmed the topic.');
+        } else show(result.state === 'refused' ? 'IRC refused the topic. Keep your draft.' : 'Topic unconfirmed. Keep your draft; it will not be replayed.');
+      } catch (error) { if (!stopped) show(error.message); }
+      finally { save(); updateSend(); }
+      return;
+    }
     if (parsed.operation.startsWith('irc.')) {
       if (!serverReady || !selection) return;
       const attempt = {text: draft.value, revision}, generation = selection;
@@ -337,6 +384,8 @@
     selection = result.generation;
     const followAtApply = following && atLiveEnd(), position = followAtApply ? null : capturePosition();
     const state = result.state;
+    channelControlJoin = state.controls?.available && typeof state.controls.join === 'string' ? state.controls.join : null;
+    knownTopic = state.topic.text;
     if (result.history === 'recent') {
       // A vanished boundary explicitly replaces recent history; an older HTTPS passage stays readable.
       if (!earlier) { table.tBodies[0].replaceChildren(); rows.clear(); }
@@ -397,7 +446,7 @@
   document.addEventListener('sudagureum:disconnected', () => {
     beginRecovery();
     if (controlPosting) show('Command unconfirmed. Keep your draft; it will not be replayed.');
-    available = false; serverReady = false; selection = null; updateSend(); liveCaughtUp = false;
+    available = false; serverReady = false; selection = null; channelControlJoin = null; updateSend(); liveCaughtUp = false;
     availability.textContent = 'Connection status unavailable. Your draft remains editable.';
     if (pending) show(unknown + '. The submitted text is retained.');
   });
@@ -769,4 +818,53 @@
   document.addEventListener('sudagureum:transport', event => { if (event.detail.startsWith('Session expired')) clear(); });
   window.addEventListener('pagehide', clear);
   document.querySelectorAll('form[action="/logout"]').forEach(form => form.addEventListener('submit', clear));
+})();
+
+// Topic editing uses the same live-join dispatcher as composer channel commands.
+(() => {
+  const edit = document.getElementById('topic-edit'), form = document.getElementById('topic-editor');
+  if (!edit || !form || !window.SudaChannelControls) return;
+  const input = document.getElementById('topic-draft'), status = document.getElementById('topic-feedback');
+  const save = document.getElementById('topic-save'), clear = document.getElementById('topic-clear'), cancel = document.getElementById('topic-cancel');
+  let binding = null, revision = 0;
+  const same = (a, b) => a && b && ['server', 'channel', 'generation', 'join'].every(key => a[key] === b[key]);
+  const close = () => { form.hidden = true; binding = null; };
+  const update = () => {
+    const controls = window.SudaChannelControls, current = controls.binding;
+    edit.disabled = !current || controls.busy;
+    save.disabled = clear.disabled = cancel.disabled = !current || controls.busy;
+    if (binding && !same(binding, current)) { close(); status.textContent = 'The live channel changed. Open the topic editor again.'; }
+  };
+  edit.addEventListener('click', () => {
+    const current = window.SudaChannelControls.binding;
+    if (!current || window.SudaChannelControls.busy) return;
+    binding = current; ++revision;
+    input.value = window.SudaChannelControls.topic ?? '';
+    form.hidden = false; status.textContent = ''; input.focus(); update();
+  });
+  input.addEventListener('input', () => { ++revision; });
+  cancel.addEventListener('click', close);
+  const submit = async text => {
+    if (!same(binding, window.SudaChannelControls.binding) || window.SudaChannelControls.busy) return;
+    const selected = binding, submittedRevision = revision;
+    status.textContent = 'Waiting for IRC topic confirmation…';
+    try {
+      const result = await window.SudaChannelControls.request('channel.topic', {text});
+      if (!result || !same(selected, window.SudaChannelControls.binding)) return;
+      if (result.state === 'confirmed') {
+        status.textContent = 'IRC confirmed the topic.';
+        if (revision === submittedRevision) close();
+      } else status.textContent = result.state === 'refused' ? 'IRC refused the topic. Your text remains editable.' :
+        'Topic unconfirmed. Your text remains editable; it will not be replayed.';
+    } catch (error) {
+      if (same(selected, window.SudaChannelControls.binding)) status.textContent = error.code ? error.message :
+        'Topic unconfirmed. Your text remains editable; it will not be replayed.';
+    } finally { update(); }
+  };
+  form.addEventListener('submit', event => { event.preventDefault(); submit(input.value); });
+  clear.addEventListener('click', () => { input.value = ''; ++revision; submit(''); });
+  for (const name of ['channel-controls', 'disconnected', 'conversation-scope'])
+    document.addEventListener('sudagureum:' + name, update);
+  window.addEventListener('pagehide', close);
+  update();
 })();
