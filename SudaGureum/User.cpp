@@ -822,6 +822,34 @@ namespace SudaGureum
         return record;
     }
 
+    void User::ensurePeer(const std::string &serverName, std::string nickname, IrcClient::PeerAvailability scope,
+        std::function<bool()> authorized, PeerEnsureCallback completed)
+    {
+        std::shared_ptr<IrcClient> client;
+        {
+            std::lock_guard<std::mutex> lock(serversLock_);
+            const auto server = servers_.find(serverName);
+            if(server != servers_.end() && server->name_ == serverName && server->desiredConnection_)
+                client = server->ircClient_.lock();
+        }
+        if(!client) { completed(std::nullopt, "unavailable"); return; }
+        client->dispatch([self = shared_from_this(), serverName, nickname = std::move(nickname), scope = std::move(scope),
+            authorized = std::move(authorized), completed = std::move(completed)](IrcClient &irc)
+        {
+            try
+            {
+                const auto owner = self->serverInfo(&irc);
+                if(!owner || owner->name_ != serverName || !owner->desiredConnection_ || !authorized || !authorized() ||
+                    !irc.currentPeerScope(scope, nickname))
+                { completed(std::nullopt, "stale_scope"); return; }
+                const auto address = PeerAddress::from(nickname, scope.caseMapping_);
+                if(!address) { completed(std::nullopt, "invalid_content"); return; }
+                completed(self->archive_.ensurePeer(serverName, *address), nullptr);
+            }
+            catch(const std::exception &) { completed(std::nullopt, "unavailable"); }
+        });
+    }
+
     void User::publishChannelConversation(const std::string &serverName, const std::string &channel)
     {
         int64_t conversationId = 0;

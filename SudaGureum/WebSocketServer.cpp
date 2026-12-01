@@ -136,6 +136,7 @@ namespace SudaGureum
     {
         if(stopped_ || closing_) return;
         closing_ = true;
+        *selectionCurrent_ = false;
         clearControl();
         std::vector<uint8_t> data = payload;
         if(data.empty()) data = {uint8_t(code >> 8), uint8_t(code)};
@@ -145,13 +146,13 @@ namespace SudaGureum
         closeTimer_.async_wait([self = shared_from_this()](const auto &ec) { if(!ec) self->stop(); });
     }
 
-    void WebSocketConnection::queue(WebSocketFrameOpcode opcode, std::vector<uint8_t> payload, std::optional<MembersScope> members, std::shared_ptr<WhoisDelivery> whois, std::shared_ptr<ControlDelivery> interactive)
+    void WebSocketConnection::queue(WebSocketFrameOpcode opcode, std::vector<uint8_t> payload, std::optional<MembersScope> members, std::shared_ptr<WhoisDelivery> whois, std::shared_ptr<ControlDelivery> interactive, std::shared_ptr<PeerEnsureDelivery> peer)
     {
         if(stopped_ || revoked_) return;
         auto frame = encodeFrame(opcode, payload);
         if(writing_ && (pendingBytes_ > MaxPendingBytes || frame.size() > MaxPendingBytes - pendingBytes_)) { stop(); return; }
         pendingBytes_ += frame.size();
-        output_.push_back({std::move(frame), std::move(members), std::move(whois), std::move(interactive)});
+        output_.push_back({std::move(frame), std::move(members), std::move(whois), std::move(interactive), std::move(peer)});
         writeNext();
     }
 
@@ -184,6 +185,18 @@ namespace SudaGureum
                 pendingBytes_ += output_.front().frame_.size();
             }
             if(interactiveControl_ == scope) interactiveControl_.reset();
+        }
+        if(output_.front().peer_ && !currentPeerEnsure(output_.front().peer_))
+        {
+            const auto delivery = output_.front().peer_;
+            rapidjson::StringBuffer buffer;
+            rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+            json.StartObject(); json.Key("type"); json.String("error"); json.Key("id"); json.String(*delivery->request_.id_);
+            json.Key("error"); json.StartObject(); json.Key("code"); json.String("stale_scope"); json.EndObject(); json.EndObject();
+            pendingBytes_ -= output_.front().frame_.size();
+            output_.front().frame_ = encodeFrame(WebSocketFrameOpcode::Text, {buffer.GetString(), buffer.GetString() + buffer.GetSize()});
+            output_.front().peer_.reset();
+            pendingBytes_ += output_.front().frame_.size();
         }
         if(output_.front().whois_ && whoisFailure(output_.front().whois_))
         {
@@ -252,6 +265,12 @@ namespace SudaGureum
     void WebSocketConnection::dispatch(const SudaGureumRequest &request)
     {
         if(closing_ || !validSession()) return;
+        if(request.valid_ && request.operation_ == "peer.ensure")
+        {
+            try { peerEnsureRequest(request); }
+            catch(const std::exception &) { error(request, "unavailable"); }
+            return;
+        }
         if(request.valid_ && (request.operation_ == "irc.nick" || request.operation_ == "irc.away" || request.operation_ == "channel.topic" ||
             request.operation_ == "channel.role" || request.operation_ == "channel.invite" || request.operation_ == "channel.kick"))
         {
@@ -745,6 +764,69 @@ namespace SudaGureum
         });
     }
 
+    bool WebSocketConnection::currentPeerEnsure(const std::shared_ptr<PeerEnsureDelivery> &delivery)
+    {
+        if(!delivery || !delivery->current_ || !*delivery->current_ || delivery->current_ != selectionCurrent_ ||
+            stopped_ || closing_ || delivery->subscription_ != subscription_ || delivery->server_ != server_ ||
+            delivery->generation_ != generation_ || !conversationObserver_) return false;
+        const auto client = delivery->client_.lock();
+        const auto owner = client && user_ ? user_->serverInfo(client.get()) : std::nullopt;
+        return owner && owner->name_ == server_ && owner->desiredConnection_ &&
+            client->peerAvailability() == delivery->availability_;
+    }
+
+    void WebSocketConnection::peerEnsureRequest(const SudaGureumRequest &request)
+    {
+        rapidjson::Document envelope;
+        if(request.parameters_.empty() || envelope.Parse<rapidjson::kParseIterativeFlag>(request.parameters_.c_str()).HasParseError())
+        { error(request, "invalid_request"); return; }
+        const auto &params = envelope["params"];
+        std::set<std::string> fields;
+        for(auto member = params.MemberBegin(); member != params.MemberEnd(); ++member)
+            if(!fields.emplace(member->name.GetString(), member->name.GetStringLength()).second || !member->value.IsString())
+            { error(request, "invalid_request"); return; }
+        if(fields != std::set<std::string>{"server", "generation", "nickname"})
+        { error(request, "invalid_request"); return; }
+        auto value = [&](const char *key) { return std::string(params[key].GetString(), params[key].GetStringLength()); };
+        if(!conversationObserver_ || value("server") != server_ || value("generation") != generation_)
+        { error(request, "stale_scope"); return; }
+        const auto nickname = value("nickname");
+        if(!Whois::validNickname(nickname)) { error(request, "invalid_content"); return; }
+        const auto servers = user_->servers();
+        const auto server = servers.find(server_);
+        const auto client = server == servers.end() ? nullptr : server->ircClient_.lock();
+        const auto availability = client ? client->peerAvailability() : IrcClient::PeerAvailability{};
+        if(!client || !server->desiredConnection_ || !availability.ready_) { error(request, "unavailable"); return; }
+        auto delivery = std::make_shared<PeerEnsureDelivery>();
+        delivery->request_ = request; delivery->request_.parameters_.clear();
+        delivery->client_ = client; delivery->availability_ = availability; delivery->current_ = selectionCurrent_;
+        delivery->subscription_ = subscription_; delivery->server_ = server_; delivery->generation_ = generation_;
+        const auto session = session_;
+        const auto current = selectionCurrent_;
+        const std::weak_ptr<WebSocketConnection> weak = shared_from_this();
+        auto authorized = [session, current]
+        {
+            const auto owner = UserSessions::instance().get(session.sessionKey_);
+            return *current && owner && owner->userId_ == session.userId_;
+        };
+        user_->ensurePeer(server_, nickname, availability, std::move(authorized),
+            [weak, delivery](std::optional<ConversationRecord> record, const char *failure)
+        {
+            if(auto self = weak.lock()) asio::post(self->strand_, [self, delivery, record = std::move(record), failure]
+            {
+                if(!self->validSession() || self->closing_) return;
+                if(!self->currentPeerEnsure(delivery)) { self->error(delivery->request_, "stale_scope"); return; }
+                if(failure || !record) { self->error(delivery->request_, failure ? failure : "unavailable"); return; }
+                rapidjson::StringBuffer buffer;
+                rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+                json.StartObject(); json.Key("server"); json.String(record->serverName_);
+                json.Key("conversation"); json.String(std::to_string(record->id_));
+                json.Key("kind"); json.String("peer"); json.Key("target"); json.String(record->target_); json.EndObject();
+                self->result(delivery->request_, {buffer.GetString(), buffer.GetSize()}, std::nullopt, {}, {}, delivery);
+            });
+        });
+    }
+
     void WebSocketConnection::submissionRequest(const SudaGureumRequest &request)
     {
         rapidjson::Document envelope;
@@ -849,6 +931,7 @@ namespace SudaGureum
 
     void WebSocketConnection::clearConversation()
     {
+        *selectionCurrent_ = false;
         ++subscription_;
         clearControl();
         clearWhois();
@@ -858,7 +941,7 @@ namespace SudaGureum
         dirty_ = false;
     }
 
-    void WebSocketConnection::result(const SudaGureumRequest &request, const std::string &data, std::optional<MembersScope> members, std::shared_ptr<WhoisDelivery> whois, std::shared_ptr<ControlDelivery> interactive)
+    void WebSocketConnection::result(const SudaGureumRequest &request, const std::string &data, std::optional<MembersScope> members, std::shared_ptr<WhoisDelivery> whois, std::shared_ptr<ControlDelivery> interactive, std::shared_ptr<PeerEnsureDelivery> peer)
     {
         rapidjson::StringBuffer buffer;
         rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
@@ -866,7 +949,7 @@ namespace SudaGureum
         json.Key("data"); json.RawValue(data.data(), data.size(), rapidjson::kObjectType); json.EndObject();
         if(whois && buffer.GetSize() > Whois::MaxBytes) { clearWhois(); error(request, "whois_overflow"); return; }
         if(members && buffer.GetSize() > 16 * 1024) { releaseMembersCursor(); error(request, "unavailable"); return; }
-        if(validSession()) queue(WebSocketFrameOpcode::Text, {buffer.GetString(), buffer.GetString() + buffer.GetSize()}, std::move(members), std::move(whois), std::move(interactive));
+        if(validSession()) queue(WebSocketFrameOpcode::Text, {buffer.GetString(), buffer.GetString() + buffer.GetSize()}, std::move(members), std::move(whois), std::move(interactive), std::move(peer));
     }
 
     void WebSocketConnection::openConversation(const SudaGureumRequest &request)
@@ -937,6 +1020,7 @@ namespace SudaGureum
             mode = reset.empty() ? "resumed" : "fresh_state";
         }
         clearConversation();
+        selectionCurrent_ = std::make_shared<std::atomic<bool>>(true);
         user_ = std::move(user); server_ = requestedServer; channel_ = channel->target_;
         conversationId_ = id; conversationKind_ = channel->kind_;
         channelId_ = conversationKind_ == ConversationKind::Channel ? id : 0; generation_ = value("generation"); messageId_ = 0;

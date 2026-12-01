@@ -12,6 +12,7 @@ Use the signed-in account catalog to find a conversation, follow its history, ac
 | conversation.read | Acknowledge its displayed read position. |
 | submission.send / submission.action / submission.get | Send plain text or an action, or recover a durable submission. |
 | irc.nick / irc.away | Change the selected server connection's nickname or away status. |
+| peer.ensure | Find or create a private conversation by nickname on the selected server. |
 | mentions.since | Read bounded mention recovery pages. |
 | members.open / members.page | Read one consistent live roster, including member tokens and optional role prefixes. |
 | members.whois | Explicitly request private structured identity for one current member token. |
@@ -590,6 +591,31 @@ Persist the account, server, kind, conversation ID, submission ID and original i
 ```
 
 An absent, failed or unknown attempt keeps the text available for explicit editing. For an action, restore the original `/me` input. For a plain payload starting with a slash, escape it as literal composer text. Lookup never retransmits the message.
+
+## Open a peer by nickname
+
+From an active selected conversation on a ready server, `/query Alice` opens the private history or creates an empty one. An independent client makes the same request after a successful `conversation.open`. Use the selected view's server and generation, and one validated nickname:
+
+```json
+{"type":"request","id":"query-alice","op":"peer.ensure","params":{"server":"network-a","generation":"view-1","nickname":"Alice"}}
+```
+
+```json
+{
+  "type": "result",
+  "id": "query-alice",
+  "data": {
+    "server": "network-a",
+    "conversation": "9007199254741013",
+    "kind": "peer",
+    "target": "Alice"
+  }
+}
+```
+
+Correlate by request ID. The result has exactly `server`, `conversation`, `kind` and `target`. Keep the request generation locally and check that the same selection and socket are still current before navigating. Use the returned ID in HTTPS history or issue `conversation.open` with a fresh generation. Ensure alone neither selects a new WSS conversation nor sends any IRC line. Repeated opens and an incoming first message for the same address resolve to one history.
+
+Wrong or duplicate fields give `invalid_request`, invalid nickname syntax gives `invalid_content`, and a replaced selection gives `stale_scope`. An unavailable server or store can give `unavailable`. Reopening a saved list entry by ID also works while the server is stopped.
 
 ## Transport and lifecycle
 

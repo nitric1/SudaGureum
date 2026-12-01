@@ -816,6 +816,17 @@ CREATE TRIGGER GapBoundaryUpdated BEFORE UPDATE OF conversationId,afterMessageId
         return result;
     }
 
+    std::pair<ConversationRecord, bool> ArchiveDB::ensurePeer(const std::string &userId,
+        const std::string &serverName, const PeerAddress &address)
+    {
+        std::lock_guard<std::mutex> lock(lock_);
+        SQLite::Transaction transaction(db_, SQLite::TransactionBehavior::IMMEDIATE);
+        auto result = ensurePeerInTransaction(userId, serverName, address);
+        transaction.commit();
+        if(result.second) ++unreadRevision_;
+        return result;
+    }
+
     std::optional<ConversationRecord> ArchiveDB::peerConversation(const std::string &userId,
         const std::string &serverName, const PeerAddress &address)
     {

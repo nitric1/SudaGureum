@@ -70,6 +70,11 @@
       if (!parts || /[\0\r\n\x01]/.test(parts[2] || '')) throw new Error('Enter one current nickname and an optional kick reason.');
       return {operation: 'channel.kick', ...memberForCommand(parts[1]), reason: parts[2] || ''};
     }
+    if (command === 'query') {
+      const names = argument.split(' ').filter(Boolean);
+      if (names.length !== 1 || !validNick(names[0])) throw new Error('Enter one valid destination nickname.');
+      return {operation: 'peer.query', nickname: names[0]};
+    }
     if (command === 'topic') {
       if (!argument) return {operation: 'topic.local'};
       if (/[\0\r\n\x01]/.test(argument) || new TextEncoder().encode('TOPIC ' + form.dataset.target + ' :' + argument + '\r\n').length > 512)
@@ -143,10 +148,12 @@
     }
   } catch (_) {}
   const updateSend = () => {
-    const control = /^\/(?:nick|away)(?: |$)/i.test(draft.value);
+    const control = /^\/(?:nick|away|query)(?: |$)/i.test(draft.value);
     const localTopic = /^\/topic *$/i.test(draft.value), channelControl = /^\/(?:topic|mode|invite|kick)(?: |$)/i.test(draft.value);
     send.disabled = stopped || controlPosting || !!pending || (localTopic ? kind !== 'channel' : channelControl ? !channelControlJoin || !selection :
       control ? !serverReady || !selection : !available);
+    const peerOpen = document.getElementById('peer-open');
+    if (peerOpen) peerOpen.disabled = stopped || controlPosting || !!pending || !serverReady || !selection;
     document.dispatchEvent(new CustomEvent('sudagureum:channel-controls'));
 
   };
@@ -318,12 +325,58 @@
     get topic() { return knownTopic; },
     request: requestChannelControl
   });
+  const ensurePeer = async binding => {
+    if (stopped || controlPosting || pending || !serverReady || !selection)
+      throw new Error('The selected server is unavailable. Keep your text.');
+    if (binding.member || !validNick(binding.nickname)) throw new Error('Enter one valid destination nickname.');
+    const generation = selection;
+    controlPosting = true; updateSend();
+    try {
+      const peer = await window.SudaLive.request('peer.ensure', {server: form.dataset.server, generation, nickname: binding.nickname});
+      if (stopped || !serverReady || selection !== generation)
+        throw new Error('The selection changed. Open the private conversation again.');
+      if (peer.server !== form.dataset.server || peer.kind !== 'peer' || typeof peer.conversation !== 'string' || !/^[1-9][0-9]*$/.test(peer.conversation) || !validNick(peer.target))
+        throw new Error('The private destination could not be confirmed. Keep your text.');
+      return peer;
+    } finally { controlPosting = false; updateSend(); }
+  };
+  window.SudaPeers = Object.freeze({
+    get busy() { return stopped || controlPosting || !!pending || !selection || !serverReady; },
+    async open(binding) {
+      const peer = await ensurePeer(binding);
+      if (save()) window.location.assign('/history?' + new URLSearchParams({conversation: peer.conversation}));
+      else throw new Error('The current draft could not be saved. Keep this view open.');
+    }
+  });
+  const queryForm = document.getElementById('peer-query');
+  queryForm?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const status = document.getElementById('peer-query-status'), nickname = queryForm.elements.nickname.value;
+    if (!validNick(nickname)) { status.textContent = 'Enter one valid destination nickname.'; return; }
+    status.textContent = 'Opening saved private history.';
+    try { await window.SudaPeers.open({nickname}); }
+    catch (error) { if (!stopped) status.textContent = error.message; }
+  });
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (pending || stopped || controlPosting) return;
     let parsed;
     try { parsed = parseComposer(draft.value); }
     catch (error) { show(error.message); return; }
+    if (parsed.operation === 'peer.query') {
+      const attempt = {text: draft.value, revision};
+      try {
+        const peer = await ensurePeer({nickname: parsed.nickname});
+        if (revision !== attempt.revision || draft.value !== attempt.text) {
+          queryForm.elements.nickname.value = peer.target;
+          show('Private history is ready. Use Open private conversation when you are ready to leave this newer draft.');
+          return;
+        }
+        draft.value = ''; if (!save()) { draft.value = attempt.text; throw new Error('The draft could not be saved.'); }
+        window.location.assign('/history?' + new URLSearchParams({conversation: peer.conversation}));
+      } catch (error) { if (!stopped) show(error.message); }
+      return;
+    }
     if (kind !== 'channel' && (parsed.operation === 'topic.local' || parsed.operation.startsWith('channel.'))) {
       show('This command requires a channel conversation.'); return;
     }

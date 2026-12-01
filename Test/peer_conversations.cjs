@@ -1,7 +1,7 @@
 'use strict';
 // Controlled browser support; importing exports helpers without launching Playwright.
 const assert = require('node:assert/strict');
-const PHASES = ['read', 'reply'];
+const PHASES = ['read', 'reply', 'query'];
 const origin = 'https://localhost:44444';
 const phasesThrough = phase => {
   const index = PHASES.indexOf(phase);
@@ -80,6 +80,28 @@ async function replyCase(ctx) {
   await expect.poll(() => page.evaluate(id => window.socketProbe.requests.some(request => request.op === 'submission.get' && request.params.id === id), channelSaved.pending.id)).toBe(true);
   assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'submission.send').length), 0);
   await fixture('once', '#send', 'browser lost channel response');
+}
+
+// PHASE query
+async function queryCase(ctx) {
+  const {page, expect, fixture} = ctx;
+  await atHistory(ctx, ctx.channel);
+  const before = await fixture('checkpoint');
+  const held = await ctx.holdSocketFrame(page, 'peer.ensure');
+  await page.locator('#peer-query input[name="nickname"]').fill('BrowserQuery');
+  await page.getByRole('button', {name: 'Open private conversation', exact: true}).click();
+  await held.ready();
+  const request = await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'peer.ensure').at(-1));
+  assert.deepEqual(Object.keys(request.params).sort(), ['generation', 'nickname', 'server']);
+  assert.equal(request.params.nickname, 'BrowserQuery');
+  const opened = (await ctx.lastFrame(page, 'peer.ensure')).data;
+  assert.equal(opened.kind, 'peer');
+  await held.release(); await expect(page).toHaveURL(historyUrl(opened.conversation)); await ctx.readySocket(page);
+  await expect(page.locator('#history-messages tbody tr')).toHaveCount(0);
+  await atHistory(ctx, ctx.channel);
+  await submit(ctx, '/query BrowserQuery');
+  await expect(page).toHaveURL(historyUrl(opened.conversation)); await ctx.readySocket(page);
+  await fixture('no-actions', before);
 }
 
 // COMMON runner

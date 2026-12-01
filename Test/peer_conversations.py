@@ -25,7 +25,7 @@ from stage3_setup import PASSWORD
 from members_wss import names, roster
 from wss_client import Client, channel_conversations
 
-PHASES = ('read', 'reply')
+PHASES = ('read', 'reply', 'query')
 BASE = 'https://localhost:44444'
 
 
@@ -178,6 +178,34 @@ def reply_case(case):
     check(any(row['text'] == 'API later private reply' for row in history['entries']), 'Later reply missing')
     source = open_history(case.client, case.server, case.channel, 'reply-source')
     check(not any(row['text'] in (text, 'API later private reply') for row in source['entries']), 'Private send/reply leaked into source channel')
+
+
+# PHASE query
+
+def query_case(case):
+    open_history(case.client, case.server, case.channel, 'query-source')
+    before = action_checkpoint(case.irc)
+    first = result(case.client.command('peer.ensure', server=case.server, generation='query-source', nickname='QueryOnly'))
+    again = result(case.client.command('peer.ensure', server=case.server, generation='query-source', nickname='qUERYoNLY'))
+    check(first['server'] == case.server and first['kind'] == 'peer' and first['conversation'] == again['conversation'], 'Query did not reuse canonical peer identity')
+    empty = open_history(case.client, case.server, first['conversation'], 'query-empty')
+    check(empty['entries'] == [], 'Opening empty private history emitted/stored chat')
+    ping(case.irc, case.connection, 'Collector', 'query-no-irc')
+    check(action_checkpoint(case.irc) == before, 'Query emitted JOIN, WHOIS or PRIVMSG')
+    check(set(first) == {'server', 'conversation', 'kind', 'target'}, 'Ensure response invented a selection generation')
+    case.irc.send(case.connection, b':Collector!test@localhost PART #send :leave before query\r\n')
+    ping(case.irc, case.connection, 'Collector', 'query-without-join')
+    open_history(case.client, case.server, case.peer, 'saved-peer-query')
+    before = action_checkpoint(case.irc)
+    detached = result(case.client.command('peer.ensure', server=case.server,
+                                         generation='saved-peer-query', nickname='DetachedQuery'))
+    check(detached['kind'] == 'peer' and detached['target'] == 'DetachedQuery', detached)
+    stale = case.client.command('peer.ensure', server=case.server, generation='query-source', nickname='StaleQuery')
+    check(stale.get('error', {}).get('code') == 'stale_scope', stale)
+    ping(case.irc, case.connection, 'Collector', 'saved-query-no-irc')
+    check(action_checkpoint(case.irc) == before, 'Saved peer Query required JOIN or WHOIS')
+    case.irc.confirm(case.connection, '#send')
+    ping(case.irc, case.connection, 'Collector', 'restore-query-channel')
 
 
 # COMMON runner
