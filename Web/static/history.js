@@ -277,17 +277,8 @@
       sessionStorage.setItem(key, JSON.stringify(saved));
     }
   };
-  const settle = result => {
-    if (result.server !== form.dataset.server) return;
-    if (result.conversation === conversation) showAttempt(result);
-    if (result.conversation !== (pending?.conversation || conversation)) return;
-    if (!pending || pending.id !== result.id || posting) return;
+  const finishAttempt = result => {
     const attempt = pending;
-    if (result.state === 'pending' || result.feedback_pending) {
-      show(outcomeText(result));
-      if (pending.conversation !== conversation) checkSubmission.hidden = false;
-      return;
-    }
     try { reconcileLinkedDrafts(attempt, result); }
     catch (_) {
       show('The result could not be saved in both views. Check this send again; it will not be replayed.');
@@ -301,6 +292,18 @@
       retainAttempt(attempt);
     }
     pending = null; clearTimeout(lookupTimer); checkSubmission.hidden = true; save(); updateSend();
+  };
+  const settle = result => {
+    if (result.server !== form.dataset.server) return;
+    if (result.conversation === conversation) showAttempt(result);
+    if (result.conversation !== (pending?.conversation || conversation)) return;
+    if (!pending || pending.id !== result.id || posting) return;
+    if (result.state === 'pending' || result.feedback_pending) {
+      show(outcomeText(result));
+      if (pending.conversation !== conversation) checkSubmission.hidden = false;
+      return;
+    }
+    finishAttempt(result);
   };
   draft.addEventListener('input', () => { ++revision; save(); updateSend(); });
   document.querySelectorAll('[data-recover-id]').forEach(button => {
@@ -327,7 +330,11 @@
     } catch (error) {
       if (!stopped && selection === generation && pending === attempt) {
         show(unknown + '. The submitted text is retained.');
-        if (error.code === 'submission_not_found') { retainAttempt(pending); pending = null; save(); updateSend(); }
+        if (error.code === 'submission_not_found') {
+          // Confirmed absence releases both saved reservations; unavailability below remains uncertain.
+          finishAttempt({server: form.dataset.server, conversation: attempt.conversation, id, state: 'failed',
+            detail: 'The server has no saved submission. Your text is retained.'});
+        }
         else if (++lookupFailures < 3) lookupTimer = setTimeout(lookupPending, 1500 * 2 ** (lookupFailures - 1));
         else checkSubmission.hidden = false;
       }

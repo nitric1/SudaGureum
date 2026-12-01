@@ -222,6 +222,46 @@ async function msgCase(ctx) {
   assert.equal((await storedDraft(page, ctx.channel, 'channel')).draft, 'newer source after equal Msg');
   assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'submission.send').length), 0);
   await fixture('once', 'FirstPeer', 'equal saved private draft');
+
+
+  // Dropping a held outgoing request leaves no server reservation in either recovery view.
+  for (const view of ['source', 'destination']) {
+    const body = 'absent private reservation ' + view;
+    await atHistory(ctx, ctx.peer); await page.locator('#draft').fill(body);
+    await atHistory(ctx, ctx.channel);
+    const before = await fixture('checkpoint');
+    const unsent = await ctx.holdSocketRequest(page, 'submission.send');
+    await submit(ctx, '/msg FirstPeer ' + body); const reservation = await unsent.ready();
+    await page.locator('#draft').fill('newer absent source ' + view);
+    // Do not release: navigation discards the browser-held command before it reaches the server.
+    await atHistory(ctx, view === 'source' ? ctx.channel : ctx.peer);
+    await expect(page.locator('#send')).toBeEnabled();
+    assert.equal((await storedDraft(page, ctx.channel, 'channel')).pending, null);
+    assert.equal((await storedDraft(page, ctx.peer, 'peer')).pending, null);
+    assert.equal((await storedDraft(page, ctx.channel, 'channel')).draft, 'newer absent source ' + view);
+    assert.equal((await storedDraft(page, ctx.peer, 'peer')).draft, body);
+    assert.equal((await storedDraft(page, ctx.channel, 'channel')).lastAttempt.id, reservation.params.id);
+    assert.equal((await storedDraft(page, ctx.peer, 'peer')).lastAttempt.id, reservation.params.id);
+    assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'submission.send').length), 0);
+    await fixture('no-actions', before);
+
+    // A new intent to the same peer succeeds immediately, with a new ID and one IRC write.
+    if (view === 'destination') await atHistory(ctx, ctx.channel);
+    const next = await ctx.holdSocketRequest(page, 'submission.send');
+    const nextResult = await ctx.holdSocketFrame(page, 'submission.send');
+    const nextBody = 'after absent private ' + view;
+    await submit(ctx, '/msg FirstPeer ' + nextBody); const request = await next.ready();
+    assert.notEqual(request.params.id, reservation.params.id);
+    await page.locator('#draft').fill('newer after absence ' + view);
+    await next.release(); await nextResult.ready(); await nextResult.release();
+    await expect(page.locator('#send')).toBeEnabled();
+    await expect(page).toHaveURL(historyUrl(ctx.channel));
+    await expect(page.locator('#draft')).toHaveValue('newer after absence ' + view);
+    assert.equal((await storedDraft(page, ctx.channel, 'channel')).pending, null);
+    assert.equal((await storedDraft(page, ctx.peer, 'peer')).pending, null);
+    assert.equal((await storedDraft(page, ctx.peer, 'peer')).draft, body);
+    await fixture('once', 'FirstPeer', nextBody);
+  }
 }
 
 // COMMON runner

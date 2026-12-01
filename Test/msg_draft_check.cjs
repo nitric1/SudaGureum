@@ -53,7 +53,105 @@ const result = (attempt, state='sent') => ({server:'net',conversation:'77',id:at
 let assertions=0;
 const equal = (actual, expected) => {assert.equal(actual, expected);++assertions;};
 const ok = actual => {assert.ok(actual);++assertions;};
+// Reserve both views, but simulate a transport loss before the server receives the send.
+async function reserve(draft='peer draft stays') {
+ const f=fixture({kind:'channel',id:'4',request:async(op,p)=>{
+  if(op==='peer.ensure')return peer;
+  if(op==='submission.send')throw new Error('not transmitted');
+  return {...result({...p,payload:'absent body'}),state:'pending'};
+ }});
+ seed(f,draft);await f.input('/msg Peer absent body');await f.submit();await tick();
+ await f.input('newer source draft');const attempt=f.test.pending;
+ f.windows.pagehide.forEach(fn=>fn());return {f,attempt};
+}
+const viewIdentity = view => view==='source'?{kind:'channel',id:'4'}:{kind:'peer',id:'77'};
+const lookupFailure = code => Promise.reject(Object.assign(new Error(code||'connection lost'),code?{code}:{}));
 const cases = {
+ async absent() {
+  const views=process.env.SUDA_MSG_DRAFT_VIEW?[process.env.SUDA_MSG_DRAFT_VIEW]:['source','destination'];
+  for(const view of views) {
+   for(const body of ['absent body','different peer draft']) {
+    const {f,attempt}=await reserve(body);let release;
+    const request=async(op,p)=>{
+     if(op==='submission.get')return lookupFailure('submission_not_found');
+     if(op==='peer.ensure')return peer;
+     return await new Promise(resolve=>release=()=>resolve(result({...p,payload:p.text})));
+    };
+    const recovered=fixture({...viewIdentity(view),storage:f.storage,request});await tick();
+    equal(recovered.test.pending,null);equal(recovered.nodes.get('send').disabled,false);
+    equal(saved(f).pending,null);equal(saved(f,'channel','4').pending,null);
+    equal(saved(f).draft,body);equal(saved(f,'channel','4').draft,'newer source draft');
+    equal(saved(f).lastAttempt.id,attempt.id);equal(saved(f,'channel','4').lastAttempt.id,attempt.id);
+    equal(recovered.calls.filter(c=>c.op==='submission.send'||c.op==='peer.ensure').length,0);
+    // Returning to the source after destination recovery must not need another lookup.
+    const source=view==='source'?recovered:fixture({kind:'channel',id:'4',storage:f.storage,request});
+    if(view==='destination') {equal(source.test.pending,null);equal(source.calls.filter(c=>c.op==='submission.get').length,0);}
+    for(const body of ['next one','next two']) {
+     await source.input('/msg Peer '+body);const sending=source.submit();await tick();
+     ok(source.test.pending);ok(source.test.pending.id!==attempt.id);
+     await source.input('retained source '+body);release();await sending;
+     equal(source.test.pending,null);equal(saved(f).pending,null);
+     equal(source.nodes.get('draft').value,'retained source '+body);
+    }
+    equal(source.calls.filter(c=>c.op==='submission.send').length,2);
+    equal(source.navigations.length,0);
+   }
+  }
+ },
+ async terminalViews() {
+  for(const view of ['source','destination'])for(const state of ['sent','failed','unknown']) {
+   const {f,attempt}=await reserve('equal body');
+   const recovered=fixture({...viewIdentity(view),storage:f.storage,request:async()=>result(attempt,state)});await tick();
+   equal(recovered.test.pending,null);equal(saved(f).pending,null);equal(saved(f,'channel','4').pending,null);
+   equal(saved(f).draft,'equal body');equal(saved(f,'channel','4').draft,'newer source draft');
+   equal(recovered.calls.filter(c=>c.op==='submission.send').length,0);
+  }
+ },
+ async absentNewer() {
+  for(const view of ['source','destination'])for(const changed of ['id','conversation','server']) {
+   const {f,attempt}=await reserve();
+   const kind=view==='source'?'peer':'channel',id=view==='source'?'77':'4';
+   const key=f.test.draftKey('net',kind,id),record=JSON.parse(f.storage.get(key));
+   record.pending[changed]='newer-'+changed;record.draft='newer linked draft';record.revision=30;
+   const serialized=JSON.stringify(record);f.storage.set(key,serialized);
+   const recovered=fixture({...viewIdentity(view),storage:f.storage,request:async()=>lookupFailure('submission_not_found')});await tick();
+   equal(recovered.test.pending,null);equal(f.storage.get(key),serialized);
+   equal(recovered.calls.filter(c=>c.op==='submission.send').length,0);
+  }
+ },
+ async unavailable() {
+  for(const view of ['source','destination'])for(const code of ['unavailable',undefined]) {
+   const {f,attempt}=await reserve();
+   const recovered=fixture({...viewIdentity(view),storage:f.storage,request:async()=>lookupFailure(code)});await tick();
+   await recovered.test.lookupPending();await recovered.test.lookupPending();
+   equal(recovered.test.pending.id,attempt.id);equal(saved(f).pending.id,attempt.id);
+   equal(saved(f,'channel','4').pending.id,attempt.id);
+   equal(saved(f).draft,'peer draft stays');equal(saved(f,'channel','4').draft,'newer source draft');
+   equal(recovered.nodes.get('send').disabled,true);equal(recovered.nodes.get('check-submission').hidden,false);
+   equal(recovered.calls.filter(c=>c.op==='submission.send'||c.op==='peer.ensure').length,0);
+   // Once an explicit retry confirms absence, the same bindings may safely release.
+   recovered.context.window.SudaLive.request=async()=>lookupFailure('submission_not_found');
+   await recovered.test.lookupPending();
+   equal(recovered.test.pending,null);equal(saved(f).pending,null);equal(saved(f,'channel','4').pending,null);
+  }
+ },
+ async absentTransition() {
+  for(const view of ['source','destination']) {
+   const {f,attempt}=await reserve();let rejectLookup;
+   const identity=viewIdentity(view);
+   const recovered=fixture({...identity,storage:f.storage,request:async()=>await new Promise((resolve,reject)=>rejectLookup=reject)});
+   recovered.test.applyConversation({server:'net',conversation:identity.id,kind:identity.kind,generation:'new-selection',
+    entries:[],state:{send:{available:true,feedback:''},submissions:{changes:[]},topic:{text:null,state:'unknown',revision:'0'},
+     collection:{state:'collecting',gaps:[]},membership:{state:'joined',reason:''}},position:{message:'0'},more:false});
+   rejectLookup(Object.assign(new Error('absent on old selection'),{code:'submission_not_found'}));await tick();
+   equal(recovered.test.pending.id,attempt.id);equal(saved(f).pending.id,attempt.id);
+   equal(saved(f,'channel','4').pending.id,attempt.id);
+   const retry=recovered.timers.at(-1)();
+   rejectLookup(Object.assign(new Error('absent on accepted selection'),{code:'submission_not_found'}));await retry;await tick();
+   equal(recovered.test.pending,null);equal(saved(f).pending,null);equal(saved(f,'channel','4').pending,null);
+   equal(recovered.calls.filter(c=>c.op==='submission.send').length,0);
+  }
+ },
  async equal() {
   for (const payload of ['hello','/query Other']) {
    const text=payload.startsWith('/')?'/'+payload:payload;
