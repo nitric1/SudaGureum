@@ -31,6 +31,8 @@ Move generic redirect, method-error and form-feedback markup to shared templates
 
 **Verify** the heading edit and restart from the product acceptance test. Request a template by URL and check that its source is inaccessible. Exercise bad template syntax and a missing partial. Run [account setup](../Test/stage3_setup.py) and the [authentication fixture](../Test/stage3_auth.py) for failed sign-in, successful sign-in, logout and expiry.
 
+**Status: Complete.** Sign-in, document opening/closing, redirects, method errors and form feedback use deployed templates. The pinned Mustache v4.1 header is shared by both build paths. Startup checks required UTF-8 files, syntax, registered partial names and cycles, including references under inactive sections; each request owns its render context and view data. MSBuild and CMake Release executables passed startup and direct HTTPS template checks. Account setup/authentication, affected server and channel forms, native escaping/concurrency checks and all four Chrome conversation/restart scenarios passed, including edited sign-in headings. Management/list and history body markup remain in Stages 3 and 4.
+
 ## Stage 3. Extract management and list views
 
 Move each view with its form actions, empty and error states, and any HTML fragments its HTTPS update routes return. Build view data from existing server and channel records. Supply only the fields the view displays or submits, including the current request's CSRF token where required. Preserve field names, revision tokens, DOM IDs and data attributes consumed by the scripts.

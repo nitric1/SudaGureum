@@ -7,7 +7,7 @@ namespace SudaGureum
 {
     namespace
     {
-        constexpr const char *RequiredTemplates[] = {"page_open", "page_close", "login", "redirect", "method_error"};
+        constexpr const char *RequiredTemplates[] = {"page_open", "page_close", "login", "redirect", "method_error", "feedback"};
 
         std::string filenameText(const std::filesystem::path &file)
         {

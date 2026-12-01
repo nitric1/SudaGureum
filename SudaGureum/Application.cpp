@@ -53,6 +53,19 @@ namespace SudaGureum
             htmlResponse(response, status, templates.render(name, view));
         }
 
+        void feedbackResponse(HttpResponse &response, const WebTemplates &templates, uint16_t status,
+            const std::string &message, const std::string &target = {}, const std::string &label = {})
+        {
+            TemplateData view("message", message);
+            if(!target.empty())
+            {
+                TemplateData link("target", target);
+                link.set("label", label);
+                view.set("link", link);
+            }
+            templateResponse(response, templates, status, "feedback", view);
+        }
+
         using WebAssets = std::map<std::string, std::vector<uint8_t>>;
 
         struct WebAssetRoute
@@ -1196,16 +1209,16 @@ namespace SudaGureum
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    webResponse(response, templates, 401, "<p>Sign in to rename a server.</p>"); return true;
+                    feedbackResponse(response, templates, 401, "Sign in to rename a server."); return true;
                 }
                 if(!request.queries_.empty() || !onlyParameters(request.form_, {"server", "display_name", "csrf"}) ||
                     request.form_.count("server") != 1 || request.form_.count("display_name") != 1 || request.form_.count("csrf") != 1)
                 {
-                    webResponse(response, templates, 400, "<p>Provide one server and display name.</p><p><a href=\"/servers\">Servers</a></p>"); return true;
+                    feedbackResponse(response, templates, 400, "Provide one server and display name.", "/servers", "Servers"); return true;
                 }
                 if(request.form_.find("csrf")->second != context.csrfToken())
                 {
-                    webResponse(response, templates, 403, "<p>The server form has expired. Refresh and try again.</p>"); return true;
+                    feedbackResponse(response, templates, 403, "The server form has expired. Refresh and try again."); return true;
                 }
                 try
                 {
@@ -1214,11 +1227,11 @@ namespace SudaGureum
                     redirect(response, templates, "/servers");
                 }
                 catch(const std::out_of_range &)
-                { webResponse(response, templates, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { feedbackResponse(response, templates, 404, "Server not found.", "/servers", "Servers"); }
                 catch(const std::invalid_argument &)
-                { webResponse(response, templates, 400, "<p>Enter a nonempty UTF-8 display name without control characters.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { feedbackResponse(response, templates, 400, "Enter a nonempty UTF-8 display name without control characters.", "/servers", "Servers"); }
                 catch(const std::exception &)
-                { webResponse(response, templates, 503, "<p>The server name could not be saved. Try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { feedbackResponse(response, templates, 503, "The server name could not be saved. Try again.", "/servers", "Servers"); }
                 return true;
             });
         server.registerResourceProcessor("/server/add",
@@ -1228,18 +1241,18 @@ namespace SudaGureum
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    webResponse(response, templates, 401, "<p>Sign in to add a server.</p>"); return true;
+                    feedbackResponse(response, templates, 401, "Sign in to add a server."); return true;
                 }
                 if(!request.queries_.empty() || !onlyParameters(request.form_, {"display_name", "host", "port", "tls", "nickname", "server_password", "nickserv_account", "nickserv_password", "startup_commands", "csrf"}) ||
                     request.form_.count("display_name") != 1 || request.form_.count("host") != 1 ||
                     request.form_.count("port") != 1 || request.form_.count("nickname") != 1 || request.form_.count("csrf") != 1 ||
                     (request.form_.contains("tls") && request.form_.find("tls")->second != "1"))
                 {
-                    webResponse(response, templates, 400, "<p>Provide one name, host, port, TLS choice and nickname.</p><p><a href=\"/servers\">Servers</a></p>"); return true;
+                    feedbackResponse(response, templates, 400, "Provide one name, host, port, TLS choice and nickname.", "/servers", "Servers"); return true;
                 }
                 if(request.form_.find("csrf")->second != context.csrfToken())
                 {
-                    webResponse(response, templates, 403, "<p>The server form has expired. Refresh and try again.</p>"); return true;
+                    feedbackResponse(response, templates, 403, "The server form has expired. Refresh and try again."); return true;
                 }
                 try
                 {
@@ -1253,11 +1266,11 @@ namespace SudaGureum
                     redirect(response, templates, "/servers");
                 }
                 catch(const StartupCommandError &error)
-                { webResponse(response, templates, 400, "<p>" + htmlText(error.what()) + "</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { feedbackResponse(response, templates, 400, error.what(), "/servers", "Servers"); }
                 catch(const std::invalid_argument &)
-                { webResponse(response, templates, 400, "<p>Check the display name, host, port and nickname. A server password must be valid UTF-8, at most 504 bytes, without control characters. NickServ fields must be UTF-8 tokens without spaces or controls and fit one IRC line.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { feedbackResponse(response, templates, 400, "Check the display name, host, port and nickname. A server password must be valid UTF-8, at most 504 bytes, without control characters. NickServ fields must be UTF-8 tokens without spaces or controls and fit one IRC line.", "/servers", "Servers"); }
                 catch(const std::exception &)
-                { webResponse(response, templates, 503, "<p>The server could not be added. Try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { feedbackResponse(response, templates, 503, "The server could not be added. Try again.", "/servers", "Servers"); }
                 return true;
             });
         server.registerResourceProcessor("/server/edit",
@@ -1267,7 +1280,7 @@ namespace SudaGureum
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    webResponse(response, templates, 401, "<p>Sign in to edit a server.</p>"); return true;
+                    feedbackResponse(response, templates, 401, "Sign in to edit a server."); return true;
                 }
                 const auto &form = request.form_;
                 const auto originals = form.count("original_host") + form.count("original_port") +
@@ -1297,11 +1310,11 @@ namespace SudaGureum
                     request.form_.count("port") != 1 || request.form_.count("nickname") != 1 || request.form_.count("csrf") != 1 ||
                     (request.form_.contains("tls") && request.form_.find("tls")->second != "1"))
                 {
-                    webResponse(response, templates, 400, "<p>Provide one server, host, port, TLS choice and nickname.</p><p><a href=\"/servers\">Servers</a></p>"); return true;
+                    feedbackResponse(response, templates, 400, "Provide one server, host, port, TLS choice and nickname.", "/servers", "Servers"); return true;
                 }
                 if(request.form_.find("csrf")->second != context.csrfToken())
                 {
-                    webResponse(response, templates, 403, "<p>The server form has expired. Refresh and try again.</p>"); return true;
+                    feedbackResponse(response, templates, 403, "The server form has expired. Refresh and try again."); return true;
                 }
                 try
                 {
@@ -1328,20 +1341,19 @@ namespace SudaGureum
                         {form.find("host")->second, form.find("port")->second, form.contains("tls"), form.find("nickname")->second},
                         std::move(original), std::move(passwordEdit), std::move(nickServ), std::move(startup)))
                     {
-                        webResponse(response, templates, 409, "<p>Another edit changed the same connection setting. "
-                            "Open the current settings before applying your change.</p><p><a href=\"/servers\">Servers</a></p>");
+                        feedbackResponse(response, templates, 409, "Another edit changed the same connection setting. Open the current settings before applying your change.", "/servers", "Servers");
                         return true;
                     }
                     redirect(response, templates, "/servers");
                 }
                 catch(const std::out_of_range &)
-                { webResponse(response, templates, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { feedbackResponse(response, templates, 404, "Server not found.", "/servers", "Servers"); }
                 catch(const StartupCommandError &error)
-                { webResponse(response, templates, 400, "<p>" + htmlText(error.what()) + "</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { feedbackResponse(response, templates, 400, error.what(), "/servers", "Servers"); }
                 catch(const std::invalid_argument &)
-                { webResponse(response, templates, 400, "<p>Check the host, port and nickname. A server password must be valid UTF-8, at most 504 bytes, without control characters. NickServ fields must be UTF-8 tokens without spaces or controls and fit one IRC line.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { feedbackResponse(response, templates, 400, "Check the host, port and nickname. A server password must be valid UTF-8, at most 504 bytes, without control characters. NickServ fields must be UTF-8 tokens without spaces or controls and fit one IRC line.", "/servers", "Servers"); }
                 catch(const std::exception &)
-                { webResponse(response, templates, 503, "<p>The connection settings could not be saved. Try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { feedbackResponse(response, templates, 503, "The connection settings could not be saved. Try again.", "/servers", "Servers"); }
                 return true;
             });
         for(const auto &operation : {std::pair<std::string, bool>{"connect", true}, {"stop", false}})
@@ -1352,16 +1364,16 @@ namespace SudaGureum
                     UserContext context;
                     if(!context.authorize(sessionKeyFromRequest(request)))
                     {
-                        webResponse(response, templates, 401, "<p>Sign in to control a server connection.</p>"); return true;
+                        feedbackResponse(response, templates, 401, "Sign in to control a server connection."); return true;
                     }
                     if(!request.queries_.empty() || !onlyParameters(request.form_, {"server", "csrf"}) ||
                         request.form_.count("server") != 1 || request.form_.count("csrf") != 1)
                     {
-                        webResponse(response, templates, 400, "<p>Provide one server.</p><p><a href=\"/servers\">Servers</a></p>"); return true;
+                        feedbackResponse(response, templates, 400, "Provide one server.", "/servers", "Servers"); return true;
                     }
                     if(request.form_.find("csrf")->second != context.csrfToken())
                     {
-                        webResponse(response, templates, 403, "<p>The server form has expired. Refresh and try again.</p>"); return true;
+                        feedbackResponse(response, templates, 403, "The server form has expired. Refresh and try again."); return true;
                     }
                     try
                     {
@@ -1369,9 +1381,9 @@ namespace SudaGureum
                         redirect(response, templates, "/servers");
                     }
                     catch(const std::out_of_range &)
-                    { webResponse(response, templates, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                    { feedbackResponse(response, templates, 404, "Server not found.", "/servers", "Servers"); }
                     catch(const std::exception &)
-                    { webResponse(response, templates, 503, "<p>The connection choice could not be applied. Refresh and try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                    { feedbackResponse(response, templates, 503, "The connection choice could not be applied. Refresh and try again.", "/servers", "Servers"); }
                     return true;
                 });
         server.registerResourceProcessor("/server/retry",
@@ -1381,18 +1393,18 @@ namespace SudaGureum
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    webResponse(response, templates, 401, "<p>Sign in to retry a server connection.</p>"); return true;
+                    feedbackResponse(response, templates, 401, "Sign in to retry a server connection."); return true;
                 }
                 if(!request.queries_.empty() || !onlyParameters(request.form_, {"server", "csrf", "retry_token"}) ||
                     request.form_.count("server") != 1 || request.form_.count("csrf") != 1 ||
                     request.form_.count("retry_token") != 1 || request.form_.find("retry_token")->second.empty() ||
                     request.form_.find("retry_token")->second.size() > 256)
                 {
-                    webResponse(response, templates, 400, "<p>Provide one server and retry token.</p><p><a href=\"/servers\">Servers</a></p>"); return true;
+                    feedbackResponse(response, templates, 400, "Provide one server and retry token.", "/servers", "Servers"); return true;
                 }
                 if(request.form_.find("csrf")->second != context.csrfToken())
                 {
-                    webResponse(response, templates, 403, "<p>The server form has expired. Refresh and try again.</p>"); return true;
+                    feedbackResponse(response, templates, 403, "The server form has expired. Refresh and try again."); return true;
                 }
                 try
                 {
@@ -1401,9 +1413,9 @@ namespace SudaGureum
                     redirect(response, templates, "/servers");
                 }
                 catch(const std::out_of_range &)
-                { webResponse(response, templates, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { feedbackResponse(response, templates, 404, "Server not found.", "/servers", "Servers"); }
                 catch(const std::exception &)
-                { webResponse(response, templates, 503, "<p>The retry could not be applied. Refresh and try again.</p><p><a href=\"/servers\">Servers</a></p>"); }
+                { feedbackResponse(response, templates, 503, "The retry could not be applied. Refresh and try again.", "/servers", "Servers"); }
                 return true;
             });
         server.registerResourceProcessor("/channels",
@@ -1530,16 +1542,16 @@ namespace SudaGureum
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    webResponse(response, templates, 401, "<p>Sign in to join a channel.</p>"); return true;
+                    feedbackResponse(response, templates, 401, "Sign in to join a channel."); return true;
                 }
                 if(!request.queries_.empty() || !onlyParameters(request.form_, {"server", "name", "key", "csrf"}) ||
                     request.form_.count("name") != 1 || request.form_.count("csrf") != 1)
                 {
-                    webResponse(response, templates, 400, "<p>Provide one channel name.</p><p><a href=\"/channels\">Channels</a></p>"); return true;
+                    feedbackResponse(response, templates, 400, "Provide one channel name.", "/channels", "Channels"); return true;
                 }
                 if(request.form_.find("csrf")->second != context.csrfToken())
                 {
-                    webResponse(response, templates, 403, "<p>The join form has expired. Refresh and try again.</p>"); return true;
+                    feedbackResponse(response, templates, 403, "The join form has expired. Refresh and try again."); return true;
                 }
                 try
                 {
@@ -1552,8 +1564,7 @@ namespace SudaGureum
                         const auto profiles = user->servers();
                         if(profiles.size() != 1)
                         {
-                            webResponse(response, templates, 400, "<p>Choose an IRC server to join this channel.</p>"
-                                "<p><a href=\"/channels\">Channels</a></p>");
+                            feedbackResponse(response, templates, 400, "Choose an IRC server to join this channel.", "/channels", "Channels");
                             return true;
                         }
                         serverName = profiles.begin()->name_;
@@ -1565,22 +1576,19 @@ namespace SudaGureum
                 }
                 catch(const std::out_of_range &)
                 {
-                    webResponse(response, templates, 404, "<p>Server not found.</p><p><a href=\"/servers\">Servers</a></p>");
+                    feedbackResponse(response, templates, 404, "Server not found.", "/servers", "Servers");
                 }
                 catch(const std::domain_error &)
                 {
-                    webResponse(response, templates, 409, "<p>The previous departure is still awaiting IRC confirmation. Try joining again after it finishes.</p>"
-                        "<p><a href=\"/channels\">Channels</a></p>");
+                    feedbackResponse(response, templates, 409, "The previous departure is still awaiting IRC confirmation. Try joining again after it finishes.", "/channels", "Channels");
                 }
                 catch(const std::invalid_argument &)
                 {
-                    webResponse(response, templates, 400, "<p>Enter one valid UTF-8 channel name and optional key within the IRC byte limit, without spaces, commas, or protocol delimiters.</p>"
-                        "<p><a href=\"/channels\">Channels</a></p>");
+                    feedbackResponse(response, templates, 400, "Enter one valid UTF-8 channel name and optional key within the IRC byte limit, without spaces, commas, or protocol delimiters.", "/channels", "Channels");
                 }
                 catch(const std::exception &)
                 {
-                    webResponse(response, templates, 503, "<p>The channel could not be selected. Refresh the channel list and try again.</p>"
-                        "<p><a href=\"/channels\">Channels</a></p>");
+                    feedbackResponse(response, templates, 503, "The channel could not be selected. Refresh the channel list and try again.", "/channels", "Channels");
                 }
                 return true;
             });
@@ -1591,16 +1599,16 @@ namespace SudaGureum
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    webResponse(response, templates, 401, "<p>Sign in to rejoin a channel.</p>"); return true;
+                    feedbackResponse(response, templates, 401, "Sign in to rejoin a channel."); return true;
                 }
                 if(!request.queries_.empty() || !onlyParameters(request.form_, {"channel", "key", "csrf"}) ||
                     request.form_.count("channel") != 1 || request.form_.count("csrf") != 1)
                 {
-                    webResponse(response, templates, 400, "<p>Provide one channel reference and an optional key.</p>"); return true;
+                    feedbackResponse(response, templates, 400, "Provide one channel reference and an optional key."); return true;
                 }
                 if(request.form_.find("csrf")->second != context.csrfToken())
                 {
-                    webResponse(response, templates, 403, "<p>The rejoin form has expired. Refresh and try again.</p>"); return true;
+                    feedbackResponse(response, templates, 403, "The rejoin form has expired. Refresh and try again."); return true;
                 }
                 auto user = Users::instance().user(context.userId());
                 const auto conversation = resolveConversation(*user, request.form_, response);
@@ -1614,16 +1622,15 @@ namespace SudaGureum
                 }
                 catch(const std::domain_error &)
                 {
-                    webResponse(response, templates, 409, "<p>This channel or an equivalent membership is still selected or awaiting departure confirmation.</p>"
-                        "<p><a href=\"/channels\">Channels</a></p>");
+                    feedbackResponse(response, templates, 409, "This channel or an equivalent membership is still selected or awaiting departure confirmation.", "/channels", "Channels");
                 }
                 catch(const std::invalid_argument &)
                 {
-                    webResponse(response, templates, 400, "<p>The saved channel or supplied key cannot be used with this server.</p>");
+                    feedbackResponse(response, templates, 400, "The saved channel or supplied key cannot be used with this server.");
                 }
                 catch(const std::exception &)
                 {
-                    webResponse(response, templates, 503, "<p>The channel could not be selected. Refresh and try again.</p>");
+                    feedbackResponse(response, templates, 503, "The channel could not be selected. Refresh and try again.");
                 }
                 return true;
             });
@@ -1634,16 +1641,16 @@ namespace SudaGureum
                 UserContext context;
                 if(!context.authorize(sessionKeyFromRequest(request)))
                 {
-                    webResponse(response, templates, 401, "<p>Sign in to leave a channel.</p>"); return true;
+                    feedbackResponse(response, templates, 401, "Sign in to leave a channel."); return true;
                 }
                 if(!request.queries_.empty() || !onlyParameters(request.form_, {"channel", "csrf"}) ||
                     request.form_.count("channel") != 1 || request.form_.count("csrf") != 1)
                 {
-                    webResponse(response, templates, 400, "<p>Provide one channel reference.</p>"); return true;
+                    feedbackResponse(response, templates, 400, "Provide one channel reference."); return true;
                 }
                 if(request.form_.find("csrf")->second != context.csrfToken())
                 {
-                    webResponse(response, templates, 403, "<p>The leave form has expired. Refresh and try again.</p>"); return true;
+                    feedbackResponse(response, templates, 403, "The leave form has expired. Refresh and try again."); return true;
                 }
                 auto user = Users::instance().user(context.userId());
                 const auto conversation = resolveConversation(*user, request.form_, response);
@@ -1655,15 +1662,15 @@ namespace SudaGureum
                 }
                 catch(const std::domain_error &)
                 {
-                    webResponse(response, templates, 409, "<p>Wait for confirmed channel entry before leaving.</p>");
+                    feedbackResponse(response, templates, 409, "Wait for confirmed channel entry before leaving.");
                 }
                 catch(const std::invalid_argument &)
                 {
-                    webResponse(response, templates, 404, "<p>Channel not found.</p>");
+                    feedbackResponse(response, templates, 404, "Channel not found.");
                 }
                 catch(const std::exception &)
                 {
-                    webResponse(response, templates, 503, "<p>The channel could not be left. Refresh the channel and try again.</p>");
+                    feedbackResponse(response, templates, 503, "The channel could not be left. Refresh the channel and try again.");
                 }
                 return true;
             });
@@ -1970,7 +1977,7 @@ namespace SudaGureum
                 if(!request.queries_.empty() || request.form_.size() != 2 ||
                     request.form_.count("user_id") != 1 || request.form_.count("password") != 1)
                 {
-                    webResponse(response, templates, 400, "<p>Provide one user ID and password in the sign-in form.</p>");
+                    feedbackResponse(response, templates, 400, "Provide one user ID and password in the sign-in form.");
                     return true;
                 }
                 const auto &userId = request.form_.find("user_id")->second;

@@ -111,6 +111,13 @@ Substitute `Release` for `Debug` when using a Release build.
 
 For deterministic session expiry checks with a controlled clock, build and run `Test/SessionCheck.vcxproj` using the same configuration. For WebSocket parser and revocation checks, use `Test/WebSocketCheck.vcxproj`. Their executables are under `x64/SessionCheck/Debug/` and `x64/WebSocketCheck/Debug/`.
 
+For template escaping, partial lookup and concurrent rendering checks, build and run the template test against this release's web directory:
+
+```text
+msbuild Test/WebTemplatesCheck.vcxproj /p:Configuration=Release /p:Platform=x64
+x64/WebTemplatesCheck/Release/WebTemplatesCheck.exe Web
+```
+
 To exercise the signed-in page in a real browser, make the Node.js `playwright` package available to Node and run the browser suite with an installed Chrome browser:
 
 ```text

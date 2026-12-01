@@ -1,0 +1,51 @@
+#include "Common.h"
+#include "WebTemplates.h"
+
+int main(int argc, char **argv)
+{
+    using namespace SudaGureum;
+    try
+    {
+        const WebTemplates templates(argc > 1 ? argv[1] : "Web");
+        auto check = [](bool result, const char *message)
+        {
+            if(!result) throw std::runtime_error(message);
+        };
+        TemplateData view("message", "구름 <em>& \"quoted\" 'single'</em>");
+        TemplateData link("target", "/history?channel=1&before=2\" data-probe=\"unsafe");
+        link.set("label", "Go <&> \"구름\"");
+        view.set("link", link);
+        view.set("page_open", "<script>untrusted view field</script>");
+        const auto page = templates.render("feedback", view);
+        check(page.find("<p>구름 &lt;em&gt;&amp; &quot;quoted&quot; &apos;single&apos;&lt;/em&gt;</p>") != page.npos,
+            "Raw display text was not escaped once");
+        check(page.find("href=\"/history?channel=1&amp;before=2&quot; data-probe=&quot;unsafe\"") != page.npos,
+            "Quoted attribute text was not escaped");
+        check(page.find("Go &lt;&amp;&gt; &quot;구름&quot;") != page.npos, "Link label was not escaped");
+        check(page.find("<h1>SudaGureum</h1>") != page.npos && page.find("untrusted view field") == page.npos,
+            "View data replaced a registered partial");
+
+        std::vector<std::future<void>> requests;
+        for(int index = 0; index < 32; ++index)
+            requests.push_back(std::async(std::launch::async, [&, index]
+            {
+                for(int repeat = 0; repeat < 4; ++repeat)
+                {
+                    const auto login = templates.render("login", {"failed", index % 2 != 0});
+                    check((login.find("Incorrect user ID or password.") != login.npos) == (index % 2 != 0),
+                        "Concurrent sign-in state leaked");
+                    const auto message = "Request <" + std::to_string(index) + ">";
+                    const auto feedback = templates.render("feedback", {"message", message});
+                    check(feedback.find("<p>Request &lt;" + std::to_string(index) + "&gt;</p>") != feedback.npos,
+                        "Concurrent feedback state leaked");
+                }
+            }));
+        for(auto &request : requests) request.get();
+        std::cout << "PASS: raw display/attribute escaping, independent partial lookup and concurrent render state\n";
+    }
+    catch(const std::exception &error)
+    {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

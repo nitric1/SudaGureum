@@ -14,7 +14,7 @@ from stage3_live import assert_web_rejected
 from stage3_setup import PASSWORD, setup
 
 
-TEMPLATES = ("login", "page_open", "page_close", "redirect", "method_error")
+TEMPLATES = ("login", "page_open", "page_close", "redirect", "method_error", "feedback")
 
 
 def startup_cases(executable, directory, irc, values, web_root):
@@ -82,6 +82,8 @@ def rendered_cases(executable, directory, irc, values, web_root):
     # A BOM and alternate delimiters are valid; partial lookup must use the engine's grammar.
     source = "\ufeff{{=<% %>=}}<%! > ignored-comment %><%={{ }}=%>" + source
     page.write_text(source, encoding="utf-8")
+    feedback = web_root / "templates" / "feedback.mustache"
+    feedback.write_text(feedback.read_text(encoding="utf-8") + "<p>feedback-template-marker</p>", encoding="utf-8")
     with web_server(executable, directory, irc, values) as conn:
         for path in ("/", "/login"):
             status, headers, body = request(path=path)
@@ -107,7 +109,31 @@ def rendered_cases(executable, directory, irc, values, web_root):
         page_headers(headers)
         check(status == 405 and headers.get("Allow") == "POST" and "Method not allowed." in body,
               (status, headers, body))
+        for path in ("/server/rename", "/server/add", "/server/edit", "/server/connect", "/server/stop",
+                     "/server/retry", "/join", "/rejoin", "/part"):
+            status, headers, body = request("POST", path, {})
+            page_headers(headers)
+            check(status == 401 and "feedback-template-marker" in body and 'href=' not in body,
+                  (path, status, body))
+        status, headers, body = request("POST", "/login", {})
+        page_headers(headers)
+        check(status == 400 and "feedback-template-marker" in body, (status, body))
         cookie = login(values)
+        for path, target, label in (("/server/rename", "/servers", "Servers"),
+                                    ("/server/add", "/servers", "Servers"),
+                                    ("/server/edit", "/servers", "Servers"),
+                                    ("/server/connect", "/servers", "Servers"),
+                                    ("/server/stop", "/servers", "Servers"),
+                                    ("/server/retry", "/servers", "Servers"),
+                                    ("/join", "/channels", "Channels"),
+                                    ("/rejoin", None, None), ("/part", None, None)):
+            status, headers, body = request("POST", path, {}, cookie=cookie)
+            page_headers(headers)
+            check(status == 400 and "feedback-template-marker" in body, (path, status, body))
+            if target:
+                check(f'<a href="{target}">{label}</a>' in body, (path, body))
+            else:
+                check('href=' not in body, (path, body))
         private_sources(cookie)
         sign_out(cookie)
         ping(irc, conn, values["irc_nickname"], "templates-finished")
@@ -119,7 +145,7 @@ def rendered_cases(executable, directory, irc, values, web_root):
     with web_server(executable, directory, irc, dict(values, web_path=str(second))):
         body = request(path="/login")[2]
         check("Another configured sign-in" in body and heading not in body, body)
-    print("PASS: external template edits, root selection after restart, private sources and concurrent sign-in render state")
+    print("PASS: external template edits, root selection after restart, private sources, form feedback and concurrent sign-in render state")
 
 
 def main():
