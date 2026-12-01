@@ -20,7 +20,8 @@ from stage3_setup import setup
 
 
 ASSETS = {"live.js": (False, "text/javascript; charset=UTF-8"),
-          "channels.js": (True, "text/javascript; charset=UTF-8")}
+          "channels.js": (True, "text/javascript; charset=UTF-8"),
+          "history.js": (True, "text/javascript; charset=UTF-8")}
 
 
 def check_assets(cookie, web_root):
