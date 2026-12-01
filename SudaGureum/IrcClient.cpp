@@ -1748,7 +1748,7 @@ namespace SudaGureum
                 message->callback_(WriteOutcome::Failed, {}, message->peer_ ?
                     "The private destination is no longer available on this IRC attempt." : "Not joined to the channel. Submit again after joining.");
             else if(message->peer_ && !attempt->labelsEnabled_ &&
-                (attempt->whois_.mayOwn401(message->target_, [this](auto a, auto b) { return sameChannel(a, b); }) ||
+                (attempt->whois_.mayOwn401(message->target_, [this](auto a, auto b) { return sameChannel(a, b); }, false) ||
                     inviteFeedback(message->target_) || peerFeedback(message->target_, true)))
                 message->callback_(WriteOutcome::Unknown, {}, "Send not dispatched: earlier nickname feedback is unresolved. Keep the draft.");
             else if(attempt->sendOrder_ == std::numeric_limits<int64_t>::max() ||
@@ -2149,26 +2149,29 @@ namespace SudaGureum
         for(const auto &line : attempt_->startupCommands_.lines())
         {
             const bool chat = boost::iequals(line.message.command_, "PRIVMSG") || boost::iequals(line.message.command_, "NOTICE");
-            // A normal user remains a peer after receiving startup chat. Only
-            // content-specific credential reflection can identify its private reply.
+            // Credential-bearing chat deliberately designates its recipients as
+            // services for this attempt. Their acknowledgements need not repeat a
+            // secret; another user's words do not establish service provenance.
             if(privateReply && !isMyPrefix(message.prefix_) && message.prefix_ != attempt_->welcomeServer_ &&
                 !sameChannel(getNicknameFromPrefix(message.prefix_), "NickServ"))
             {
-                const auto payload = chat && line.message.params_.size() == 2 ? line.message.params_[1] :
-                    line.message.command_ + (line.message.params_.empty() ? "" : " " + line.message.params_.back());
-                const auto separator = payload.find(' ');
-                const auto verb = payload.substr(0, separator);
-                if(separator != payload.npos && (boost::iequals(verb, "IDENTIFY") || boost::iequals(verb, "AUTH") ||
-                    boost::iequals(verb, "LOGIN") || boost::iequals(verb, "PASS") || boost::iequals(verb, "AUTHENTICATE")))
-                {
-                    const auto last = payload.find_last_not_of(' ');
-                    if(last <= separator) continue;
-                    const auto start = payload.find_last_of(' ', last);
-                    const auto secret = payload.substr(start + 1, last - start);
-                    if(boost::iequals(verb, "AUTHENTICATE") && (secret == "+" || secret == "*")) continue;
-                    if(!secret.empty() && std::ranges::any_of(message.params_, [&](const auto &field)
-                        { return field.find(secret) != field.npos; })) return true;
-                }
+                if(!chat || line.message.params_.size() != 2) continue;
+                const auto &payload = line.message.params_[1];
+                const auto first = payload.find_first_not_of(' ');
+                if(first == payload.npos) continue;
+                const auto separator = payload.find(' ', first);
+                const auto verb = payload.substr(first, separator - first);
+                if(separator == payload.npos || !(boost::iequals(verb, "IDENTIFY") || boost::iequals(verb, "AUTH") ||
+                    boost::iequals(verb, "LOGIN") || boost::iequals(verb, "PASS") || boost::iequals(verb, "AUTHENTICATE"))) continue;
+                const auto last = payload.find_last_not_of(' ');
+                if(last <= separator) continue;
+                const auto start = payload.find_last_of(' ', last);
+                const auto credential = payload.substr(start + 1, last - start);
+                if(boost::iequals(verb, "AUTHENTICATE") && (credential == "+" || credential == "*")) continue;
+                std::vector<std::string> targets;
+                boost::split(targets, line.message.params_[0], boost::is_any_of(","));
+                if(std::ranges::any_of(targets, [&](const auto &target)
+                    { return sameChannel(target, getNicknameFromPrefix(message.prefix_)); })) return true;
                 continue;
             }
             if(boost::iequals(message.command_, line.message.command_) && message.params_ == line.message.params_) return true;
@@ -2295,7 +2298,13 @@ namespace SudaGureum
         if(handleNickServReply(message)) return;
         if((message.command_ == "PRIVMSG" || message.command_ == "NOTICE") && reflectsCredential(message)) return;
         if(controlReply(message, label)) return;
-        if((message.command_ == "PRIVMSG" || message.command_ == "NOTICE") && message.params_.size() == 2 && isMyPrefix(message.prefix_))
+        // Use the same negotiated own/attempt/conversation/submission identity as
+        // archive reconciliation. The archive still verifies the reservation;
+        // matching startup text cannot pre-empt a runtime label before that check.
+        const auto personalEcho = classifyPersonalMessage(message, label);
+        const bool runtimeEcho = personalEcho && personalEcho->ownIdentity_ &&
+            personalEcho->echoConversationId_ > 0 && !personalEcho->echoSubmission_.empty();
+        if(!runtimeEcho && (message.command_ == "PRIVMSG" || message.command_ == "NOTICE") && message.params_.size() == 2 && isMyPrefix(message.prefix_))
         {
             const auto echo = std::ranges::find_if(attempt_->startupEchoes_, [&](const auto &sent) {
                 return sent.params_.size() == 2 && boost::iequals(sent.command_, message.command_) &&
@@ -2310,7 +2319,7 @@ namespace SudaGureum
         // TODO: assertions (error and close) or fail-safe process
 
         //print(decodeUtf8(nickname_ + "<<< " + encodeMessage(message)) + L"\r\n");
-        const bool reflected = reflectsStartupCommand(message);
+        const bool reflected = !runtimeEcho && reflectsStartupCommand(message);
         if(!reflected) Log::instance().info("{}<<< {}", nickname_, messageForLog(safeFeedback));
         if(reflected && (message.command_ == "NOTICE" || message.command_ == "PRIVMSG") &&
             (sameChannel(message.params_.front(), nickname_) || (isMyPrefix(message.prefix_) && privateChat(message)))) return;

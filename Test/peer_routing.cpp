@@ -150,10 +150,22 @@ namespace SudaGureum
                 "Startup recipient or ordinary equal-body DM was suppressed");
             wire(":Peer!u@host PRIVMSG Collector :reflected PRIVMSG Peer,Other :startup-private-marker\r\n");
             check(direct.size() == startupBefore + 5, "Quoted generic startup text was mistaken for protocol provenance");
+            const auto beforeAuthService = direct.size();
+            wire(":AuthBot!u@host PRIVMSG Collector :ordinary-before-auth-marker\r\n");
+            check(direct.size() == beforeAuthService + 1 && direct.back().peer_ == "AuthBot",
+                "An ordinary user was treated as a service before credential configuration");
             attempt->startupCommands_ = StartupCommands("PRIVMSG AuthBot :IDENTIFY startup-sensitive-marker");
             none(":AuthBot!u@host PRIVMSG Collector :reflected startup-sensitive-marker\r\n");
-            wire(":AuthBot!u@host PRIVMSG Collector :ordinary-after-auth-marker\r\n");
-            check(direct.back().peer_ == "AuthBot", "Startup authentication recipient lost ordinary DM eligibility");
+            none(":AuthBot!u@host PRIVMSG Collector :ordinary-after-auth-marker\r\n");
+            attempt->startupCommands_ = StartupCommands("PRIVMSG AuthBot,SecondAuth :LOGIN account cat");
+            const auto unrelatedBefore = direct.size();
+            wire(":Unrelated!u@host PRIVMSG Collector :back from vacation\r\n");
+            wire(":Unrelated!u@host PRIVMSG Collector :cat\r\n");
+            check(direct.size() == unrelatedBefore + 2 && direct.back().peer_ == "Unrelated",
+                "An unrelated user's credential substring became service provenance");
+            none(":AuthBot!u@host PRIVMSG Collector :You are now logged in\r\n");
+            none(":SecondAuth!u@host PRIVMSG Collector :Authentication accepted\r\n");
+            none(":AuthBot!u@host PRIVMSG Collector :password cat accepted\r\n");
             attempt->startupCommands_ = StartupCommands("PRIVMSG AuthBot :IDENTIFY    \nAUTHENTICATE +");
             const auto authBefore = direct.size();
             wire(":AuthBot!u@host PRIVMSG Collector :IDENTIFY is ordinary-empty-credential-marker\r\n");
@@ -170,7 +182,7 @@ namespace SudaGureum
                 "list-private-marker", "own-list-marker", "self-private-marker", "not-ours-private-marker", "nickserv-private-marker",
                 "nickserv-own-marker", "unconfirmed-identity-marker", "only-server-secret", "credential-tag-marker", "nick-secret",
                 "genuine-after-secret-marker", "startup-private-marker", "startup-notice-marker", "delayed-startup-reply-marker",
-                "multi-recipient-reply-marker", "delayed-notice-reply-marker", "eligible-after-startup-marker", "outbound-private-wire-marker", "startup-sensitive-marker", "ordinary-after-auth-marker", "ordinary-empty-credential-marker", "ordinary-plus+marker"})
+                "multi-recipient-reply-marker", "delayed-notice-reply-marker", "eligible-after-startup-marker", "outbound-private-wire-marker", "startup-sensitive-marker", "ordinary-before-auth-marker", "ordinary-after-auth-marker", "ordinary-empty-credential-marker", "ordinary-plus+marker", "back from vacation", "You are now logged in", "Authentication accepted", "password cat accepted"})
                 check(logged.find(marker) == std::string::npos, "Private body/credential/startup data reached wire log");
             const auto shortBefore = direct.size();
             wire(":BriefNick PRIVMSG Collector :bare-foreign-marker\r\n");

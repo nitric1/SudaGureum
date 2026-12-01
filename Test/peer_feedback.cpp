@@ -188,10 +188,22 @@ namespace SudaGureum
 
             socket = install(false);
             client->attempt_->whois_.startup(IrcMessage("PRIVMSG", {"Peer,Fresh", "startup chat"}));
-            send("Peer"); check(unknown() && started == 0, "Startup PRIVMSG 401 could be claimed by peer");
-            send("Fresh"); check(unknown() && started == 0, "Multi-target startup 401 exclusion omitted a peer");
-            client->attempt_->labelsEnabled_ = true; send("Peer");
-            check(started == 1 && socket->last_.starts_with("@label="), "Exact labels were blocked by plain startup feedback");
+            send("Peer"); check(started == 1, "Startup recipient permanently blocked a valid runtime reply");
+            const auto startupPlain = completeSend(socket);
+            wire(":local 401 Collector Peer :ambiguous startup refusal\r\n");
+            check(unknown() && !refused(), "Startup 401 was assigned to the runtime send");
+            wire(":local PONG local :" + startupPlain + "\r\n");
+            check(unknown(), "PONG confirmed ambiguous startup feedback");
+            send("Fresh"); check(started == 2 && socket->last_.starts_with("PRIVMSG Fresh :"),
+                "Multi-target startup blocked another valid runtime reply");
+            socket->complete(); const auto freshBarrier = client->awaitingResponse_->barrier_; socket->complete();
+            wire(":local PONG local :" + freshBarrier + "\r\n");
+            check(outcomes.back() == IrcClient::WriteOutcome::Sent, "Error-free startup-recipient send did not settle");
+            ++cases;
+
+            socket = install(true);
+            client->attempt_->whois_.startup(IrcMessage("PRIVMSG", {"Peer,Fresh", "startup chat"}));
+            send("Peer"); check(started == 1 && socket->last_.starts_with("@label="), "Exact labels blocked by startup feedback");
             const auto startupLabel = socket->last_.substr(7,socket->last_.find(' ')-7);
             const auto startupBarrier = completeSend(socket);
             wire("@label=" + startupLabel + " :local 401 Collector Peer :no peer\r\n");

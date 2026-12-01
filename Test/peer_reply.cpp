@@ -100,7 +100,13 @@ namespace SudaGureum
             };
             auto countWrites = [&]
             { return std::ranges::count_if(socket->writes, [](const auto &line) { return line.find("PRIVMSG Peer :") != std::string::npos; }); };
+            // A runtime reservation with the same text as startup traffic owns its
+            // exact label, including replay and BATCH after the initial window.
+            client->attempt_->startupCommands_ = StartupCommands("PRIVMSG Peer :same private payload");
+            client->attempt_->startupWritten_ = 1;
+            client->attempt_->whois_.startup(IrcMessage("PRIVMSG", {"Peer", "same private payload"}));
             auto first = send('1', "same private payload");
+            client->attempt_->startupEchoes_.emplace_back("PRIVMSG", std::vector<std::string>{"Peer", "same private payload"});
             const auto firstLabel = label();
             socket->complete(); // Written outcome and PING are now pending.
             wire("@label=" + firstLabel + " :Collector PRIVMSG Peer :same private payload\r\n");
@@ -132,6 +138,9 @@ namespace SudaGureum
             require(user->archive().readRecentMessages("server", peer.id_, 100).size() == afterBatch,
                 "Repeated effective BATCH peer label duplicated history");
             finish();
+            // End the startup-only fixture phase before ordinary 301/WHOIS checks.
+            client->attempt_->startupCommands_ = StartupCommands(); client->attempt_->startupWritten_ = 0;
+            client->attempt_->startupEchoes_.clear(); client->attempt_->whois_ = Whois();
             const auto written = countWrites();
             require(!user->submit(server, peer, second, "same private payload").created_, "Repeated ID reserved a second send");
             require(user->submit(server, peer, second, "changed payload").conflict_, "Submission text conflict disappeared");

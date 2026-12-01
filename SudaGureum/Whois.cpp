@@ -222,9 +222,9 @@ namespace SudaGureum
             std::ranges::any_of(drains_, matches) || std::ranges::any_of(startup_, matches);
     }
 
-    bool Whois::mayOwn401(std::string_view nickname, const SameNick &same) const
+    bool Whois::mayOwn401(std::string_view nickname, const SameNick &same, bool includeStartupFeedback) const
     {
-        return unknownStartup_ || feedbackOverlap(nickname, same) || (pending_ && pending_->label_.empty() && pending_->attribution_.matches(nickname, same)) ||
+        return unknownStartup_ || (includeStartupFeedback && feedbackOverlap(nickname, same)) || (pending_ && pending_->label_.empty() && pending_->attribution_.matches(nickname, same)) ||
             std::ranges::any_of(drains_, [&](const auto &scope) { return scope.matches(nickname, same); }) ||
             std::ranges::any_of(startup_, [&](const auto &scope) { return scope.matches(nickname, same); });
     }
