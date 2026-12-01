@@ -1747,10 +1747,6 @@ namespace SudaGureum
                 (message->peer_ ? !currentPeerScope(*message->peer_, message->target_) : findChannel(message->target_) == channels_.end()))
                 message->callback_(WriteOutcome::Failed, {}, message->peer_ ?
                     "The private destination is no longer available on this IRC attempt." : "Not joined to the channel. Submit again after joining.");
-            else if(message->peer_ && !attempt->labelsEnabled_ &&
-                (attempt->whois_.mayOwn401(message->target_, [this](auto a, auto b) { return sameChannel(a, b); }, false) ||
-                    inviteFeedback(message->target_) || peerFeedback(message->target_, true)))
-                message->callback_(WriteOutcome::Unknown, {}, "Send not dispatched: earlier nickname feedback is unresolved. Keep the draft.");
             else if(attempt->sendOrder_ == std::numeric_limits<int64_t>::max() ||
                 !message->started_(attempt->echoScope_, ++attempt->sendOrder_, nickname_))
                 message->callback_(WriteOutcome::Failed, {}, "The submission could not be prepared. Keep the draft and try again.");
@@ -2025,7 +2021,8 @@ namespace SudaGureum
         responseTimer_.cancel();
         if(message->peer_ && !message->echoConfirmed_ && timeout) message->uncertain_ = true;
         if(message->peer_ && !message->labeled_ && !message->echoConfirmed_ &&
-            (timeout || message->uncertain_) && attempt_->retiredPeers_.size() < 32)
+            (timeout || message->uncertain_) && attempt_->retiredPeers_.size() < 32 &&
+            !peerFeedback(message->target_, true))
             attempt_->retiredPeers_.push_back(message->peerFeedback_);
         if(timeout && !message->peer_ && !std::ranges::any_of(ambiguousFeedbackChannels_, [this, &message](const auto &channel)
             { return sameChannel(channel, message->target_); }))

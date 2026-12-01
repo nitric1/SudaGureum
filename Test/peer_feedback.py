@@ -54,29 +54,45 @@ def run(executable, directory, certificates, operation):
                     params = dict(scope, join=opened['state']['controls']['join'], nickname='FirstPeer')
                     client.send_request('invite', 'channel.invite', params=params)
                     irc.wait('Collector', 'INVITE FirstPeer #send')
-                pending = send(client, server, first, 'blocked private payload')
+                payload = 'explicit private payload'
+                barrier_index = len(irc.barriers)
+                pending = send(client, server, first, payload)
                 ping(irc, connection, 'Collector', 'active-feedback-owner')
                 check(not irc.wire_messages(), 'Peer wrote through an active same-nickname action')
-                # Changing views cancels the action but retains unresolved native feedback ownership.
                 client.command('conversation.open', server=server, conversation=first, generation='retired-owner')
+                # A written INVITE reserves feedback until its eight-second deadline.
+                # Observe the fresh write with delivery margin before checking its outcome.
+                irc.wait('Collector', 'PRIVMSG FirstPeer :' + payload, timeout=12)
+                barrier = irc.barrier(barrier_index)
+                irc.send(connection, b':local 401 Collector FirstPeer :private late refusal\r\n')
+                irc.pong(connection, barrier)
                 settled(client, server, first, pending, 'unknown')
-                irc.send(connection, b':local 401 Collector FirstPeer :private late refusal\r\n'
-                                    b':local PONG local :unrelated-old-pong\r\n')
-                ping(irc, connection, 'Collector', 'retired-feedback-owner')
-                again = send(client, server, first, 'new blocked private payload')
+                again = send(client, server, first, payload)
+                barrier = irc.barrier(barrier_index + 1)
+                irc.send(connection, b':local 401 Collector FirstPeer :another late private refusal\r\n')
+                irc.pong(connection, barrier)
                 settled(client, server, first, again, 'unknown')
-                check(not irc.wire_messages(), 'Retired feedback allowed an indistinguishable peer send')
-                # Unrelated targets remain independent even when the old action has a drain.
+                check(len(irc.wire_messages()) == 2, 'A fresh explicit retry did not write exactly once')
+                clean = send(client, server, first, payload)
+                barrier = irc.barrier(barrier_index + 2)
+                irc.pong(connection, barrier)
+                settled(client, server, first, clean, 'sent')
+                history = client.command('conversation.open', server=server, conversation=first,
+                                         generation='explicit-retry-history')['data']['entries']
+                for identifier, expected in ((pending, 'unknown'), (again, 'unknown'), (clean, 'sent')):
+                    rows = [row for row in history if row.get('submission') == identifier]
+                    check(len(rows) == 1 and rows[0]['outcome'] == expected and rows[0]['text'] == payload,
+                          'A new intent changed or duplicated an earlier send outcome')
                 success = send(client, server, other, 'unrelated private payload')
-                barrier = irc.barrier(0)
+                barrier = irc.barrier(barrier_index + 3)
                 irc.send(connection, b':local 401 Collector FirstPeer :another late private refusal\r\n')
                 irc.pong(connection, barrier)
                 settled(client, server, other, success, 'sent')
                 refusal = send(client, server, other, 'rejected private payload')
-                barrier = irc.barrier(1)
+                barrier = irc.barrier(barrier_index + 4)
                 irc.send(connection, b':local 401 Collector OtherPeer :private current refusal\r\n')
                 irc.pong(connection, barrier)
-                failed = settled(client, server, other, refusal, 'failed')
+                settled(client, server, other, refusal, 'failed')
                 history = client.command('conversation.open', server=server, conversation=other,
                                          generation='failed-peer-history')['data']['entries']
                 rows = [row for row in history if row.get('submission') == refusal]
@@ -84,13 +100,14 @@ def run(executable, directory, certificates, operation):
                       'Post-write rejection did not mark its single outgoing history row failed')
                 for _ in range(2):
                     settled(client, server, first, pending, 'unknown')
+                    settled(client, server, first, again, 'unknown')
                     settled(client, server, other, refusal, 'failed')
-                check(len(irc.wire_messages()) == 2, 'Feedback recovery retransmitted private chat')
+                check(len(irc.wire_messages()) == 5, 'Feedback recovery retransmitted private chat')
         output = ''.join(path.read_text(encoding='utf-8', errors='replace')
                          for path in Path(values['log_path']).glob('*') if path.is_file())
-        for marker in ('blocked private payload', 'private late refusal', 'private current refusal'):
+        for marker in ('explicit private payload', 'private late refusal', 'private current refusal'):
             check(marker not in output, 'Private feedback or payload appeared in ordinary logs')
-    print('PASS: active/retired', operation, 'excludes same-peer sends; unrelated send, exact plain 401 and lookup remain scoped')
+    print('PASS: active', operation, 'serializes sends; fresh same-peer retries write once, old refusals stay Unknown and lookup never resends')
 
 
 def main():

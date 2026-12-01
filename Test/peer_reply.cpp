@@ -179,6 +179,35 @@ namespace SudaGureum
             wire("@label=" + refusedLabel + " :local 401 Collector Peer :No such nick\r\n");
             require(user->submission("server", peer.id_, refused)->state_ == Submission::Failed, "Attributable peer 401 did not fail");
             finish();
+            client->attempt_->labelsEnabled_ = false;
+            client->attempt_->whois_.startup(IrcMessage("PRIVMSG", {"Peer", "startup greeting"}));
+            std::vector<std::string> uncertainIds;
+            for(char seed : {'c', 'd', 'e'})
+            {
+                const auto count = countWrites();
+                const auto id = send(seed, "private explicit retry payload"); socket->complete();
+                require(countWrites() == count + 1 && client->awaitingResponse_, "Fresh durable retry was suppressed");
+                wire(":local 401 Collector Peer :possibly old startup refusal\r\n"); finish();
+                require(user->submission("server", peer.id_, id)->state_ == Submission::Unknown &&
+                    user->submission("server", peer.id_, id)->archiveId_, "Written retry lost its archived row or uncertainty");
+                uncertainIds.push_back(id);
+            }
+            require(client->attempt_->retiredPeers_.size() == 1, "Durable retries duplicated retired attribution");
+            const auto retryWrites = countWrites();
+            for(const auto &id : uncertainIds) user->submission("server", peer.id_, id);
+            poll(); require(countWrites() == retryWrites, "Unknown lookup automatically retransmitted");
+            client->attempt_->labelsEnabled_ = true;
+            const auto confirmedRetry = send('f', "private explicit retry payload");
+            const auto confirmedRetryLabel = label(); socket->complete();
+            wire("@label=" + confirmedRetryLabel + " :Collector PRIVMSG Peer :private explicit retry payload\r\n"); finish();
+            require(user->submission("server", peer.id_, confirmedRetry)->state_ == Submission::Sent &&
+                user->submission("server", peer.id_, confirmedRetry)->archiveId_, "Matched label lost an explicit retry");
+            for(const auto &id : uncertainIds) require(user->submission("server", peer.id_, id)->state_ == Submission::Unknown,
+                "Matched retry label settled an older uncertain ID");
+            const auto retriedRows = user->archive().readRecentMessages("server", peer.id_, 100);
+            require(std::ranges::count_if(retriedRows, [](const auto &row) { return row.message_ == "private explicit retry payload"; }) == 4,
+                "Explicit writes did not retain exactly one row per fresh submission ID");
+            client->attempt_->whois_ = Whois(); // End the startup-specific fixture phase.
             auto away = send('5', "private away payload");
             const auto awayLabel = label(); socket->complete();
             wire(":local 301 Collector Peer :Away advisory\r\n");
@@ -232,7 +261,7 @@ namespace SudaGureum
             user->submission("server", peer.id_, unknown); user->submission("server", peer.id_, unknown); poll();
             require(countWrites() == beforeUnknown, "Unknown recovery replayed IRC");
             require(user->archive().unreadMentions(100).mentions_.empty(), "Private send created a channel mention");
-            for(const auto *body : {"same private payload","waves privately","private refusal payload","private queued payload","private lost-reply payload"})
+            for(const auto *body : {"same private payload","waves privately","private refusal payload","private queued payload","private lost-reply payload","private explicit retry payload"})
                 require(captured.find(body) == std::string::npos, "Private reply entered ordinary logs");
             std::cout << "PASS: shared peer reply/ACTION, exact direct/BATCH replay, foreign/equal-text isolation, recovery, 401/301 and queued scope guards\n";
         }

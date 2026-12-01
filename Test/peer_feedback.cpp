@@ -51,6 +51,7 @@ namespace SudaGureum
             std::vector<Whois::Result> lookups;
             std::vector<std::string> controls;
             size_t started = 0, cases = 0;
+            uint64_t requestSequence = 0;
             auto poll = [&] { client->ioc_.restart(); client->ioc_.poll(); };
             auto install = [&](bool labels)
             {
@@ -96,7 +97,7 @@ namespace SudaGureum
                 client->submitPeerMessage(nick, "private-send-marker", client->peerAvailability(),
                     [&](const auto &, auto, const auto &) { ++started; return true; },
                     [&](auto outcome, const auto &, const auto &) { if(outcome != IrcClient::WriteOutcome::Written) outcomes.push_back(outcome); },
-                    "11111111111111111111111111111111", 1);
+                    std::format("{:032x}", ++requestSequence), 1);
                 poll();
             };
             auto completeSend = [&](const auto &socket)
@@ -129,7 +130,11 @@ namespace SudaGureum
             auto expired = client->attempt_->whois_.expire(Whois::Clock::now() + std::chrono::seconds(9));
             check(bool(expired), "WHOIS expiry fixture failed"); client->completeWhois(std::move(*expired));
             const auto before = socket->writes_; send("Peer");
-            check(unknown() && started == 0 && socket->writes_ == before, "WHOIS drain allowed an ambiguous peer write"); ++cases;
+            check(started == 1 && socket->writes_ == before + 1, "WHOIS drain permanently blocked a new explicit send");
+            const auto afterDrain = completeSend(socket);
+            wire(":local 401 Collector Peer :late WHOIS refusal\r\n");
+            wire(":local PONG local :" + afterDrain + "\r\n");
+            check(unknown() && !refused(), "Retired WHOIS refusal was assigned to the new send"); ++cases;
 
             socket = install(false); invite("Peer"); socket->complete(); send("Peer");
             check(started == 0, "Peer raced an active INVITE");
@@ -140,16 +145,34 @@ namespace SudaGureum
 
             socket = install(false); invite("Peer"); socket->complete(); client->finishControl("unconfirmed");
             const auto inviteWrites = socket->writes_; send("Peer");
+            check(started == 1 && socket->writes_ == inviteWrites + 1, "Retired INVITE suppressed a new explicit send");
+            const auto retiredInviteBarrier = completeSend(socket);
             wire(":local 401 Collector Peer :late invite failure\r\n");
-            check(unknown() && started == 0 && socket->writes_ == inviteWrites, "Retired INVITE failed an unrelated send"); ++cases;
+            wire(":local PONG local :" + retiredInviteBarrier + "\r\n");
+            check(unknown() && !refused(), "Retired INVITE failed an unrelated send"); ++cases;
 
             socket = install(false); send("Peer"); completeSend(socket); client->finishResponseWindow(true);
             check(unknown() && client->attempt_->retiredPeers_.size() == 1, "Peer timeout was silently confirmed or unbounded");
             lookup("Peer"); invite("Peer");
             check(lookups.back().error_ == "whois_draining" && controls.back() == "unconfirmed", "Retired peer did not exclude WHOIS/INVITE");
-            const auto retiredWrites = socket->writes_; send("Peer");
-            check(unknown() && socket->writes_ == retiredWrites, "Indistinguishable retry reached wire");
-            send("Fresh"); check(started == 2 && socket->last_.starts_with("PRIVMSG Fresh :"), "Retired peer blocked a different nick"); ++cases;
+            for(size_t retry = 0; retry < 40; ++retry)
+            {
+                const auto count = started; send("Peer"); check(started == count + 1, "Retired peer suppressed explicit retry");
+                const auto retryBarrier = completeSend(socket);
+                wire(":local 401 Collector Peer :possibly old peer refusal\r\n");
+                wire(":local PONG local :" + retryBarrier + "\r\n");
+                check(unknown() && !refused(), "Retry claimed an indistinguishable old refusal");
+            }
+            check(client->attempt_->retiredPeers_.size() == 1, "Repeated same-target uncertainty exhausted the drain bound");
+            send("Peer"); const auto cleanRetryBarrier = completeSend(socket);
+            wire(":local PONG local :" + cleanRetryBarrier + "\r\n");
+            check(outcomes.back() == IrcClient::WriteOutcome::Sent, "Old ambiguity forced an error-free explicit retry to fail");
+            const auto freshStarted = started; send("Fresh");
+            check(started == freshStarted + 1 && socket->last_.starts_with("PRIVMSG Fresh :"), "Retired peer blocked a different nick");
+            socket->complete(); const auto distinctBarrier = client->awaitingResponse_->barrier_; socket->complete();
+            wire(":local 401 Collector Fresh :unique fresh refusal\r\n");
+            wire(":local PONG local :" + distinctBarrier + "\r\n");
+            check(refused(), "Same-target retirement polluted a distinct nick's unique refusal"); ++cases;
 
             // Defensive receive arbitration: inject old WHOIS ownership after a peer
             // was dispatched, as can happen when processing late attempt-local evidence.
@@ -184,7 +207,11 @@ namespace SudaGureum
             socket = install(false); lookup("Peer"); socket->complete(); send("Peer");
             check(started == 0, "Cancellation fixture failed to hold peer");
             client->cancelWhois(client->attempt_->whoisScope_); poll();
-            check(unknown() && started == 0, "WHOIS cancellation stranded queued peer or lost its drain"); ++cases;
+            check(started == 1, "WHOIS cancellation stranded queued explicit peer send");
+            const auto cancelledBarrier = completeSend(socket);
+            wire(":local 401 Collector Peer :cancelled WHOIS refusal\r\n");
+            wire(":local PONG local :" + cancelledBarrier + "\r\n");
+            check(unknown(), "Cancelled WHOIS refusal was misattributed"); ++cases;
 
             socket = install(false);
             client->attempt_->whois_.startup(IrcMessage("PRIVMSG", {"Peer,Fresh", "startup chat"}));
@@ -194,7 +221,15 @@ namespace SudaGureum
             check(unknown() && !refused(), "Startup 401 was assigned to the runtime send");
             wire(":local PONG local :" + startupPlain + "\r\n");
             check(unknown(), "PONG confirmed ambiguous startup feedback");
-            send("Fresh"); check(started == 2 && socket->last_.starts_with("PRIVMSG Fresh :"),
+            for(size_t retry = 0; retry < 5; ++retry)
+            {
+                const auto count = started; send("Peer"); check(started == count + 1, "Completed startup uncertainty blocked a new explicit send");
+                const auto retryBarrier = completeSend(socket);
+                wire(":local 401 Collector Peer :possibly old startup refusal\r\n");
+                wire(":local PONG local :" + retryBarrier + "\r\n"); check(unknown(), "Startup retry was falsely confirmed");
+            }
+            check(client->attempt_->retiredPeers_.size() == 1, "Startup retries grew duplicate attribution records");
+            send("Fresh"); check(started == 7 && socket->last_.starts_with("PRIVMSG Fresh :"),
                 "Multi-target startup blocked another valid runtime reply");
             socket->complete(); const auto freshBarrier = client->awaitingResponse_->barrier_; socket->complete();
             wire(":local PONG local :" + freshBarrier + "\r\n");
@@ -229,12 +264,28 @@ namespace SudaGureum
             wire(":local 401 Collector Fresh :no invitee\r\n");
             check(controls == std::vector<std::string>{"refused"}, "Retired peer masked unrelated INVITE refusal"); ++cases;
 
+            socket = install(false); send("Peer"); completeSend(socket); client->finishResponseWindow(true);
+            client->attempt_->labelsEnabled_ = true; send("Peer");
+            const auto retryLabel = socket->last_.substr(7,socket->last_.find(' ')-7);
+            const auto labeledRetryBarrier = completeSend(socket);
+            wire(":local 401 Collector Peer :ambiguous untagged label refusal\r\n"); check(unknown() && !refused(), "Plain 401 claimed a labeled retry");
+            wire("@label=old-attempt :local 401 Collector Peer :old label\r\n"); check(!refused(), "Old label claimed a retry");
+            wire("@label=" + retryLabel + " :local 401 Collector Peer :exact retry refusal\r\n");
+            wire(":local PONG local :" + labeledRetryBarrier + "\r\n"); check(refused(), "Exact label did not settle its own retry independently"); ++cases;
+
             socket = install(false); send("Peer[");
             socket->complete(); socket->complete(); client->finishResponseWindow(true);
             client->serverOptions_["CASEMAPPING"] = "ascii";
             check(client->peerFeedback("Peer{",true), "Retired peer lost dispatch mapping aliases");
             client->attempt_->retiredPeers_.resize(32);
-            check(client->peerFeedback("Unrelated",true), "Retired peer cap did not fail conservatively"); ++cases;
+            check(client->peerFeedback("Unrelated",true), "Retired peer cap did not fail conservatively");
+            client->refreshPeerAvailability();
+            const auto cappedStarted = started; send("Fresh");
+            check(started == cappedStarted + 1, "Saturated attribution suppressed an explicit send");
+            socket->complete(); const auto cappedBarrier = client->awaitingResponse_->barrier_; socket->complete();
+            wire(":local 401 Collector Fresh :ambiguous saturated refusal\r\n");
+            wire(":local PONG local :" + cappedBarrier + "\r\n");
+            check(unknown() && client->attempt_->retiredPeers_.size() == 32, "Saturated attribution invented certainty or grew beyond its bound"); ++cases;
             check(logged.find("private-send-marker") == std::string::npos && logged.find("private-refusal-marker") == std::string::npos &&
                 logged.find("private-overlap-marker") == std::string::npos && logged.find("private-whois-marker") == std::string::npos,
                 "Private peer/WHOIS feedback entered logs");
