@@ -1,8 +1,8 @@
 # SudaGureum 0.9 implementation plan
 
-Deliver the three stages of the [product plan](product-plan-0.9.md) in order. Each feature commit includes its browser entry point, authenticated WSS path, IRC or archive behavior and relevant fixture. Update the [client reference](conversation-api.md) when an operation ships. The operation names below specify the proposed additions to 0.8.
+This plan follows the three stages of the [product plan](product-plan-0.9.md). Each stage connects a browser action to the authenticated WSS API and the IRC or archive operation it uses. The [client reference](conversation-api.md) describes the shipped protocol. See [release acceptance](#release-acceptance) for verification results.
 
-## Starting point
+## Starting point in 0.8
 
 - `history.js` currently saves the draft, submission ID and revision before calling `submission.send`. `Submission::validText` rejects CTCP delimiters. Both the browser and HTTPS history already render ACTION from archived PRIVMSG text. Preserve the distinction between composer input, validated data and encoded IRC bytes.
 - `WebSocketConnection` already checks sessions, owns one account and one selected conversation subscription and supports correlated requests. `User` resolves a saved server to its current IRC worker. `IrcClient::procMessage` handles own NICK, channel TOPIC, role MODE, KICK, NAMES and scoped WHOIS. The browser exposes current roster snapshots and opaque member tokens. Topic state arrives on its own conversation subscription.
@@ -153,6 +153,14 @@ Keep the existing authenticated socket, request envelopes, operation names, acco
 
 Keep the existing exact-schema, no-migration policy. A populated 0.8 or S1/S2 archive is incompatible with the first S3 build. In `Test/archive_startup.py` verify the nonzero exit and named offending file before IRC or HTTPS starts, with both databases and their SQLite journal files untouched. Exercise an incompatible account and a malformed archive separately. A compatible `User.db` continues to authenticate the same account.
 
-When S3 ships, update the README Data instructions. Stop the service, back up the configured `data_path`, and retain the incompatible `Archive.db` together with any matching `-wal`, `-shm` or `-journal` files before starting with a fresh archive. Keep the compatible `User.db` and the same `user_id`. The configuration seeds the first server and channel. Earlier history, read positions, send outcomes, additional server profiles, credentials, startup commands and saved joins stay in the retained archive. Re-enter any additional settings needed by the new installation. Keep the backup private.
+The [README data instructions](../README.md#data) explain how to retain the old archive and its SQLite sidecars, reuse a compatible account and configure a fresh archive.
 
-On a populated 0.9 fixture, restore a stopped-service backup into a separate data directory. With the same configured account, verify the saved server settings, one channel and one peer history, both read positions and a settled submission. Build and verify each implementation commit from its own sources. For Windows fixtures, stop the previous service before placing each MSBuild or CMake executable at `N:\AppN\SudaGureum\x64\Release\SudaGureum.exe`. Launch only that path, use separate fixture directories and leave the last tested executable there.
+On a populated 0.9 fixture, restore a stopped-service backup into a separate data directory. Verify the saved server settings, one channel and one peer history, both read positions and a settled submission. For Windows tests, run both build variants in turn from the checkout's `x64/Release/SudaGureum.exe`. Stop the service before replacing the executable and keep the last tested build in place.
+
+## Release acceptance
+
+Independent review and QA passed R1–R12 on Windows x64 Release builds from MSBuild and CMake. QA ran 25 cases per build using Chrome, an independent WSS client and local IRC peers. The cases exercised both plain IRC and labeled responses.
+
+- Both builds confirmed nickname and away changes, literal slash text and ACTION messages. Topic, voice, operator, invite and kick controls followed server responses. A stale member selection could not confirm a change against a replacement user. [Composer tests](../Test/composer_commands.py) · [Channel controls](../Test/channel_actions.py) · [Member identity](../Test/channel_reply_ownership.py)
+- A private message received before sign-in survived restart. `/query`, the roster’s Message action and `/msg` opened the same peer history. After a missing web response, the browser recovered by submission ID, preserved existing drafts and sent no duplicate. QA also verified account and network isolation and checked ordinary logs after plain, labeled and batched private refusals. [Private conversation tests](../Test/peer_conversations.py) · [Refusal privacy](../Test/peer_refusal_privacy.py)
+- Starting the service and running account setup both rejected a populated obsolete archive before network activity. Its databases and SQLite sidecars remained byte-identical. Restoring a stopped 0.9 backup into a separate directory preserved channel and peer histories, read positions and saved send results. [Archive rejection tests](../Test/release_upgrade.py) · [Backup and startup instructions](../README.md#data)
