@@ -552,3 +552,19 @@ by the existing ACTION parser. Only these valid spelling/framing variants normal
 the same canonical payload for echo reconciliation. The body remains byte-exact, and the
 account, server, destination, active attempt and reserved send order retain their existing
 guards. Different, malformed or rewritten bodies are not guessed as earlier submissions.
+
+### Exact labeled echo identity
+
+A negotiated direct label or labeled batch on an own channel echo can identify its
+reserved submission even when the server changes the body. Decode only the current
+attempt label format, verify its catalog channel ID in the owning account, and match
+the existing echo reservation by user, server, channel, attempt and submission ID.
+Keep the original canonical archive text and consume that reservation once. Unknown,
+foreign-target and retired-attempt labels cannot fall back to a different text-only
+reservation. Untagged echoes retain the exact-body/narrow ACTION-equivalence rules.
+
+An untagged NICK event on a labeled connection still requires an unambiguous startup
+target before it can be paired with ACK. An exact labeled own NICK remains authoritative.
+Startup `AWAY :` is a clear just like parameterless AWAY. Confirmed own renames move both
+active AWAY recipient evidence and retired recipient records together, preserving safe
+set/clear confirmation while withholding ambiguous shared refusals.

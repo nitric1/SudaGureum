@@ -57,7 +57,7 @@ namespace SudaGureum
         void prepareSubmissionEcho(const std::string &userId, const std::string &serverName, const std::string &channel,
             const std::string &id, const std::string &attempt, int64_t order, const std::string &nickname);
         EchoMatch reconcileEcho(const std::string &userId, const std::string &serverName, const std::string &channel,
-            const std::string &attempt, const std::string &text);
+            const std::string &attempt, const std::string &text, const std::string &verifiedSubmission = {});
         void discardSubmissionEchoes(const std::string &userId, const std::string &serverName);
 
     private:

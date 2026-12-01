@@ -29,6 +29,7 @@ class CommandIrc(SendingIrc):
         self.control_frames = []
         self.away = {}
         self.silent_away = set()
+        self.message_labels = {}
         super().__init__(echo=True)
 
     def confirm(self, conn, channel):
@@ -115,6 +116,7 @@ class CommandIrc(SendingIrc):
                     elif command == "PING":
                         self.send(conn, f":local PONG local :{value.lstrip(':')}\r\n".encode())
                     elif command == "PRIVMSG":
+                        self.message_labels[value] = label
                         if value.endswith((" :\x01ACTION refused action\x01", " :\x01ACTION   refused action\x01", " :/nick Alice", " :/nick APILiteral")):
                             self.send(conn, f"{tag}:local 404 {nick} #send :Action refused\r\n".encode())
                             continue
@@ -303,11 +305,12 @@ if __name__ == "__main__":
     parser.add_argument("executable", type=Path)
     parser.add_argument("--browser-channel", default="chrome")
     parser.add_argument("--openssl", default="openssl")
+    parser.add_argument("--browser-only", action="store_true", help="Run the native composer browser checks without repeating the API cases")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="suda-composer-commands-") as temp:
         root = Path(temp)
         certificate(root, args.openssl)
-        for labels in (False, True):
+        for labels in (() if args.browser_only else (False, True)):
             directory = root / str(labels)
             directory.mkdir()
             # Certificates are shared; fixture data and logs remain per case.

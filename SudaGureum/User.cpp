@@ -1210,7 +1210,11 @@ namespace SudaGureum
             flushCollection(info->name_, *channel);
             if(args.ownIdentity_)
             {
-                auto echo = archive_.reconcileEcho(info->name_, *channel, args.attempt_, args.message_);
+                // A label is proof only for the current attempt and this catalog target.
+                // Unknown/foreign labels must not borrow a text-only reservation.
+                const bool verified = !args.echoSubmission_.empty() && args.echoChannelId_ == record->id_;
+                auto echo = args.labeled_ && !verified ? EchoMatch{} :
+                    archive_.reconcileEcho(info->name_, *channel, args.attempt_, args.message_, verified ? args.echoSubmission_ : "");
                 if(echo.matched_)
                 {
                     if(echo.insertedId_) trackCollectionReceipt(info->name_, *channel, *echo.insertedId_, logLine.time_);

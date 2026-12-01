@@ -191,8 +191,32 @@ namespace SudaGureum
             request("AWAY", ""); socket->complete();
             client->procMessage(IrcMessage("local", "305", {"Renamed", "clear"}));
             check(state == "confirmed", "Opposite startup AWAY disabled clear confirmation");
+            attempt->startupCommands_ = StartupCommands("AWAY :"); attempt->startupWritten_ = 1;
+            request("AWAY", "");
+            check(state == "unconfirmed" && !socket->writeCallback_, "Explicit-empty startup AWAY was classified as set");
+            attempt->startupCommands_ = StartupCommands(); attempt->startupWritten_ = 0;
+            request("AWAY", "old clear"); socket->complete(); client->finishControl("unconfirmed");
+            request("AWAY", ""); socket->complete();
+            client->procMessage(IrcMessage("Renamed!u@h", "NICK", {"MovedDuringAway"}));
+            client->procMessage(IrcMessage("local", "461", {"MovedDuringAway", "AWAY", "stale shared"}));
+            client->procMessage(IrcMessage("local", "FAIL", {"AWAY", "REFUSED", "stale shared"}));
+            check(state.empty(), "Mid-request rename detached active and retired AWAY recipients");
+            client->procMessage(IrcMessage("local", "305", {"MovedDuringAway", "clear"}));
+            check(state == "confirmed", "Mid-request rename disabled clear confirmation");
+            attempt->retiredControls_.clear(); attempt->labelsEnabled_ = true;
+            attempt->startupCommands_ = StartupCommands("NICK Startup"); attempt->startupWritten_ = 1;
+            request("NICK", "Startup"); socket->complete();
+            const auto label = attempt->controlLabel_;
+            client->procMessage(IrcMessage("MovedDuringAway!u@h", "NICK", {"Startup"}));
+            IrcMessage ack("local", "ACK", {}); ack.tags_["label"] = label; client->procMessage(ack);
+            check(state.empty(), "Labeled ACK claimed an untagged delayed startup NICK");
+            client->finishControl("unconfirmed"); attempt->retiredControls_.clear();
+            request("NICK", "Startup"); socket->complete();
+            IrcMessage confirmed("Startup!u@h", "NICK", {"Startup"});
+            confirmed.tags_["label"] = attempt->controlLabel_; client->procMessage(confirmed);
+            check(state == "confirmed", "Exact labeled own NICK was blocked by startup ambiguity");
             client->forceClose();
-            std::cout << "PASS: targeted startup/retired control evidence, opposite away forms and unique/shared refusals\n";
+            std::cout << "PASS: targeted startup/retired controls, empty AWAY, mid-request nick and split label proof\n";
         }
 
         static int run()

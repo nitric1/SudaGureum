@@ -1028,21 +1028,21 @@ namespace SudaGureum
     }
 
     EchoMatch ArchiveDB::reconcileEcho(const std::string &userId, const std::string &serverName, const std::string &channel,
-        const std::string &attempt, const std::string &text)
+        const std::string &attempt, const std::string &text, const std::string &verifiedSubmission)
     {
         std::lock_guard<std::mutex> lock(lock_);
         SQLite::Transaction transaction(db_);
-        SQLite::Statement query(db_, "SELECT sendOrder, submissionId, nickname FROM OutgoingEcho"
-            " WHERE userId = ? AND serverName = ? AND channel = ? AND attempt = ? AND text = ?"
-            " ORDER BY sendOrder LIMIT 1");
+        SQLite::Statement query(db_, std::string("SELECT sendOrder, submissionId, nickname FROM OutgoingEcho") +
+            " WHERE userId = ? AND serverName = ? AND channel = ? AND attempt = ? AND " +
+            (verifiedSubmission.empty() ? "text = ?" : "submissionId = ?") + " ORDER BY sendOrder LIMIT 1");
         query.bind(1, userId); query.bind(2, serverName); query.bind(3, channel); query.bind(4, attempt);
-        query.bind(5, text);
+        query.bind(5, verifiedSubmission.empty() ? text : verifiedSubmission);
         if(!query.executeStep()) return {};
         const auto order = query.getColumn(0).getInt64();
         const auto id = query.getColumn(1).getString();
         const auto nickname = query.getColumn(2).getString();
         auto submission = readSubmission(userId, serverName, channel, id);
-        if(!submission || submission->text_ != text || submission->state_ == Submission::Failed) return {};
+        if(!submission || (verifiedSubmission.empty() && submission->text_ != text) || submission->state_ == Submission::Failed) return {};
         auto insertedId = finishSubmissionInTransaction(userId, serverName, channel, id, Submission::Sent, nickname, "", true);
         SQLite::Statement consume(db_, "DELETE FROM OutgoingEcho"
             " WHERE userId = ? AND serverName = ? AND channel = ? AND attempt = ? AND sendOrder = ?");

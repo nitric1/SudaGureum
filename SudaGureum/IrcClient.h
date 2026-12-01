@@ -189,6 +189,9 @@ namespace SudaGureum
             std::string attempt_;
             bool ownIdentity_ = false;
             bool mention_ = false;
+            bool labeled_ = false;
+            std::string echoSubmission_;
+            int64_t echoChannelId_ = 0;
         };
 
         struct PersonalMessageArgs
@@ -341,7 +344,7 @@ namespace SudaGureum
         bool validControlScope(const std::shared_ptr<ControlScope> &scope) const;
         void finishControl(const std::string &state);
         bool controlReply(const IrcMessage &message, const std::string &label);
-        bool ambiguousControl(const ControlScope &scope, const std::string &recipient) const;
+        bool ambiguousControl(const ControlScope &scope, const std::string &recipient, bool untagged = false) const;
 
     private:
         IrcClientPool &pool_;

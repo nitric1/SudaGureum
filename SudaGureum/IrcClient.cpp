@@ -858,7 +858,7 @@ namespace SudaGureum
         if(callback) callback(state);
     }
 
-    bool IrcClient::ambiguousControl(const ControlScope &scope, const std::string &recipient) const
+    bool IrcClient::ambiguousControl(const ControlScope &scope, const std::string &recipient, bool untagged) const
     {
         const auto target = scope.command_ == "AWAY" ? (scope.argument_.empty() ? "clear" : "set") : scope.argument_;
         // Retired evidence is bounded and attempt-local. A different nickname target
@@ -866,12 +866,14 @@ namespace SudaGureum
         if(attempt_->retiredControls_.size() >= 32) return true;
         if(std::ranges::any_of(attempt_->retiredControls_, [&](const auto &old)
             { return old.command_ == scope.command_ && sameChannel(old.target_, target) && sameChannel(old.recipient_, recipient); })) return true;
-        if(attempt_->labelsEnabled_) return false;
+        if(attempt_->labelsEnabled_ && !untagged) return false;
         return std::ranges::any_of(attempt_->startupCommands_.lines(), [&](const auto &line)
         {
             if(!boost::iequals(line.message.command_, scope.command_)) return false;
             if(scope.command_ == "NICK") return line.message.params_.size() != 1 || sameChannel(line.message.params_[0], scope.argument_);
-            return line.message.params_.empty() == scope.argument_.empty();
+            if(line.message.params_.size() > 1) return true;
+            const bool clear = line.message.params_.empty() || line.message.params_[0].empty();
+            return clear == scope.argument_.empty();
         });
     }
 
@@ -915,7 +917,7 @@ namespace SudaGureum
         { finishControl("unconfirmed"); return privateLabel && message.command_ != "NICK"; }
         const auto &args = message.params_;
         const bool labeled = !label.empty() && label == attempt_->controlLabel_;
-        const bool unique = !ambiguousControl(*scope, attempt_->controlRecipient_);
+        const bool unique = !ambiguousControl(*scope, attempt_->controlRecipient_, true);
         const bool plain = !attempt_->labelsEnabled_ && label.empty() && unique;
         if(labeled && message.command_ == "ACK")
         {
@@ -2041,6 +2043,8 @@ namespace SudaGureum
                 // Late numeric replies may address the newly confirmed local nick.
                 for(auto &old : attempt_->retiredControls_)
                     if(sameChannel(old.recipient_, previous)) old.recipient_ = message.params_[0];
+                if(attempt_->control_ && attempt_->control_->command_ == "AWAY" && sameChannel(attempt_->controlRecipient_, previous))
+                    attempt_->controlRecipient_ = message.params_[0];
                 nickname_ = message.params_[0];
             }
             for(auto &channel : channels_)
@@ -2095,9 +2099,17 @@ namespace SudaGureum
             else
             {
                 const bool own = isMyPrefix(message.prefix_);
+                std::string echoSubmission;
+                int64_t echoChannel = 0;
+                if(own && attempt_->labelsEnabled_ && label.size() == 60 && label.starts_with(compactHex(attempt_->echoScope_)))
+                {
+                    const auto parsed = std::from_chars(label.data() + 22, label.data() + 38, echoChannel, 16);
+                    if(parsed.ec == std::errc{} && parsed.ptr == label.data() + 38 && echoChannel > 0)
+                        echoSubmission = expandHex(label.substr(38));
+                }
                 onChannelMessage(ChannelMessageArgs{shared_from_this(),
                     message.params_[0], getNicknameFromPrefix(message.prefix_), message.params_[1], attempt_->echoScope_, own,
-                    !own && mentionsNickname(message.params_[1])});
+                    !own && mentionsNickname(message.params_[1]), !label.empty(), echoSubmission, echoChannel});
             }
         }
         else if(message.command_ == "QUIT")
