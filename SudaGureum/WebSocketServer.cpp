@@ -704,19 +704,23 @@ namespace SudaGureum
         const auto weakUser = std::weak_ptr<User>(user_);
         const auto weakClient = std::weak_ptr<IrcClient>(client);
         const auto session = session_;
-        scope->valid_ = [weakScope, weakUser, weakClient, session, server = server_, channel = channelOperation ? channelId_ : 0]
+        scope->authorized_ = [weakScope, weakUser, weakClient, session, server = server_]
         {
             const auto scope = weakScope.lock(); const auto user = weakUser.lock(); const auto client = weakClient.lock();
             const auto authorized = UserSessions::instance().get(session.sessionKey_);
-            if(!scope || !scope->current_ || !user || !authorized || authorized->userId_ != session.userId_) return false;
-            // A terminal reply can outlive its dispatch member or join. The
-            // authorized view still receives the observed terminal result.
-            if(channel && scope->terminal_) return true;
-            if(!client) return false;
+            if(!scope || !scope->current_ || !user || !client || !authorized || authorized->userId_ != session.userId_) return false;
             const auto current = user->serverInfo(client.get());
             return current && current->name_ == server && current->desiredConnection_ &&
-                client->connectionInfo().attempt_ == scope->attempt_ &&
-                (!channel || user->currentChannelControl(server, channel, *scope));
+                client->connectionInfo().attempt_ == scope->attempt_;
+        };
+        scope->valid_ = [authorized = scope->authorized_, weakScope, weakUser, session, server = server_, channel = channelOperation ? channelId_ : 0]
+        {
+            const auto scope = weakScope.lock(); const auto user = weakUser.lock();
+            const auto sessionNow = UserSessions::instance().get(session.sessionKey_);
+            if(!scope || !scope->current_ || !user || !sessionNow || sessionNow->userId_ != session.userId_) return false;
+            // Deliver observed terminal results after the dispatch target disappears.
+            if(channel && scope->terminal_) return true;
+            return authorized() && (!channel || user->currentChannelControl(server, channel, *scope));
         };
         interactiveControl_ = scope;
         const auto subscription = subscription_;

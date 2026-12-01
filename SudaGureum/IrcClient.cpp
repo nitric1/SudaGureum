@@ -837,11 +837,27 @@ namespace SudaGureum
         return encodeMessage(IrcMessage(command, command == "AWAY" && argument.empty() ? std::vector<std::string>{} : std::vector<std::string>{argument})).size() + 2 <= 512;
     }
 
-    bool IrcClient::validControlScope(const std::shared_ptr<ControlScope> &scope)
+    bool IrcClient::validControlReplyScope(const std::shared_ptr<ControlScope> &scope)
     {
         if(!scope || !scope->current_ || closed_ || quitReady_ || !attempt_ ||
             attempt_->echoScope_ != scope->attempt_ || !attempt_->registered_ || !attempt_->expectedAccount_.empty() ||
             attempt_->startupWritten_ != attempt_->startupCommands_.lines().size()) return false;
+        try { return scope->authorized_ ? scope->authorized_() : scope->valid_ && scope->valid_(); }
+        catch(const std::exception &) { return false; }
+    }
+
+    bool IrcClient::inviteFeedback(std::string_view nickname) const
+    {
+        const auto &scope = attempt_->control_;
+        return (scope && scope->command_ == "INVITE" && sameChannel(scope->argument_, nickname)) ||
+            attempt_->retiredControls_.size() >= 32 ||
+            std::ranges::any_of(attempt_->retiredControls_, [&](const auto &old)
+            { return old.command_ == "INVITE" && sameChannel(old.target_, nickname) && sameChannel(old.recipient_, nickname_); });
+    }
+
+    bool IrcClient::validControlScope(const std::shared_ptr<ControlScope> &scope)
+    {
+        if(!validControlReplyScope(scope)) return false;
         if(!scope->channel_.empty())
         {
             const auto channel = findChannel(scope->channel_);
@@ -939,6 +955,9 @@ namespace SudaGureum
             ((scope->command_ == "MODE" || scope->command_ == "KICK") && !Whois::validNickname(scope->nickname_)))
         { callback("refused"); return; }
         if(attempt_->control_) { callback("busy"); return; }
+        if(scope->command_ == "INVITE" && !attempt_->labelsEnabled_ &&
+            attempt_->whois_.mayOwn401(scope->argument_, [this](auto a, auto b) { return sameChannel(a, b); }))
+        { callback(attempt_->whois_.pending() ? "busy" : "unconfirmed"); return; }
         if(Whois::Clock::now() >= scope->accepted_ + std::chrono::seconds(8)) { callback("unconfirmed"); return; }
         if(scope->command_ == "TOPIC")
         {
@@ -1019,15 +1038,21 @@ namespace SudaGureum
         {
             const bool labeled = !label.empty() && label == attempt_->controlLabel_;
             const bool competing = attempt_->retiredControls_.size() >= 32 ||
-                std::ranges::any_of(attempt_->retiredControls_, [&](const auto &old) { return sameChannel(old.channel_, scope->channel_); }) ||
+                std::ranges::any_of(attempt_->retiredControls_, [&](const auto &old) { return (old.command_ == "MODE" || old.command_ == "KICK") && sameChannel(old.channel_, scope->channel_) &&
+                    sameChannel(old.recipient_, nickname_) && sameChannel(old.command_ == "MODE" ? old.target_.substr(3) : old.target_, scope->nickname_); }) ||
                 std::ranges::any_of(attempt_->startupCommands_.lines(), [&](const auto &line)
-                    { return std::ranges::any_of(line.message.params_, [&](const auto &p) { return sameChannel(p, scope->channel_); }); });
+                {
+                    const auto &p = line.message.params_;
+                    return ((boost::iequals(line.message.command_, "MODE") && p.size() == 3 && sameChannel(p[2], scope->nickname_)) ||
+                        (boost::iequals(line.message.command_, "KICK") && p.size() >= 2 && sameChannel(p[1], scope->nickname_))) &&
+                        sameChannel(p[0], scope->channel_);
+                });
             // The server can report the departure before its denial. A matching
             // terminal reply does not need a still-present dispatch member.
             if(labeled || (!attempt_->labelsEnabled_ && label.empty() && !competing))
             { finishControl("refused"); return true; }
         }
-        if(!validControlScope(scope)) { finishControl("stale"); return privateLabel && !authoritativeEvent; }
+        if(!validControlReplyScope(scope)) { finishControl("stale"); return privateLabel && !authoritativeEvent; }
         if(Whois::Clock::now() >= scope->accepted_ + std::chrono::seconds(8))
         { finishControl("unconfirmed"); return privateLabel && !authoritativeEvent; }
         const auto &args = message.params_;
@@ -1122,8 +1147,18 @@ namespace SudaGureum
                     (message.command_ == "443" && args.size() >= 4 && sameChannel(args[2], scope->channel_)));
             const bool kickRefusal = (scope->command_ == "KICK" || scope->command_ == "MODE") && message.command_ == "441" && args.size() >= 4 &&
                 sameChannel(args[1], scope->nickname_) && sameChannel(args[2], scope->channel_);
+            const bool inviteOnlyOverlap = std::ranges::any_of(attempt_->retiredControls_, [&](const auto &old)
+                { return old.command_ == "INVITE" && sameChannel(old.recipient_, nickname_) &&
+                    sameChannel(old.target_, scope->argument_) && sameChannel(old.channel_, scope->channel_); }) ||
+                std::ranges::any_of(attempt_->startupCommands_.lines(), [&](const auto &line)
+                { const auto &p = line.message.params_; return boost::iequals(line.message.command_, "INVITE") && p.size() == 2 &&
+                    sameChannel(p[0], scope->argument_) && sameChannel(p[1], scope->channel_); });
+            const bool whoisOverlap = scope->command_ == "INVITE" && message.command_ == "401" &&
+                attempt_->whois_.mayOwn401(scope->argument_, [this](auto a, auto b) { return sameChannel(a, b); });
+            const bool competing = message.command_ == "443" ? inviteOnlyOverlap || attempt_->retiredControls_.size() >= 32 :
+                message.command_ == "401" ? ambiguousInviteNick || whoisOverlap : startupTarget || retiredTarget;
             if(recipient && (sharedRefusal || inviteRefusal || kickRefusal) &&
-                (labeled || (!startupTarget && (message.command_ == "482" || !sendOverlap) && !retiredTarget && !ambiguousInviteNick)))
+                (labeled || (!competing && (message.command_ == "482" || !sendOverlap))))
             { finishControl("refused"); return true; }
         }
         const bool numericError = message.command_.size() == 3 && message.command_[0] >= '4' && message.command_[0] <= '5';
@@ -1133,7 +1168,8 @@ namespace SudaGureum
                 (scope->command_ == "INVITE" && sameChannel(args[1], scope->argument_)) ||
                 ((scope->command_ == "KICK" || scope->command_ == "MODE") && sameChannel(args[1], scope->nickname_) && args.size() >= 4 &&
                     sameChannel(args[2], scope->channel_));
-        if(labeled && recipient && numericError && numericTarget)
+        // 443 has a complete invitee/channel match above; a label alone cannot replace it.
+        if(labeled && recipient && numericError && numericTarget && message.command_ != "443")
         { finishControl("refused"); return true; }
         if(message.command_ == "FAIL" && args.size() >= 3 && args[0] == scope->command_ &&
             (labeled || (plain && scope->command_ == "AWAY" && sharedAwayErrorUnique)))
@@ -1453,6 +1489,8 @@ namespace SudaGureum
     {
         if(!validWhoisScope(scope)) { callback(Whois::Result{"whois_stale"}); return; }
         auto attempt = attempt_;
+        if(!attempt->labelsEnabled_ && inviteFeedback(scope->nickname_))
+        { callback(Whois::Result{"whois_draining"}); return; }
         std::string label;
         if(attempt->labelsEnabled_)
         {
@@ -2009,7 +2047,7 @@ namespace SudaGureum
                 {
                     if(awaitingResponse_ && awaitingResponse_->barrier_ == found->second) finishResponseWindow(false);
                     if(attempt_->control_ && attempt_->controlLabel_ == found->second && attempt_->controlOwnEvent_)
-                        finishControl(!validControlScope(attempt_->control_) ? "stale" :
+                        finishControl(!validControlReplyScope(attempt_->control_) ? "stale" :
                             Whois::Clock::now() >= attempt_->control_->accepted_ + std::chrono::seconds(8) ? "unconfirmed" : "confirmed");
                     attempt_->responseBatches_.erase(found);
                 }
@@ -2018,7 +2056,9 @@ namespace SudaGureum
         }
         if(attempt_->whoisScope_ && !validWhoisScope(attempt_->whoisScope_)) cancelWhois(attempt_->whoisScope_);
         auto privateReply = attempt_->whois_.receive(message, label, nickname_, Whois::Clock::now(),
-            [this](auto a, auto b) { return sameChannel(a, b); });
+            [this](auto a, auto b) { return sameChannel(a, b); },
+            label.empty() && message.command_ == "401" && message.params_.size() >= 3 &&
+                sameChannel(message.params_[0], nickname_) && inviteFeedback(message.params_[1]));
         if(privateReply.result_) completeWhois(std::move(*privateReply.result_));
         if(privateReply.private_) return;
         const auto safeFeedback = privateReply.redact_ ?

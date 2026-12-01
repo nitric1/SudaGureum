@@ -26,7 +26,7 @@ Use the same authenticated control dispatcher for buttons and composer commands.
 | Operation | Browser and command entry points | One permitted IRC operation and confirmation |
 | --- | --- | --- |
 | `channel.topic` | Edit beside the current topic, prefill visible text, Save, Cancel and explicit Clear. `/topic <text>` sets, bare `/topic` shows the known topic locally. | TOPIC with channel and one trailing parameter. Encode an explicit empty parameter for Clear. Update the display through the existing authoritative topic event. |
-| `channel.role` | Member menu offers grant/revoke for voice and op. Resolve the nickname in `/mode <signed-mode> <nick>` against the current roster to the same token. | Allow exactly `+v`, `-v`, `+o`, `-o` supported by the effective PREFIX modes. Emit e.g. `MODE #room +o someone`. The current three-argument `IrcClient::mode` places nickname before modifier. Correct the call contract and verify serialized order. Apply received MODE through the existing participants and highest-prefix calculation. |
+| `channel.role` | Member menu offers grant/revoke for voice and op. Resolve the nickname in `/mode <signed-mode> <nick>` against the current roster to the same token. | Allow exactly `+v`, `-v`, `+o`, `-o` supported by the effective PREFIX modes. Emit e.g. `MODE #room +o someone`. The three-argument `IrcClient::mode` contract is channel, signed mode, nickname. Verify serialized order. Apply received MODE through the existing participants and highest-prefix calculation. |
 | `channel.invite` | Invite field or `/invite <nick>`. Validate one external nickname. | `INVITE nick #room`. Recognize a matching 341 or attributable refusal. Leave membership changes to a later JOIN. |
 | `channel.kick` | Kick in the member menu or `/kick <nick> [reason]`. Show the current target and channel and require confirmation before dispatch. | `KICK #room nick` with one optional trailing reason. Recognize the matching KICK and use the existing self/other removal behavior. |
 
@@ -90,6 +90,20 @@ Cancel, rename/reuse and rejoin do not write; a refusal retains the reason.
 The controlled WSS and Chrome fixtures cover reasonless and reasoned KICK,
 server denial, authoritative removal, self-kick completion and stale dispatch.
 Native queued-write coverage repeats the rename/reuse check for MODE and KICK.
+
+### Reply ownership verification
+
+`Test/channel_reply_ownership.py` uses the existing controlled IRC and WSS
+fixtures to reproduce active/retired INVITE versus WHOIS 401 ownership, a retired
+TOPIC followed by INVITE 443, PART/PING/441 for MODE and KICK with plain and labeled
+replies, and split KICK confirmation through ACK or batch end. Its unrelated and
+malformed replies pass an IRC fence before checking that no result was delivered.
+Native queued-write checks continue to reject stale member and join tokens.
+The Release builds from MSBuild and CMake passed the focused reply cases and
+Chrome channel controls. WHOIS, topic, MODE, WSS conversations and chat outcome
+regressions passed alongside the existing queued-write checks. Tests use local
+controlled IRC, isolated data and logs, and the canonical Windows executable
+path for both build variants.
 
 ## S3. Durable one-to-one conversations (R8-R12)
 

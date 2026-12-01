@@ -213,8 +213,15 @@ namespace SudaGureum
         }
     }
 
+    bool Whois::mayOwn401(std::string_view nickname, const SameNick &same) const
+    {
+        return unknownStartup_ || (pending_ && pending_->label_.empty() && pending_->attribution_.matches(nickname, same)) ||
+            std::ranges::any_of(drains_, [&](const auto &scope) { return scope.matches(nickname, same); }) ||
+            std::ranges::any_of(startup_, [&](const auto &scope) { return scope.matches(nickname, same); });
+    }
+
     Whois::Reply Whois::receive(const IrcMessage &message, const std::string &label,
-        const std::string &recipient, Clock::time_point now, const SameNick &same)
+        const std::string &recipient, Clock::time_point now, const SameNick &same, bool shared401)
     {
         const auto &args = message.params_;
         const bool details = detailNumeric(message.command_);
@@ -222,6 +229,8 @@ namespace SudaGureum
         const bool named = args.size() >= 2;
         const bool end = message.command_ == "318";
         Reply reply{details || privateLabel(label), expire(now)};
+        if(shared401 && label.empty() && ours && named && message.command_ == "401" && mayOwn401(args[1], same))
+        { reply.redact_ = true; return reply; }
         // A plain 401 may be delayed startup PRIVMSG feedback. Its nickname alone
         // cannot establish WHOIS attribution, including for a startup/drain marker.
         if(label.empty() && ours && named && message.command_ == "401" && feedbackOverlap(args[1], same))

@@ -247,6 +247,7 @@ namespace SudaGureum
             std::string attempt_, command_, argument_;
             std::string channel_, joinToken_, detail_, nickname_, memberToken_;
             uint64_t membership_ = 0, rosterMembership_ = 0, mappingGeneration_ = 0, availabilityGeneration_ = 0;
+            std::function<bool()> authorized_;
             std::atomic<bool> terminal_{false};
             Whois::Clock::time_point accepted_;
             std::atomic<bool> current_{true};
@@ -345,6 +346,8 @@ namespace SudaGureum
         void handleCloseTimeout(const std::error_code &ec);
         void procMessage(const IrcMessage &message);
         bool validControlScope(const std::shared_ptr<ControlScope> &scope);
+        bool validControlReplyScope(const std::shared_ptr<ControlScope> &scope);
+        bool inviteFeedback(std::string_view nickname) const;
         void finishControl(const std::string &state);
         bool controlReply(const IrcMessage &message, const std::string &label);
         std::string controlTarget(const ControlScope &scope) const;

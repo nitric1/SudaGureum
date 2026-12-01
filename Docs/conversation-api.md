@@ -674,3 +674,22 @@ refusal even if the target's PART arrived first. A confirmed self-kick can deliv
 its result after its member and join scopes disappear. Results echo the same
 channel, join, membership, member and resolved nickname as role operations.
 Unconfirmed controls are never replayed.
+
+### Control reply ownership
+
+Plain INVITE and WHOIS requests for the same nickname cannot overlap on the wire:
+`401` carries no command or channel identifier. An active lookup makes the
+invite busy; startup or retired lookup evidence leaves it unconfirmed without a
+write. Conversely, an active or retired invite prevents a new plain lookup for
+that nickname with `whois_draining`. Distinct nicknames and exact IRCv3 labels
+retain independent ownership. A possible shared plain refusal cannot settle
+either request or expose WHOIS error text.
+
+After a member control has been written, result correlation retains its original
+recipient, command, target, attempt and deadline through intervening PING or
+membership events. Session and selected-view authorization still apply. A prior
+PART does not hide a matching 441, and an untagged own KICK can be confirmed by its
+matching labeled ACK or batch end. The full live member/join check remains
+mandatory before any write. A standard 443 is compared with competing INVITE
+evidence for that invitee and channel; an unrelated retired TOPIC cannot own it.
+See [INVITE replies](https://modern.ircdocs.horse/#invite-message).

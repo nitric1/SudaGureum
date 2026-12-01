@@ -28,7 +28,9 @@ namespace SudaGureum
         std::optional<Result> expire(Clock::time_point now);
         void cancel();
         Reply receive(const IrcMessage &message, const std::string &label,
-            const std::string &recipient, Clock::time_point now, const SameNick &same);
+            const std::string &recipient, Clock::time_point now, const SameNick &same, bool shared401 = false);
+        // Plain feedback that can still belong to an active, startup or retired lookup.
+        bool mayOwn401(std::string_view nickname, const SameNick &same) const;
         // Called at native write dispatch, not at startup write completion.
         void startup(const IrcMessage &message, const std::string &mapping = "rfc1459");
         // Remember every supported fold that could have spelled an old reply.

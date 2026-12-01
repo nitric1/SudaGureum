@@ -784,7 +784,7 @@
     whois_busy: 'Another lookup is still pending. Try again after it finishes.',
     whois_rate_limited: 'Wait a moment before another lookup.',
     whois_startup_overlap: 'An earlier server request for this nickname is still pending.',
-    whois_draining: 'An earlier lookup for this nickname is still finishing.',
+    whois_draining: 'A request for this nickname still has unresolved replies.',
     whois_stale: 'This member is no longer current. Select a current member.',
     whois_refused: 'The server could not complete this lookup.',
     whois_not_found: 'This nickname was not found.',
