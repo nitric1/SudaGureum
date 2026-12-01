@@ -278,6 +278,7 @@ async function main() {
                 polls.push(path);
         });
         await signIn(page);
+        await expect(page.locator('h1')).toHaveCSS('color', process.argv[4]);
         if (mode === 'reopened') {
             if (!await text(page, 'A from browser').count()) {
                 await page.getByRole('link', {name: 'Earlier messages', exact: true}).click();

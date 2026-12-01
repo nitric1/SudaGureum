@@ -19,6 +19,8 @@ Map each URL to its declared resource. Keep method checks, 401 responses, `Cache
 
 **Verify** startup with the executable, configuration and web root in distinct directories. Test an absolute root and a relative root resolved from the fixture working directory. Point `web_path` at disposable assets, change the CSS there, restart the same binary and observe the computed style. Exercise an omitted or empty setting, a nonexistent directory and a missing asset. Request each migrated route with and without a session and check methods, headers and response bytes. Extend the [live history fixture](../Test/stage3_live.py) and exercise the [browser suite](../Test/stage3_browser.py).
 
+**Status: Complete.** All four routes serve startup-loaded files from `web_path`. The Release build, startup/path/access and session fixtures, and all four Chrome conversation/restart scenarios passed, including computed-style changes after editing disposable CSS without rebuilding.
+
 ## Stage 2. Render sign-in and shared page markup with Mustache
 
 Introduce the header-only [kainjow/Mustache](https://github.com/kainjow/Mustache) implementation with the first page. Pin the dependency for both build paths and follow the project's shared-header convention. Load the required UTF-8 templates and validate their syntax and named partials at startup. Keep template lookup inside the set of deployed templates. Give concurrent requests separate render state and view data.

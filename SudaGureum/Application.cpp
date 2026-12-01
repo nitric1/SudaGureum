@@ -57,7 +57,8 @@ namespace SudaGureum
         constexpr WebAssetRoute WebAssetRoutes[] = {
             {"/live.js", "live.js", "text/javascript; charset=UTF-8", false},
             {"/channels.js", "channels.js", "text/javascript; charset=UTF-8", true},
-            {"/history.js", "history.js", "text/javascript; charset=UTF-8", true}
+            {"/history.js", "history.js", "text/javascript; charset=UTF-8", true},
+            {"/history.css", "history.css", "text/css; charset=UTF-8", true}
         };
 
         WebAssets loadWebAssets()
@@ -1851,25 +1852,6 @@ namespace SudaGureum
                     json.EndArray();
                     json.Key("error"); json.String(""); json.EndObject();
                     response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
-                }
-                return true;
-            });
-        server.registerResourceProcessor("/history.css",
-            [](HttpConnection &, const HttpRequest &request, HttpResponse &response)
-            {
-                if(!allowMethod(request, response, HttpRequest::Method::GET)) return true;
-                UserContext context;
-                if(!context.authorize(sessionKeyFromRequest(request)))
-                    submissionResponse(response, 401, std::nullopt, "Sign in to continue.");
-                else
-                {
-                    webResponse(response, 200, "");
-                    response.headers_["Content-Type"] = "text/css; charset=UTF-8";
-                    const std::string css = "#new-messages { position: fixed; right: 1rem; bottom: 1rem; z-index: 1;"
-                        " padding: .75rem 1rem; border: 2px solid currentColor; border-radius: .25rem;"
-                        " background: white; color: black; box-shadow: 0 .15rem .5rem #888; }"
-                        " tr:target { outline: 2px solid currentColor; outline-offset: -2px; }";
-                    response.body_.assign(css.begin(), css.end());
                 }
                 return true;
             });

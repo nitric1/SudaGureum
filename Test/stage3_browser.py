@@ -5,6 +5,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -47,10 +48,10 @@ def seeded_archive(archive, values):
         db.commit()
 
 
-def browser(mode, irc, peer, values, archive, channel):
+def browser(mode, irc, peer, values, archive, channel, heading_color):
     script = Path(__file__).with_suffix('.cjs')
     env = dict(os.environ, SUDA_TEST_USER=values['user_id'], SUDA_TEST_PASSWORD=PASSWORD)
-    with subprocess.Popen(['node', str(script), mode, channel], text=True, encoding='utf-8', env=env,
+    with subprocess.Popen(['node', str(script), mode, channel, heading_color], text=True, encoding='utf-8', env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
         try:
             for line in process.stdout:
@@ -91,14 +92,21 @@ def run(args, directory, certificates, seeded):
     try:
         executable = args.executable.resolve()
         values = prepare(executable, directory, irc, certificates, '#send')
+        web_root = directory / 'browser-web'
+        shutil.copytree(values['web_path'], web_root)
+        values['web_path'] = web_root.name
+        stylesheet = web_root / 'static' / 'history.css'
+        original_css = stylesheet.read_bytes()
         archive = Path(values['data_path']) / 'Archive.db'
         if seeded:
             seeded_archive(archive, values)
         for mode in (('seeded' if seeded else 'empty'), 'reopened'):
+            heading_color = 'rgb(31, 63, 95)' if mode == 'reopened' else 'rgb(15, 47, 79)'
+            stylesheet.write_bytes(original_css + f'\nh1 {{ color: {heading_color}; }}\n'.encode('ascii'))
             with web_server(executable, directory, irc, values):
                 peer = Peer(irc, '#send')
                 try:
-                    browser(mode, irc, peer, values, archive, args.browser_channel)
+                    browser(mode, irc, peer, values, archive, args.browser_channel, heading_color)
                 finally:
                     peer.close()
     finally:
