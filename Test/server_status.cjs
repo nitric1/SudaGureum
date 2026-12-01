@@ -60,6 +60,7 @@ async function run() {
         await expect(failure).not.toHaveValue(previousFailure);
         await expect(row(view, b).locator('[data-connection-status]')).toHaveText('Connected');
         await expect(draft).toHaveValue('unsaved draft');
+        await expect(draft).toBeFocused();
         await view.goto('https://localhost:44444/channels');
         const member = view.locator('#channel-list li').filter({has: view.getByRole('link', {name: 'Network B / #dev', exact: true})})
             .locator('[data-membership-channel]');

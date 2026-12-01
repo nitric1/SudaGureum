@@ -5,6 +5,7 @@ from contextlib import closing, ExitStack
 from html import escape
 import os
 from pathlib import Path
+import re
 import sqlite3
 import ssl
 import subprocess
@@ -158,7 +159,7 @@ def rename_profile(executable, directory, certificates):
                            " VALUES(?,?,'#send',1,'Peer',5,?)", (owner, network, network + " history"))
             read_id = db.execute("SELECT idx FROM Log WHERE message=?", (key + " history",)).fetchone()[0]
         bookmark = f"/history?channel={first}"
-        name = "Project <IRC> & friends"
+        name = 'Project <IRC> & "friends" 구름'
         with web_server(executable, directory, irc, values) as conn:
             cookie = login(values)
             token = csrf(cookie)
@@ -188,6 +189,19 @@ def rename_profile(executable, directory, certificates):
             status, headers, _ = rename(cookie, token, key, name)
             check(status == 303 and headers.get("Location") == "/servers", (status, headers))
             check_server_list(cookie, name)
+            page = request(path="/servers", cookie=cookie)[2]
+            snapshot = response_json(cookie, "/unread?settings=1")
+            saved = next(server for server in snapshot["server_names"] if server["key"] == key)
+            compact = lambda text: re.sub(r">\s+<", "><", text).strip()
+            check(compact(saved["row_html"]) in compact(page), "Server update row differs from its initial page")
+            check(compact(saved["join_html"]) in compact(page), "Server update join form differs from its initial page")
+            check(escape(name) in saved["row_html"] and "&amp;lt;" not in saved["row_html"],
+                  "Server display values were not escaped exactly once")
+            check(f'name="csrf" value="{token}"' in saved["row_html"] and
+                  f'name="csrf" value="{token}"' in saved["join_html"], "Fragment lost the current session token")
+            known = response_json(cookie, f'/unread?settings=1&known_servers={len(snapshot["server_names"])}')
+            check(all("row_html" not in server and "join_html" not in server for server in known["server_names"]),
+                  "Known server rows were included in the update")
             check(response_json(cookie, outcome)["feedback_pending"], "Rename lost the pending send")
             irc.pong(conn, barrier)
             eventually(lambda: not response_json(cookie, outcome)["feedback_pending"], "Send feedback did not settle")

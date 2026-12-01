@@ -600,13 +600,20 @@ namespace SudaGureum
             json.EndArray();
         }
 
-        std::string serverJoinHtml(const User::Server &server, const UserContext &context)
+        TemplateData serverIdentityData(const User::Server &server, const UserContext &context)
         {
-            return "<div data-server-join=\"" + htmlText(server.name_) + "\"><h3>Join on " + serverLabelHtml(server) +
-                "</h3>" + joinFormHtml(context, server.name_) + "</div>";
+            TemplateData view("server_key", server.name_);
+            view.set("server_label", server.label_);
+            view.set("csrf", context.csrfToken());
+            return view;
         }
 
-        std::string serverListRowHtml(const User::Server &server, const UserContext &context);
+        std::string serverJoinHtml(const User::Server &server, const UserContext &context, const WebTemplates &templates)
+        {
+            return templates.render("server_join", serverIdentityData(server, context));
+        }
+
+        std::string serverListRowHtml(const User::Server &server, const UserContext &context, const WebTemplates &templates);
 
         const char *serverConnectionState(const IrcClient::ConnectionInfo &info)
         {
@@ -633,7 +640,7 @@ namespace SudaGureum
         }
 
         void writeServerNames(rapidjson::Writer<rapidjson::StringBuffer> &json, const User &user,
-            const UserContext &context, int64_t knownServers, bool includeSettings = false)
+            const UserContext &context, const WebTemplates &templates, int64_t knownServers, bool includeSettings = false)
         {
             const auto servers = user.servers();
             json.Key("server_names"); json.StartArray();
@@ -665,15 +672,15 @@ namespace SudaGureum
                 json.Key("retry_token"); json.String(server.connectionInfo_.retryToken_);
                 if(static_cast<uint64_t>(knownServers) != servers.size())
                 {
-                    json.Key("row_html"); json.String(serverListRowHtml(server, context));
-                    json.Key("join_html"); json.String(serverJoinHtml(server, context));
+                    json.Key("row_html"); json.String(serverListRowHtml(server, context, templates));
+                    json.Key("join_html"); json.String(serverJoinHtml(server, context, templates));
                 }
                 json.EndObject();
             }
             json.EndArray();
         }
 
-        std::string channelListHtml(User &user, const UserContext &context)
+        std::string channelListHtml(User &user, const UserContext &context, const WebTemplates &templates)
         {
             std::string rows;
             std::string joins;
@@ -686,7 +693,7 @@ namespace SudaGureum
                     rows += channelListRowHtml(context, server, channel, unread == snapshot.channels_.end() ? 0 : unread->count_,
                         user.membershipInfo(server.name_, channel.channel_));
                 }
-                joins += serverJoinHtml(server, context);
+                joins += serverJoinHtml(server, context, templates);
             }
             return "<p><a href=\"/servers\">Servers</a> / <a href=\"/unread-channels\">Unread channels</a> / <a href=\"/mentions\">Unread mentions</a></p>"
                 "<section aria-label=\"Channels\"><h2>Channels</h2><ul id=\"channel-list\" data-unread-revision=\"" +
@@ -695,87 +702,51 @@ namespace SudaGureum
                 "</section><script src=\"/live.js\" defer></script><script src=\"/channels.js\" defer></script>";
         }
 
-        std::string serverConnectionFieldsHtml(const User::Server *server = nullptr)
+        TemplateData serverRowData(const User::Server &server, const UserContext &context)
         {
-            return "<p><label>Host <input name=\"host\" value=\"" + htmlText(server ? server->host_ : "") + "\" required></label></p>"
-                "<p><label>Port <input name=\"port\" type=\"number\" min=\"1\" max=\"65535\" value=\"" +
-                std::to_string(server ? server->port_ : 6697) + "\" required></label></p>"
-                "<p><label><input name=\"tls\" type=\"checkbox\" value=\"1\"" +
-                (server && !server->ssl_ ? std::string{} : " checked") + "> Use TLS</label></p>"
-                "<p><label>Preferred nickname <input name=\"nickname\" value=\"" +
-                htmlText(server ? server->nicknames_.front() : "") + "\" required></label></p>" +
-                "<p><label>Server password <input name=\"server_password\" type=\"password\" autocomplete=\"new-password\"></label></p>" +
-                (server ? "<p>Saved password: <span data-password-status>" +
-                    std::string(server->connectionOptions_.serverPassword_.empty() ? "Not set" : "Set") +
-                    "</span>. Leave blank to keep it.</p><input type=\"hidden\" name=\"password_revision\" value=\"" +
-                    htmlText(server->passwordRevision_) + "\"><p><label><input type=\"checkbox\" name=\"clear_password\" value=\"1\">"
-                    " Remove saved password</label></p>" : "") +
-                "<p><label>NickServ account (optional) <input name=\"nickserv_account\" value=\"" +
-                htmlText(server ? server->connectionOptions_.nickServ_.account : "") + "\"></label></p>" +
-                "<p><label>NickServ password <input name=\"nickserv_password\" type=\"password\" autocomplete=\"new-password\"></label></p>" +
-                (server ? "<p>Saved NickServ password: <span data-nickserv-password-status>" +
-                    std::string(server->connectionOptions_.nickServ_.password.empty() ? "Not set" : "Set") +
-                    "</span>. Leave blank to keep it.</p><input type=\"hidden\" name=\"nickserv_revision\" value=\"" +
-                    htmlText(server->nickServRevision_) + "\"><input type=\"hidden\" name=\"original_nickserv_account\" value=\"" +
-                    htmlText(server->connectionOptions_.nickServ_.account) +
-                    "\"><p><label><input type=\"checkbox\" name=\"clear_nickserv_password\" value=\"1\"> Remove saved NickServ password</label></p>" : "") +
-                "<p><label>Startup commands (one IRC command per line)<br><textarea name=\"startup_commands\" rows=\"4\" spellcheck=\"false\">" +
-                htmlText(server ? server->connectionOptions_.startupCommands_.text() : "") + "</textarea></label></p>" +
-                (server ? "<input type=\"hidden\" name=\"startup_revision\" value=\"" + server->connectionOptions_.startupCommands_.revision() + "\">" : "");
+            auto view = serverIdentityData(server, context);
+            view.set("edit_revision", server.editRevision_);
+            view.set("display_name", server.displayName_);
+            view.set("host", server.host_);
+            view.set("port", std::to_string(server.port_));
+            view.set("tls", server.ssl_);
+            view.set("nickname", server.nicknames_.front());
+            view.set("desired_connection", server.desiredConnection_);
+            view.set("original_profile", server.originalProfile_);
+            view.set("connection_state", serverConnectionState(server.connectionInfo_));
+            view.set("connection_status", serverConnectionStatus(server.connectionInfo_));
+            view.set("connection_diagnostic", server.connectionInfo_.diagnostic_);
+            view.set("can_retry", server.desiredConnection_ && !server.connectionInfo_.retryToken_.empty());
+            view.set("retry_token", server.connectionInfo_.retryToken_);
+            view.set("editing", true);
+            // Passwords never enter template data, including for customized deployed templates.
+            view.set("password_set", !server.connectionOptions_.serverPassword_.empty());
+            view.set("password_revision", server.passwordRevision_);
+            view.set("nickserv_account", server.connectionOptions_.nickServ_.account);
+            view.set("nickserv_password_set", !server.connectionOptions_.nickServ_.password.empty());
+            view.set("nickserv_revision", server.nickServRevision_);
+            view.set("startup_commands", server.connectionOptions_.startupCommands_.text());
+            view.set("startup_revision", server.connectionOptions_.startupCommands_.revision());
+            return view;
         }
 
-        std::string serverListRowHtml(const User::Server &server, const UserContext &context)
+        std::string serverListRowHtml(const User::Server &server, const UserContext &context, const WebTemplates &templates)
         {
-                std::string rows = "<li data-server-key=\"" + htmlText(server.name_) + "\" data-edit-revision=\"" +
-                    htmlText(server.editRevision_) + "\"><h3>" + serverLabelHtml(server) +
-                    "</h3><p data-endpoint>" + htmlText(server.host_) + ":" + std::to_string(server.port_) +
-                    (server.ssl_ ? " (TLS)" : " (plain TCP)") + "</p><p>Preferred nickname: <span data-preferred-nick>" +
-                    htmlText(server.nicknames_.front()) + "</span></p><p>" +
-                    "<span data-connection-choice>" + (server.desiredConnection_ ? "Connect on startup" : "Stopped") +
-                    "</span>" + (server.originalProfile_ ? " · Original server" : "") + "</p>"
-                    "<p data-connection-status data-state=\"" + serverConnectionState(server.connectionInfo_) +
-                    "\" role=\"status\">" + serverConnectionStatus(server.connectionInfo_) + "</p>"
-                    "<p data-connection-diagnostic>" + htmlText(server.connectionInfo_.diagnostic_) + "</p>"
-                    "<form method=\"post\" action=\"/server/rename\">"
-                    "<input type=\"hidden\" name=\"server\" value=\"" + htmlText(server.name_) + "\">"
-                    "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
-                    "<p><label>Display name <input name=\"display_name\" value=\"" + htmlText(server.displayName_) + "\" required></label></p>"
-                    "<button type=\"submit\">Save name</button></form>";
-                for(const auto &action : {std::string("connect"), std::string("stop")})
-                    rows += "<form method=\"post\" action=\"/server/" + action + "\">"
-                        "<input type=\"hidden\" name=\"server\" value=\"" + htmlText(server.name_) + "\">"
-                        "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
-                        "<button type=\"submit\">" + (action == "connect" ? "Connect" : "Stop") + "</button></form>";
-                rows += "<form method=\"post\" action=\"/server/retry\" data-server-retry" +
-                    std::string(server.desiredConnection_ && !server.connectionInfo_.retryToken_.empty() ? "" : " hidden") + ">"
-                    "<input type=\"hidden\" name=\"server\" value=\"" + htmlText(server.name_) + "\">"
-                    "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
-                    "<input type=\"hidden\" name=\"retry_token\" value=\"" + htmlText(server.connectionInfo_.retryToken_) + "\">"
-                    "<button type=\"submit\">Retry</button></form>";
-                rows += "<form method=\"post\" action=\"/server/edit\">"
-                    "<input type=\"hidden\" name=\"server\" value=\"" + htmlText(server.name_) + "\">"
-                    "<input type=\"hidden\" name=\"original_host\" value=\"" + htmlText(server.host_) + "\">"
-                    "<input type=\"hidden\" name=\"original_port\" value=\"" + std::to_string(server.port_) + "\">"
-                    "<input type=\"hidden\" name=\"original_tls\" value=\"" + (server.ssl_ ? "1" : "0") + "\">"
-                    "<input type=\"hidden\" name=\"original_nickname\" value=\"" + htmlText(server.nicknames_.front()) + "\">"
-                    "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">" +
-                    serverConnectionFieldsHtml(&server) + "<button type=\"submit\">Save connection settings</button>"
-                    "<p>These settings apply on the next connection attempt. Stop and reconnect to apply them immediately.</p></form>";
-                return rows + serverJoinHtml(server, context) + "</li>";
+            return templates.render("server_row", serverRowData(server, context));
         }
 
-        std::string serverListHtml(const User &user, const UserContext &context)
+        TemplateData serverListData(const User &user, const UserContext &context)
         {
-            std::string rows;
-            for(const auto &server : user.servers()) rows += serverListRowHtml(server, context);
-            return "<h2>Servers</h2><ul id=\"server-list\" data-unread-scope=\"" + htmlText(context.unreadScope()) + "\">" + rows +
-                "</ul><h3>Add server</h3><form method=\"post\" action=\"/server/add\">"
-                "<input type=\"hidden\" name=\"csrf\" value=\"" + htmlText(context.csrfToken()) + "\">"
-                "<p><label>Display name <input name=\"display_name\" required></label></p>" + serverConnectionFieldsHtml() +
-                "<button type=\"submit\">Add server</button></form>"
-                "<p>The new server starts stopped. Connect it, then choose a channel to join.</p>"
-                "<p><a href=\"/channels\">Channels</a> / <a href=\"/unread-channels\">Unread channels</a> / <a href=\"/mentions\">Unread mentions</a></p>"
-                "<script src=\"/live.js\" defer></script><script src=\"/channels.js\" defer></script>";
+            TemplateData view("user_id", context.userId());
+            view.set("csrf", context.csrfToken());
+            view.set("unread_scope", context.unreadScope());
+            TemplateData rows(TemplateData::type::list);
+            for(const auto &server : user.servers()) rows.push_back(serverRowData(server, context));
+            view.set("servers", rows);
+            TemplateData defaults("port", "6697");
+            defaults.set("tls", true);
+            view.set("add_server", defaults);
+            return view;
         }
 
         void channelHistory(const UserContext &context, const HttpRequest &request, HttpResponse &response, const WebTemplates &templates)
@@ -838,7 +809,7 @@ namespace SudaGureum
                 serverLabelHtml(server) + " / " + htmlText(channel) + "</h2>"
                 "<p><a href=\"" + htmlText(latestUrl) + "\">Refresh to latest</a></p>"
                 "<form id=\"sign-out\" method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>";
-            body += channelListHtml(*user, context);
+            body += channelListHtml(*user, context, templates);
             const auto membership = user->membershipInfo(server.name_, channel);
             body += "<p id=\"membership-status\" role=\"status\">" +
                 htmlText(membershipStatusText(membership)) + "</p>";
@@ -1193,11 +1164,10 @@ namespace SudaGureum
                 }
                 if(!request.queries_.empty())
                 {
-                    webResponse(response, templates, 400, "<p>This server list link is invalid.</p>"); return true;
+                    feedbackResponse(response, templates, 400, "This server list link is invalid."); return true;
                 }
                 const auto user = Users::instance().user(context.userId());
-                webResponse(response, templates, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>" +
-                    serverListHtml(*user, context) + "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>");
+                templateResponse(response, templates, 200, "servers", serverListData(*user, context));
                 response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self';"
                     " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
                 return true;
@@ -1433,7 +1403,7 @@ namespace SudaGureum
                 }
                 auto user = Users::instance().user(context.userId());
                 webResponse(response, templates, 200, "<p>Signed in as " + htmlText(context.userId()) + "</p>" +
-                    channelListHtml(*user, context) + "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>");
+                    channelListHtml(*user, context, templates) + "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>");
                 response.headers_["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; connect-src 'self';"
                     " form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
                 return true;
@@ -1526,7 +1496,7 @@ namespace SudaGureum
                     rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
                     json.StartObject();
                     writeUnreadSnapshot(json, *user, context, snapshot, knownThrough);
-                    writeServerNames(json, *user, context, knownServers, settings != request.queries_.end());
+                    writeServerNames(json, *user, context, templates, knownServers, settings != request.queries_.end());
                     json.Key("error"); json.String(""); json.EndObject();
                     responseHeaders(response, 200, "application/json; charset=UTF-8");
                     response.body_.assign(buffer.GetString(), buffer.GetString() + buffer.GetSize());
@@ -1783,7 +1753,7 @@ namespace SudaGureum
                     json.StartObject();
                     json.Key("channel"); json.String(std::to_string(conversation->channel_.id_));
                     writeUnreadSnapshot(json, *user, context, user->archive().unreadCounts(), knownThrough);
-                    writeServerNames(json, *user, context, knownServers);
+                    writeServerNames(json, *user, context, templates, knownServers);
                     json.Key("topic"); writeTopic(json, user->topicInfo(server.name_, channel));
                     json.Key("messages"); json.StartArray();
                     for(const auto &message : messages)

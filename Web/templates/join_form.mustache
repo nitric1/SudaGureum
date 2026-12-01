@@ -1,0 +1,8 @@
+<form method="post" action="/join"{{#channel_id}} data-join-channel="{{channel_id}}"{{^join_retry}} hidden{{/join_retry}}{{/channel_id}}>
+  <input type="hidden" name="csrf" value="{{csrf}}">
+  <input type="hidden" name="server" value="{{server_key}}">
+  {{#channel_id}}<input type="hidden" name="name" value="{{channel_name}}">{{/channel_id}}
+  {{^channel_id}}<p><label>Channel <input name="name" autocomplete="off" required></label></p>{{/channel_id}}
+  <p><label>Channel key (optional) <input type="password" name="key" autocomplete="off"></label></p>
+  <button type="submit">{{#channel_id}}Retry join{{/channel_id}}{{^channel_id}}Join{{/channel_id}}</button>
+</form>

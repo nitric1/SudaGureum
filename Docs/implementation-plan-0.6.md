@@ -46,6 +46,8 @@ Move each view with its form actions, empty and error states, and any HTML fragm
 
 Check full pages and direct HTTPS update responses, including cases where a known row is omitted. Run the relevant browser fixture with a live update while a form has focus. Keep structured WSS messages under the existing [conversation contract](conversation-api.md).
 
+**Status: In progress.** The Servers page, connection editor and join controls use deployed Mustache templates. Initial rows and HTTPS settings fragments share the same partials and raw view data; saved passwords remain outside template data. The Release build and profile, password, concurrent retry and connection-status fixtures passed with Chrome, including retained focus and unsaved form values during live updates. Channels, unread channels and mentions remain to be extracted.
+
 ## Stage 4. Extract history and verify the deployed application
 
 Use a history template for signed-in `/` and `/history`. Render topic, membership, composer, collection gaps, message rows, pagination and invalid-link feedback from their existing data. Share message-row and collection-gap partials with the `html` fields in `/updates`. Preserve exact anchors, cursor attributes and deferred script order so the WSS client can continue from the initial page. Review the remaining HTTP handlers for embedded page markup before closing the migration.
