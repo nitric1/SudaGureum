@@ -16,6 +16,8 @@ namespace SudaGureum
         std::optional<ConversationRecord> conversation(const std::string &userId, std::optional<std::string> serverName,
             int64_t conversationId, std::optional<ConversationKind> expectedKind = std::nullopt);
         std::vector<ConversationRecord> conversations(const std::string &userId);
+        std::pair<ConversationRecord, int64_t> insertPeerMessage(const std::string &userId, const std::string &serverName,
+            const PeerAddress &address, const LogLine &line);
         UserServerInfoSet initializeServers(const std::string &userId, const UserServerInfo &seed);
         void renameServer(const std::string &userId, const std::string &serverName, const std::string &displayName);
         void setServerConnection(const std::string &userId, const std::string &serverName, bool desired);
@@ -70,6 +72,8 @@ namespace SudaGureum
             const std::optional<std::string> &serverName, int64_t conversationId, std::optional<ConversationKind> expectedKind = std::nullopt);
         ConversationRecord requireConversationInTransaction(const std::string &userId,
             const std::string &serverName, int64_t conversationId, std::optional<ConversationKind> expectedKind = std::nullopt);
+        std::pair<ConversationRecord, bool> ensurePeerInTransaction(const std::string &userId, const std::string &serverName,
+            const PeerAddress &address); // Caller holds lock_ and a write transaction.
         std::vector<ConversationRecord> readConversationCatalog(const std::string &userId); // Caller holds lock_ and read/write transaction.
         std::vector<LogLine> fetchLogs(SQLite::Statement &query);
         std::vector<LogLine> fetchMessagesInTransaction(int64_t conversationId, size_t count, std::optional<int64_t> beforeId,

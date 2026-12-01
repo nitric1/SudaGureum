@@ -8,4 +8,11 @@
   {{#server_joins}}{{> server_join}}{{/server_joins}}
   </div>
 </section>
+<section aria-label="Private conversations">
+  <h2>Private conversations</h2>
+  <ul id="peer-list" data-unread-scope="{{unread_scope}}">
+  {{#peers}}{{> peer_row}}{{/peers}}
+  </ul>
+  <p id="peers-empty"{{#has_peers}} hidden{{/has_peers}}>No private conversations yet.</p>
+</section>
 <script src="/live.js" defer></script><script src="/channels.js" defer></script>

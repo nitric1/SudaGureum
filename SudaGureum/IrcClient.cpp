@@ -1366,6 +1366,55 @@ namespace SudaGureum
             });
     }
 
+    bool IrcClient::validPeerTarget(const std::string &nickname) const
+    {
+        const std::string_view types = serverOptions_.contains("CHANTYPES") ? std::string_view(channelTypes_) : std::string_view("#&+!");
+        return Whois::validNickname(nickname) && types.find(nickname.front()) == std::string_view::npos &&
+            !sameChannel(nickname, nickname_) && !boost::iequals(nickname, "NickServ");
+    }
+
+    bool IrcClient::currentPeerReceipt(const PersonalMessageArgs &args) const
+    {
+        return attempt_ && !closed_ && attempt_->registered_ && args.attempt_ == attempt_->echoScope_ &&
+            args.caseMapping_ == caseMapping() && validPeerTarget(args.peer_);
+    }
+
+    bool IrcClient::privateChat(const IrcMessage &message) const
+    {
+        if(message.command_ != "PRIVMSG" && message.command_ != "NOTICE") return false;
+        if(message.params_.empty() || message.params_[0].empty() || message.params_[0].find(',') != std::string::npos) return true;
+        const std::string_view types = serverOptions_.contains("CHANTYPES") ? std::string_view(channelTypes_) : std::string_view("#&+!");
+        return types.find(message.params_[0].front()) == std::string_view::npos;
+    }
+
+    std::optional<IrcClient::PersonalMessageArgs> IrcClient::classifyPersonalMessage(const IrcMessage &message, const std::string &label)
+    {
+        if(!attempt_ || !attempt_->registered_ || message.command_ != "PRIVMSG" || message.params_.size() != 2 || !privateChat(message))
+            return std::nullopt;
+        const auto &body = message.params_[1];
+        if(body.empty() || body.find_first_of(std::string("\0\r\n", 3)) != body.npos ||
+            (body.find('\x01') != body.npos && !ircActionText(body))) return std::nullopt;
+        try { decodeUtf8(body); decodeUtf8(message.prefix_); } catch(const std::exception &) { return std::nullopt; }
+        const auto sender = getNicknameFromPrefix(message.prefix_);
+        if(!Whois::validNickname(sender) || boost::iequals(sender, "NickServ")) return std::nullopt;
+        const bool own = isMyPrefix(message.prefix_);
+        // A server may omit userhost. Nick syntax excludes hostnames; the welcome server
+        // and service/startup claims remain server traffic even when its name is one label.
+        if(message.prefix_ == sender && !own && sameChannel(sender, attempt_->welcomeServer_)) return std::nullopt;
+        if(message.prefix_ != sender)
+        {
+            const auto bang = message.prefix_.find('!'), at = message.prefix_.find('@');
+            if(bang != sender.size() || at == std::string::npos || at <= bang + 1 || at + 1 == message.prefix_.size() ||
+                message.prefix_.find('!', bang + 1) != std::string::npos || message.prefix_.find('@', at + 1) != std::string::npos)
+                return std::nullopt;
+        }
+        const auto &target = message.params_[0];
+        const auto peer = own ? target : sender;
+        if(!validPeerTarget(peer) || (!own && !sameChannel(target, nickname_))) return std::nullopt;
+        return PersonalMessageArgs{shared_from_this(), sender, body, peer, attempt_->echoScope_, caseMapping(), own,
+            own && attempt_->labelsEnabled_ ? label : std::string{}};
+    }
+
     IrcMessage IrcClient::messageForDisplay(const IrcMessage &message) const
     {
         if(attempt_ && !attempt_->registered_)
@@ -1404,6 +1453,7 @@ namespace SudaGureum
 
     std::string IrcClient::messageForLog(const IrcMessage &message) const
     {
+        if(privateChat(message)) return message.command_ + " :Private message details omitted.";
         if(boost::iequals(message.command_, "WHOIS")) return "WHOIS :[redacted]";
         if(Whois::detailNumeric(message.command_)) return message.command_ + " :WHOIS details omitted.";
         if(message.command_ == "PRIVMSG" && !message.params_.empty() && sameChannel(message.params_.front(), "NickServ"))
@@ -1952,8 +2002,28 @@ namespace SudaGureum
         for(const auto &line : attempt_->startupCommands_.lines())
         {
             const bool chat = boost::iequals(line.message.command_, "PRIVMSG") || boost::iequals(line.message.command_, "NOTICE");
-            if(privateReply && chat && line.message.params_.size() >= 2 &&
-                sameChannel(line.message.params_.front(), getNicknameFromPrefix(message.prefix_))) return true;
+            // A normal user remains a peer after receiving startup chat. Only
+            // content-specific credential reflection can identify its private reply.
+            if(privateReply && !isMyPrefix(message.prefix_) && message.prefix_ != attempt_->welcomeServer_ &&
+                !sameChannel(getNicknameFromPrefix(message.prefix_), "NickServ"))
+            {
+                const auto payload = chat && line.message.params_.size() == 2 ? line.message.params_[1] :
+                    line.message.command_ + (line.message.params_.empty() ? "" : " " + line.message.params_.back());
+                const auto separator = payload.find(' ');
+                const auto verb = payload.substr(0, separator);
+                if(separator != payload.npos && (boost::iequals(verb, "IDENTIFY") || boost::iequals(verb, "AUTH") ||
+                    boost::iequals(verb, "LOGIN") || boost::iequals(verb, "PASS") || boost::iequals(verb, "AUTHENTICATE")))
+                {
+                    const auto last = payload.find_last_not_of(' ');
+                    if(last <= separator) continue;
+                    const auto start = payload.find_last_of(' ', last);
+                    const auto secret = payload.substr(start + 1, last - start);
+                    if(boost::iequals(verb, "AUTHENTICATE") && (secret == "+" || secret == "*")) continue;
+                    if(!secret.empty() && std::ranges::any_of(message.params_, [&](const auto &field)
+                        { return field.find(secret) != field.npos; })) return true;
+                }
+                continue;
+            }
             if(boost::iequals(message.command_, line.message.command_) && message.params_ == line.message.params_) return true;
             for(const auto &field : message.params_)
             {
@@ -1971,9 +2041,9 @@ namespace SudaGureum
 
     bool IrcClient::reflectsCredential(const IrcMessage &message) const
     {
-        if(!attempt_ || attempt_->nickServ_.password.empty()) return false;
+        if(!attempt_ || (attempt_->nickServ_.password.empty() && attempt_->serverPassword_.empty())) return false;
         const auto containsSecret = [&](const std::string &value) {
-            return value.find(attempt_->nickServ_.password) != std::string::npos ||
+            return (!attempt_->nickServ_.password.empty() && value.find(attempt_->nickServ_.password) != std::string::npos) ||
                 (!attempt_->serverPassword_.empty() && value.find(attempt_->serverPassword_) != std::string::npos);
         };
         return containsSecret(message.prefix_) || std::ranges::any_of(message.params_, containsSecret) ||
@@ -2064,6 +2134,7 @@ namespace SudaGureum
         const auto safeFeedback = privateReply.redact_ ?
             IrcMessage(message.command_, {message.params_[0], message.params_[1], "IRC feedback details omitted."}) : message;
         if(handleNickServReply(message)) return;
+        if((message.command_ == "PRIVMSG" || message.command_ == "NOTICE") && reflectsCredential(message)) return;
         if(controlReply(message, label)) return;
         if((message.command_ == "PRIVMSG" || message.command_ == "NOTICE") && message.params_.size() == 2 && isMyPrefix(message.prefix_))
         {
@@ -2083,7 +2154,7 @@ namespace SudaGureum
         const bool reflected = reflectsStartupCommand(message);
         if(!reflected) Log::instance().info("{}<<< {}", nickname_, messageForLog(safeFeedback));
         if(reflected && (message.command_ == "NOTICE" || message.command_ == "PRIVMSG") &&
-            sameChannel(message.params_.front(), nickname_)) return;
+            (sameChannel(message.params_.front(), nickname_) || (isMyPrefix(message.prefix_) && privateChat(message)))) return;
         const auto display = messageForDisplay(safeFeedback);
 
         if(message.command_ == "ERROR")
@@ -2341,14 +2412,13 @@ namespace SudaGureum
         else if(message.command_ == "PRIVMSG")
         {
             if(message.params_.size() < 2) return;
-            std::string channel = message.params_[0];
-            if(sameChannel(channel, nickname_))
+            if(auto personal = classifyPersonalMessage(message, label))
             {
-                onPersonalMessage(PersonalMessageArgs{shared_from_this(),
-                    getNicknameFromPrefix(message.prefix_), message.params_[1]});
+                onPersonalMessage(*personal);
+                return;
             }
-            else
-            {
+            if(privateChat(message)) return; // Rejected direct traffic cannot enter channel/conversation lookup.
+            { // Keep the existing channel dispatch and verified label metadata intact.
                 const bool own = isMyPrefix(message.prefix_);
                 std::string echoSubmission;
                 int64_t echoChannel = 0;
@@ -2379,12 +2449,12 @@ namespace SudaGureum
         {
             if(message.params_.empty() || message.params_.front().empty() || attempt_->registered_ || quitReady_) return;
             nickname_ = message.params_[0];
+            attempt_->welcomeServer_ = message.prefix_;
             attempt_->registered_ = true;
             connectBeginning_ = false;
             if(attempt_->nickServ_.password.empty()) readyForChannels();
             else
             {
-                attempt_->welcomeServer_ = message.prefix_;
                 attempt_->expectedAccount_ = attempt_->nickServ_.account.empty() ? nickname_ : attempt_->nickServ_.account;
                 updateConnection(ConnectionInfo::Connecting, "Waiting for NickServ identification.");
                 attempt_->registrationDeadline_.expires_after(registrationTimeout_);

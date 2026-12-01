@@ -1,6 +1,7 @@
 #include "Common.h"
 
 #include "Archive.h"
+#include "Whois.h"
 
 #include "Configure.h"
 #include "DB.h"
@@ -66,6 +67,22 @@ namespace SudaGureum
                     callbacks.push_back(observer.changed_);
         }
         for(const auto &callback : callbacks) callback();
+    }
+
+    std::optional<PeerAddress> PeerAddress::from(const std::string &target, std::string_view mapping)
+    {
+        if(mapping.empty() || !Whois::validNickname(target) || boost::iequals(target, "NickServ")) return std::nullopt;
+        const auto canonical = mapping == "strict-rfc1459" ? std::string("rfc1459-strict") :
+            mapping == "ascii" || mapping == "rfc1459" || mapping == "rfc1459-strict" ? std::string(mapping) : std::string("exact");
+        return PeerAddress{target, canonical, ircNicknameKey(target, canonical)};
+    }
+
+    std::pair<ConversationRecord, int64_t> Archive::insertPeerMessage(const std::string &serverName,
+        const PeerAddress &address, const LogLine &line)
+    {
+        auto result = ArchiveDB::instance().insertPeerMessage(userId_, serverName, address, line);
+        publish(serverName, result.first.id_); // A first peer and message become visible only after commit.
+        return result;
     }
 
     Archive::Archive(std::string userId)

@@ -816,6 +816,40 @@ CREATE TRIGGER GapBoundaryUpdated BEFORE UPDATE OF conversationId,afterMessageId
         return result;
     }
 
+    std::pair<ConversationRecord, bool> ArchiveDB::ensurePeerInTransaction(const std::string &userId,
+        const std::string &serverName, const PeerAddress &address)
+    {
+        const auto valid = PeerAddress::from(address.target_, address.caseMapping_);
+        if(!valid || valid->caseMapping_ != address.caseMapping_ || valid->foldedNickname_ != address.foldedNickname_)
+            throw std::invalid_argument("Invalid peer address");
+        SQLite::Statement create(db_, "INSERT INTO Conversation(userId,serverName,kind,target,caseMapping,foldedNickname)"
+            " VALUES(?,?,'peer',?,?,?) ON CONFLICT(userId,serverName,caseMapping,foldedNickname) WHERE kind='peer' DO NOTHING");
+        create.bind(1, userId); create.bind(2, serverName); create.bind(3, address.target_);
+        create.bind(4, address.caseMapping_); create.bind(5, address.foldedNickname_);
+        const bool created = create.exec() == 1;
+        SQLite::Statement identity(db_, "SELECT idx FROM Conversation WHERE userId=? AND serverName=? AND kind='peer'"
+            " AND caseMapping=? AND foldedNickname=?");
+        identity.bind(1, userId); identity.bind(2, serverName); identity.bind(3, address.caseMapping_);
+        identity.bind(4, address.foldedNickname_);
+        if(!identity.executeStep()) throw std::runtime_error("Peer identity unavailable");
+        return {requireConversationInTransaction(userId, serverName, identity.getColumn(0).getInt64(), ConversationKind::Peer), created};
+    }
+
+    std::pair<ConversationRecord, int64_t> ArchiveDB::insertPeerMessage(const std::string &userId,
+        const std::string &serverName, const PeerAddress &address, const LogLine &line)
+    {
+        if(line.logType_ != LogLine::PRIVMSG || line.mention_)
+            throw std::invalid_argument("Invalid private message metadata");
+        std::lock_guard<std::mutex> lock(lock_);
+        SQLite::Transaction transaction(db_, SQLite::TransactionBehavior::IMMEDIATE);
+        auto [record, created] = ensurePeerInTransaction(userId, serverName, address);
+        const auto message = insertLogInTransaction(record.id_, line);
+        if(!message) throw std::runtime_error("Private message insertion failed");
+        transaction.commit();
+        if(created || line.incoming_) ++unreadRevision_;
+        return {std::move(record), *message};
+    }
+
     ChannelCatalog ArchiveDB::loadChannels(const std::string &userId, const std::string &serverName)
     {
         std::lock_guard<std::mutex> lock(lock_);

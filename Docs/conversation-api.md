@@ -177,14 +177,14 @@ Archive IDs and revision counters are decimal strings, including values greater 
   "id":"catalog-1",
   "data":{
     "servers":[
-      {"key":"network-a","name":"Work","conversations":[{"id":"9007199254741011","kind":"channel","target":"#dev"}]},
+      {"key":"network-a","name":"Work","conversations":[{"id":"9007199254741011","kind":"channel","target":"#dev"},{"id":"9007199254741013","kind":"peer","target":"Alice"}]},
       {"key":"network-b","name":"Community","conversations":[{"id":"9007199254741012","kind":"channel","target":"#dev"}]}
     ]
   }
 }
 ```
 
-Each server has a stable `key`, display `name` and saved `conversations`. Each row supplies its stable `id`, `kind` and display `target`. Use the ID in requests. A channel remains discoverable after leaving it or stopping its server. Request discovery again for a fresh snapshot.
+Each server has a stable `key`, display `name` and saved `conversations`. Each row supplies its stable `id`, `kind` and display `target`. A channel's `target` is the IRC channel name. A peer's `target` is the addressed nickname. Use the ID in requests. A channel remains discoverable after leaving it or stopping its server. Request discovery again for a fresh snapshot.
 
 Two channels named `#dev` on different servers remain distinct. Preserve each owning server key with its conversation ID. Credentials, channel keys, startup commands, account identifiers and editor settings are excluded. The catalog does not grant authority for later writes.
 
@@ -212,7 +212,7 @@ The result and `account.batch` event data share this shape:
   "epoch": "opaque-process-epoch",
   "revision": "1",
   "state": {
-    "mention_through": "9007199254741020",
+    "mention_through": "9007199254741021",
     "servers": [
       {
         "key": "network-a",
@@ -234,20 +234,26 @@ The result and `account.batch` event data share this shape:
               "state": "joined",
               "reason": ""
             }
+          },
+          {
+            "id": "9007199254741013", "kind": "peer", "target": "Alice"
           }
         ]
       }
     ],
     "unread": {
-      "revision": "12",
+      "revision": "13",
       "conversations": [
         {
           "conversation": "9007199254741011", "read_position": "9007199254741019", "count": "1"
+        },
+        {
+          "conversation": "9007199254741013", "read_position": "0", "count": "1"
         }
       ]
     },
     "mentions": {
-      "revision": "12",
+      "revision": "13",
       "before": null,
       "more": false,
       "entries": [
@@ -446,6 +452,105 @@ Send this command only when the client is visible and following the conversation
 The three parameters are required strings, with no additional fields. `displayed` must be a positive decimal ID of an archived chat message in this authenticated conversation. Malformed IDs return `invalid_request`; a real-looking boundary outside this conversation returns `invalid_read_position`. An unknown or mismatched server/conversation returns `conversation_not_found`. Public account/cross-tab scope tokens never authorize this write and are not accepted as parameters. No conversation subscription is required.
 
 `read_position` is the saved maximum, so repeating an acknowledgement or delivering an older one later cannot move it backward. `unread` counts incoming chat messages remaining after that saved boundary, including arrivals after the displayed message. The result and subsequent account snapshots refer to the same process `epoch` and atomic `unread_revision`. Apply them monotonically using the account ordering above; a delayed result cannot erase a newer count/mention update. Keep the epoch observed when dispatching the command, require the result epoch to match, and ignore it after a process change. A read affects only its conversation. Successful advancement wakes account subscriptions, including those in other sessions; identical repeated acknowledgements do not advance the revision. `Client.acknowledge_read` and `Account.acknowledge` demonstrate the wire operation and immediate local application.
+
+## Receive and read a private conversation
+
+While the service is connected to IRC, an incoming user PRIVMSG or supported ACTION to its current nickname creates or reuses a peer on that server and archives the message, even with every browser closed. The catalog entry and unread count become visible after commit. An own echo to a peer is outgoing. Private notices, other CTCP requests, NickServ authentication and attributed startup traffic do not open conversations. Channel mentions and their notification feed exclude peer messages.
+
+In the mixed account example above, `Alice` has a peer row and one unread message. Its account row has only `id`, `kind` and `target`. Join and membership belong to the channel row. The account snapshot carries the peer's count, and opening its history returns the body. The saved HTTPS link in this example is `/history?conversation=9007199254741013`. Saved history is readable after restart or while IRC is disconnected.
+
+```json
+{
+  "type": "request",
+  "id": "peer-open-1",
+  "op": "conversation.open",
+  "params": {
+    "server": "network-a",
+    "conversation": "9007199254741013",
+    "generation": "peer-view-1"
+  }
+}
+```
+
+For example, a stopped server can return this recent history:
+
+```json
+{
+  "type": "result",
+  "id": "peer-open-1",
+  "data": {
+    "server": "network-a",
+    "conversation": "9007199254741013",
+    "kind": "peer",
+    "generation": "peer-view-1",
+    "mode": "snapshot",
+    "history": "recent",
+    "reset": null,
+    "more": false,
+    "entries": [
+      {
+        "id": "9007199254741021",
+        "timestamp": "1796000001000",
+        "sender": "Alice",
+        "kind": "message",
+        "direction": "incoming",
+        "text": "Are you there?"
+      }
+    ],
+    "position": {
+      "server": "network-a",
+      "conversation": "9007199254741013",
+      "epoch": "opaque-process-epoch",
+      "message": "9007199254741021",
+      "submission": "0",
+      "gap": "0",
+      "send": "0"
+    },
+    "state": {
+      "send": {
+        "available": false,
+        "feedback": ""
+      },
+      "submissions": {
+        "more": false,
+        "changes": []
+      }
+    }
+  }
+}
+```
+
+The batch's `kind` identifies the conversation. Each entry's `kind` describes a message or notice. Peer state contains send availability/feedback and submission changes. Its gap position remains `"0"`. Apply the full batch before saving its position for reconnect. After displaying the live end in a visible view, acknowledge the actual displayed message:
+
+```json
+{
+  "type": "request",
+  "id": "peer-read-1",
+  "op": "conversation.read",
+  "params": {
+    "server": "network-a",
+    "conversation": "9007199254741013",
+    "displayed": "9007199254741021"
+  }
+}
+```
+
+```json
+{
+  "type": "result",
+  "id": "peer-read-1",
+  "data": {
+    "server": "network-a",
+    "conversation": "9007199254741013",
+    "epoch": "opaque-process-epoch",
+    "read_position": "9007199254741021",
+    "unread": "0",
+    "unread_revision": "14"
+  }
+}
+```
+
+A peer read advances that peer only. `account.batch` supplies the resulting counts to other signed-in views. Peer identity uses the account, stable server key and nickname under the IRC worker's case mapping. Exact spelling is used for an unsupported mapping. A nickname change can lead to a separate history. Opening a saved ID offline requires no new nickname resolution.
 
 ## Transport and lifecycle
 

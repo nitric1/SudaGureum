@@ -199,6 +199,10 @@ namespace SudaGureum
             std::weak_ptr<IrcClient> ircClient_;
             std::string nickname_;
             std::string message_;
+            // Peer address is sender for incoming chat and recipient for an own echo.
+            std::string peer_, attempt_, caseMapping_;
+            bool ownIdentity_ = false;
+            std::string label_; // Resolved negotiated label/BATCH identity on own echoes only.
         };
 
     private:
@@ -221,6 +225,8 @@ namespace SudaGureum
         size_t connectionId() const;
         bool sameChannel(std::string_view lhs, std::string_view rhs) const;
         bool validJoinTarget(const std::string &channel, const std::string &key = {}, bool restoring = false) const;
+        bool validPeerTarget(const std::string &nickname) const; // Call on the IRC worker.
+        bool currentPeerReceipt(const PersonalMessageArgs &args) const; // Call on the IRC worker.
         void dispatch(std::function<void(IrcClient &)> operation);
         void configureNextConnection(std::string host, uint16_t port, std::vector<std::string> nicknames, bool ssl,
             ConnectionOptions options);
@@ -310,6 +316,8 @@ namespace SudaGureum
         void sendMessage(const IrcMessage &message, std::shared_ptr<JoinRequest> joinRequest = {});
         void queueLine(std::string line, std::shared_ptr<JoinRequest> joinRequest, bool startup);
         std::string messageForLog(const IrcMessage &message) const;
+        bool privateChat(const IrcMessage &message) const;
+        std::optional<PersonalMessageArgs> classifyPersonalMessage(const IrcMessage &message, const std::string &label);
         bool handleNickServReply(const IrcMessage &message);
         bool reflectsCredential(const IrcMessage &message) const;
         void readyForChannels();

@@ -1351,6 +1351,23 @@ namespace SudaGureum
 
     void User::onIrcClientPersonalMessage(const IrcClient::PersonalMessageArgs &args)
     {
+        const auto client = args.ircClient_.lock();
+        if(!client || !client->currentPeerReceipt(args)) return;
+        const auto server = serverInfo(client.get());
+        const auto address = PeerAddress::from(args.peer_, args.caseMapping_);
+        if(!server || !address) return;
+        LogLine line{std::chrono::system_clock::now(), args.nickname_, LogLine::PRIVMSG, args.message_};
+        line.incoming_ = !args.ownIdentity_;
+        try
+        {
+            // The callback runs synchronously on its owning worker. No channel membership is involved.
+            archive_.insertPeerMessage(server->name_, *address, line);
+        }
+        catch(const std::exception &)
+        {
+            // SQLite exceptions can include body/bind values; keep private receipt diagnostics content-free.
+            Log::instance().error("Private archive receipt failed for user '{}'", userId_);
+        }
     }
 
     UserContext::UserContext()

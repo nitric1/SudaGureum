@@ -17,6 +17,12 @@ namespace SudaGureum
         std::optional<bool> desiredMembership_; // Present only for channel conversations.
     };
 
+    struct PeerAddress
+    {
+        std::string target_, caseMapping_, foldedNickname_;
+        static std::optional<PeerAddress> from(const std::string &target, std::string_view mapping);
+    };
+
     struct ChannelRecord
     {
         int64_t id_;
@@ -187,6 +193,8 @@ namespace SudaGureum
         std::optional<ConversationRecord> conversation(const std::string &serverName, int64_t conversationId,
             std::optional<ConversationKind> expectedKind = std::nullopt);
         std::vector<ConversationRecord> conversations();
+        std::pair<ConversationRecord, int64_t> insertPeerMessage(const std::string &serverName,
+            const PeerAddress &address, const LogLine &line);
         ChannelCatalog loadChannels(const std::string &serverName);
         ChannelRecord selectChannel(const std::string &serverName, const std::string &channel, const std::string &key);
         ChannelRecord deselectChannel(const std::string &serverName, int64_t channelId,

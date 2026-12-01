@@ -2,6 +2,7 @@
 {{#conversation}}
   <p>Signed in as {{user_id}}</p>
   <h2>{{> server_label}} / {{conversation_target}}</h2>
+  {{#is_peer}}<p>Private conversation. Replies are addressed to {{conversation_target}}.</p>{{/is_peer}}
   <p><a href="{{latest_url}}">Refresh to latest</a></p>
   <form id="sign-out" method="post" action="/logout"><button type="submit">Sign out</button></form>
 {{/conversation}}
