@@ -211,6 +211,7 @@
     <ClInclude Include="WebUnreadRoutes.h" />
     <ClInclude Include="WebMentionRoutes.h" />
     <ClInclude Include="WebSendRoutes.h" />
+    <ClInclude Include="WebHistoryRoutes.h" />
     <ClInclude Include="WebTemplates.h" />
   </ItemGroup>
   <ItemGroup>
@@ -249,6 +250,7 @@
     <ClCompile Include="WebUnreadRoutes.cpp" />
     <ClCompile Include="WebMentionRoutes.cpp" />
     <ClCompile Include="WebSendRoutes.cpp" />
+    <ClCompile Include="WebHistoryRoutes.cpp" />
     <ClCompile Include="WebTemplates.cpp" />
   </ItemGroup>
   <ItemGroup>
