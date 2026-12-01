@@ -162,3 +162,5 @@ The [0.5 product plan](Docs/product-plan-0.5.md) and [implementation plan](Docs/
 The [0.6 product plan](Docs/product-plan-0.6.md) and [implementation plan](Docs/implementation-plan-0.6.md) cover serving Mustache templates, JavaScript and CSS directly from the directory specified by `web_path` in the configuration file.
 
 The [0.7 product plan](Docs/product-plan-0.7.md) and [implementation plan](Docs/implementation-plan-0.7.md) cover extracting HTTP handlers and their shared view data from application startup while preserving the existing browser, WSS and database contracts.
+
+The [0.8 product plan](Docs/product-plan-0.8.md) and [implementation plan](Docs/implementation-plan-0.8.md) cover live channel member lists, channel privileges, nickname completion and WHOIS lookups.

@@ -1,0 +1,17 @@
+# SudaGureum 0.8 product plan
+
+## Goal
+
+A user reading a channel can see who is there, recognize a member's channel role, address them by nickname and look up their IRC details on request. The 0.7 IRC client already collects names and membership changes. In 0.8 the selected conversation makes that live information available alongside its history and composer.
+
+## Requirements and acceptance
+
+| ID | Requirement | How to accept 0.8 |
+| --- | --- | --- |
+| R1 | Show the live roster and distinct member count for the selected channel on its owning server. | Deliver the initial names in two replies, including a repeated nick. Show a loading state until the end of the list, then show each member once, including the local user. Interleave a departure with the initial replies. After synchronization, check the names and count after a join, part, kick, rename and quit without reloading. Leaving the channel or losing the IRC connection clears the live list and count. Rejoining builds a fresh list. |
+| R2 | Show each member's highest known role using the server's advertised prefix order and symbols. | Use a server with a nondefault prefix and members with zero, one and two known roles. Grant and remove the higher role while the page is open. The prefix changes to the highest remaining role or disappears when none remains. The nickname and count stay the same. |
+| R3 | Complete a nickname at the caret from the current roster with `Tab`. | In a draft with text on both sides of the caret, press `Tab` on a unique prefix and check the completed nick. Repeat with a prefix shared by two members, choose either match and confirm. Only the typed fragment is replaced, using the member's nickname without its role prefix. Dismissing the choices keeps the draft and caret intact. With no match, `Tab` moves focus normally and leaves the draft intact. Completion sends nothing. Ordinary keyboard navigation still works, and the completed draft survives a browser reconnect. |
+| R4 | Offer a private, bounded WHOIS lookup when the user explicitly selects that action for a current member. | Opening the roster sends no WHOIS. Request one lookup and verify that only the requesting view receives the selected nick's identity, including account and away information when the server supplies them. Exercise an unknown nick, an unanswered request, an oversized reply and repeated clicks. The view reports a result or failure within the documented limits on time, output and outstanding requests. After a new selection, nick change, departure or reconnect, a late reply cannot populate the current view, even if the nick is reused. |
+| R5 | Keep roster, completion and WHOIS state scoped to the signed-in account, server, channel and current membership. Preserve 0.7 data and client behavior. | Open same-named channels on two servers, use a second account and open another tab. Switch channels during an update and revoke a session during a lookup. Each view shows only its own channel's current members, and only the initiating view can see its lookup while authorized. Reopen an archived channel after restart. Its history remains readable and contains no saved roster or WHOIS result. With the existing configuration and databases, follow a saved message link and verify sending, read state and reconnect recovery with a 0.7 client. |
+
+The [implementation plan](implementation-plan-0.8.md) maps these requirements to delivery stages, lookup limits and verification.
