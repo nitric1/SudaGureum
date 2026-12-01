@@ -4,7 +4,7 @@
 
 A maintainer changing a server form, a channel action or a history response should be able to find its HTTP handler and its presentation code without editing application startup. For a user upgrading from 0.6, the same configuration, web directory, account, archive, bookmarks and clients should continue to work.
 
-In 0.6 the service began loading Mustache templates and static files from `web_path`. [Application.cpp](../SudaGureum/Application.cpp) still starts the workers, registers the ordinary HTTP routes, validates forms, selects conversations and builds both full pages and fragments for live updates. Several routes share a view or depend on the same selection rule. Moving those callers together keeps their behavior testable during the refactor. [0.6 product plan](product-plan-0.6.md)
+In 0.6 the service began loading Mustache templates and static files from `web_path`. At that point application startup, HTTP route registration, form validation, conversation selection and page rendering all lived in the same file. In 0.7, startup delegates to [web route registration](../SudaGureum/WebRoutes.cpp). The handlers for each area own its HTTP behavior and share view data between full pages and live updates. [0.6 product plan](product-plan-0.6.md)
 
 ## Requirements and acceptance
 

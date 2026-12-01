@@ -1,22 +1,22 @@
 # SudaGureum 0.7 implementation plan
 
-The [product requirements](product-plan-0.7.md) use 0.6 as the comparison point. Build and retain a 0.6 executable before the first extraction. Use temporary accounts, local IRC peers and copies of the deployed web files for comparisons. The stages below describe proposed work.
+The [product requirements](product-plan-0.7.md) use 0.6 as the comparison point. The six stages below were implemented in order against a retained 0.6 executable, using temporary accounts, local IRC peers and copies of the deployed web files.
 
 ## Route inventory
 
-[Application.cpp](../SudaGureum/Application.cpp) registers 30 distinct paths, including four entries in `WebAssetRoutes` and the loop over `connect` and `stop`. A path has one owner even when it accepts two methods. [HttpServer.cpp](../SudaGureum/HttpServer.cpp) handles the upgrade before ordinary dispatch.
+[Application.cpp](../SudaGureum/Application.cpp) calls [`registerWebRoutes`](../SudaGureum/WebRoutes.cpp) before starting the workers. Its eight registration functions cover 30 distinct paths, including four fixed asset URLs and separate registrations for the connect and stop actions. Login accepts both GET and POST. [HttpServer.cpp](../SudaGureum/HttpServer.cpp) handles the WebSocket upgrade before ordinary dispatch.
 
-| Stage | Method and exact paths | Existing contract |
+| Stage and owner | Method and exact paths | Existing contract |
 | --- | --- | --- |
-| S1 | GET `/live.js`, `/channels.js`, `/history.js`, `/history.css` | Startup-loaded bytes. Only the first file is public. Protected files return JSON 401 when signed out. |
-| S1 | GET and POST `/login`, POST `/logout`, GET `/session` | Login form, credential exchange, revocation and empty 204/401 probe. Successful sign-in redirects to `/`, logout to `/login`. |
-| S2 | GET `/servers`, POST `/server/add`, `/server/rename`, `/server/edit` | HTML list and profile forms. Preserve original values, secret-edit revisions, validation and conflict feedback. |
-| S2 | POST `/server/connect`, `/server/stop`, `/server/retry` | Desired connection and token-bound retry. Successful forms redirect to the list. |
-| S3 | GET `/channels`, POST `/join`, `/rejoin`, `/part` | Navigation, optional join key, archived channel identity and redirects to selected history. Omitted server on join is valid only with one profile. |
-| S4 | GET `/unread`, `/unread-channels`, `/unread-channels/updates` | JSON catalog/count/settings snapshot, HTML unread list and JSON list refresh respectively. Preserve conditional row and join fragments. |
-| S4 | GET `/mentions`, `/mentions/updates`, POST `/read` | HTML and JSON mention pages use the same cursor and exact links. Reading acknowledges a displayed message on an explicitly selected channel. |
-| S5 | POST `/send`, GET `/submission`, `/send-availability` | JSON submission reservation/replay, scoped result lookup, availability and revision changes. |
-| S6 | GET `/`, `/history`, `/updates` | Signed-out root renders sign-in, signed-out history redirects, and signed-out updates return JSON 401. Signed-in pages share history. Updates return cursor-based JSON with HTML fragments. |
+| S1 · [Assets](../SudaGureum/WebAssets.cpp) | GET `/live.js`, `/channels.js`, `/history.js`, `/history.css` | Startup-loaded bytes. Only the first file is public. Protected files return JSON 401 when signed out. |
+| S1 · [Sessions](../SudaGureum/WebSessionRoutes.cpp) | GET and POST `/login`, POST `/logout`, GET `/session` | Login form, credential exchange, revocation and empty 204/401 probe. Successful sign-in redirects to `/`, logout to `/login`. |
+| S2 · [Servers](../SudaGureum/WebServerRoutes.cpp) | GET `/servers`, POST `/server/add`, `/server/rename`, `/server/edit` | HTML list and profile forms. Preserve original values, secret-edit revisions, validation and conflict feedback. |
+| S2 · Servers | POST `/server/connect`, `/server/stop`, `/server/retry` | Desired connection and token-bound retry. Successful forms redirect to the list. |
+| S3 · [Channels](../SudaGureum/WebChannelRoutes.cpp) | GET `/channels`, POST `/join`, `/rejoin`, `/part` | Navigation, optional join key, archived channel identity and redirects to selected history. Omitted server on join is valid only with one profile. |
+| S4 · [Unread](../SudaGureum/WebUnreadRoutes.cpp) | GET `/unread`, `/unread-channels`, `/unread-channels/updates` | JSON catalog/count/settings snapshot, HTML unread list and JSON list refresh respectively. Preserve conditional row and join fragments. |
+| S4 · [Mentions](../SudaGureum/WebMentionRoutes.cpp) and [read acknowledgement](../SudaGureum/WebUnreadRoutes.cpp) | GET `/mentions`, `/mentions/updates`, POST `/read` | HTML and JSON mention pages use the same cursor and exact links. Reading acknowledges a displayed message on an explicitly selected channel. |
+| S5 · [Sending](../SudaGureum/WebSendRoutes.cpp) | POST `/send`, GET `/submission`, `/send-availability` | JSON submission reservation/replay, scoped result lookup, availability and revision changes. |
+| S6 · [History](../SudaGureum/WebHistoryRoutes.cpp) | GET `/`, `/history`, `/updates` | Signed-out root renders sign-in, signed-out history redirects, and signed-out updates return JSON 401. Signed-in pages share history. Updates return cursor-based JSON with HTML fragments. |
 | Transport boundary | GET `/ws` with TLS HTTP/1.1 Upgrade | Exact raw target without query, valid origin, handshake and session. Plain GET follows ordinary missing-route handling. |
 
 ## Ownership, lifetime and build
@@ -44,3 +44,17 @@ Keep each commit reachable through the running application. Within a stage, spli
 - **Transport gate (R3, R5).** Keep `/ws` in `HttpConnection::procHttpRequest`. Exercise unknown ordinary path/plain GET on `/ws` (404), upgrade to the wrong target (404), malformed handshake (400), wrong origin (403), missing session (401) and valid upgrade (101). Preserve pending-write drain, session recheck before transfer and delivery of already-read frame bytes after the 101 write completes. Check pipelining, concurrent sessions, idle logout/expiry, continued collection and shutdown with [HTTP connections](../Test/http_connections.py), [native WebSocket checks](../Test/websocket_check.cpp), [conversation WSS](../Test/conversation_wss.py) and [account WSS](../Test/account_wss.py). Run the [independent example](conversation-api.md#worked-independent-example) against the candidate listener and a replying local IRC peer.
 - **Installation and data gate (R2, R4).** Repeat the [deployed web checks](../Test/web_templates.py) on each build and run the [native concurrent render test](../Test/web_templates_check.cpp). Seed a disposable 0.6 installation with two same-named channels on different servers, a saved message, a completed send and a read boundary. Stop it, record both SQLite schemas and those records, start the candidate with the same files and verify the product upgrade scenario. Stop and reopen with 0.6 to confirm rollback. Use [archive startup](../Test/archive_startup.py) for incompatible-file rejection and [the existing upgrade fixture](../Test/release_upgrade.py) for its separate 0.4 compatibility case.
 - **Completion (R1–R5).** Reconcile the route inventory against the resulting registrations, including generated paths and the transport-only upgrade. Every stage must build and pass its checks in isolation from later changes. A failure blocks that extraction. Revert the affected code commit or fix it and repeat the same checks. The refactor requires no data conversion, web-file rewrite or new runtime dependency.
+
+## Release acceptance
+
+Independent source review traced all 30 ordinary paths and 31 method/path pairs to their owners. Application startup registers them before launching workers. The separate WebSocket upgrade and the shutdown order retain their 0.6 behavior.
+
+| Area | Observed on Windows x64 Release |
+| --- | --- |
+| HTTP compatibility | Both MSBuild and CMake executables matched the 0.6 baseline across 129 HTTPS requests after normalizing session-specific values and timestamps. A raw TLS connection received an empty `/session` 204 immediately followed by the next asset response. |
+| Saved data | A 0.4 installation opened successfully with 0.7. In a separate 0.6 → 0.7 → 0.6 round trip, two same-named channels on different servers retained their bookmarks, read positions and completed sends. Account and archive schemas matched. |
+| Deployed web files | The 27 files deployed with 0.6 matched the 0.7 checkout byte for byte. Chrome exercised live form edits, channel selection, mention links and conversation recovery. Edited partials appeared in both full pages and HTTPS update fragments after restart. |
+| Independent clients | The Python client exchanged messages with a local IRC peer, resumed 53 entries after reconnect and retrieved its saved submission on a second run. Session expiry, logout, continued IRC collection and shutdown with an open connection passed. |
+| HTTP to WebSocket handoff | A plain request to `/ws` returned 404, a malformed upgrade returned 400 and a missing session returned 401. A valid upgrade delivered a frame sent with the handshake. Logout during a pending HTTP write allowed that write to finish and rejected the upgrade. |
+
+The final comparison ran each server binary at `x64/Release/SudaGureum.exe` with temporary fixture data. This kept the Windows Firewall application path stable across build systems and versions.
