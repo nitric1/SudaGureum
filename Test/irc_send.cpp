@@ -325,6 +325,107 @@ namespace SudaGureum
           }
         }
 
+        static void memberControlReplyIdentity(IrcClientPool &pool)
+        {
+            size_t cases = 0;
+            for(const std::string command : {"MODE", "KICK"})
+            for(const std::string scenario : {"reused", "captured", "denied"})
+            for(const std::string proof : {"plain", "label", "ack-before", "ack-after", "batch"})
+            {
+                if(scenario == "captured" && proof != "ack-after" && proof != "batch") continue;
+                if(scenario == "denied" && proof != "plain" && proof != "label") continue;
+                ++cases;
+                auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 992));
+                client->attempt_ = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");
+                auto attempt = client->attempt_;
+                auto socket = std::make_shared<ControlledSocket>(); attempt->socket_ = socket;
+                attempt->registered_ = true; attempt->labelsEnabled_ = proof != "plain";
+                client->closed_ = false; client->nickname_ = "Collector";
+                auto &channel = client->channels_["#send"];
+                channel.topicMembership_ = 1; channel.rosterState_ = "ready";
+                IrcClient::Participant peer("Peer"); peer.token_ = "selected-member";
+                client->changeParticipant("#send", channel, "Peer", std::move(peer));
+                auto scope = std::make_shared<IrcClient::ControlScope>();
+                scope->attempt_ = attempt->echoScope_; scope->command_ = command;
+                scope->argument_ = command == "MODE" ? "+o" : "reason";
+                scope->channel_ = "#send"; scope->membership_ = 1;
+                scope->nickname_ = "Peer"; scope->memberToken_ = "selected-member";
+                scope->mappingGeneration_ = client->mappingGeneration_; scope->accepted_ = Whois::Clock::now();
+                scope->authorized_ = scope->valid_ = [] { return true; };
+                std::string state;
+                client->requestControl(scope, [&](std::string result) { state = result; });
+                check(attempt->controlDispatched_ && socket->writes_ == 1 && state.empty(),
+                    "Member reply test did not actually dispatch its control");
+                socket->complete();
+                const auto label = attempt->controlLabel_;
+                auto labeled = [&](IrcMessage message)
+                {
+                    message.tags_["label"] = label; client->procMessage(message);
+                };
+                if(proof == "batch") labeled(IrcMessage("local", "BATCH", {"+member-proof", "labeled-response"}));
+                if(proof == "ack-before") labeled(IrcMessage("local", "ACK", {}));
+                check(state.empty(), "ACK without a member event completed the control");
+                auto renameAndReuse = [&]
+                {
+                    client->procMessage(IrcMessage("Peer!old@host", "NICK", {"Renamed"}));
+                    client->procMessage(IrcMessage("Peer!replacement@host", "JOIN", {"#send"}));
+                    check(channel.participants_.at(client->nicknameKey("Peer")).token_ != scope->memberToken_,
+                        "Replacement fixture retained the selected token");
+                };
+                auto fence = [&]
+                {
+                    client->procMessage(IrcMessage("PING", {"member-reply-fence"}));
+                    check(socket->write_ == "PONG :member-reply-fence\r\n", "Native reply fence was not written");
+                    socket->complete();
+                };
+                if(scenario == "reused") renameAndReuse();
+                if(scenario == "denied") client->procMessage(IrcMessage("Peer!old@host", "PART", {"#send"}));
+                fence();
+                if(scenario == "denied")
+                {
+                    IrcMessage denial("local", "441", {"Collector", "Peer", "#send", "Target departed"});
+                    if(proof == "label") labeled(denial); else client->procMessage(denial);
+                    check(state == "refused", "Member departure hid an attributable denial after PING");
+                }
+                else
+                {
+                    IrcMessage event("Collector!u@h", command, command == "MODE" ?
+                        std::vector<std::string>{"#send", "+o", "Peer"} : std::vector<std::string>{"#send", "Peer", "reason"});
+                    if(proof == "label") labeled(event); else client->procMessage(event);
+                    if(scenario == "reused")
+                    {
+                        check(state == "stale" && !attempt->controlOwnEvent_ && !scope->terminal_,
+                            "A first positive event for a replacement member confirmed the original selection");
+                        check(channel.participants_.contains(client->nicknameKey("Renamed")) &&
+                            !channel.participants_.at(client->nicknameKey("Renamed")).roleModes_.test('o'),
+                            "A replacement event changed the renamed member's roles");
+                        if(command == "MODE")
+                            check(channel.participants_.at(client->nicknameKey("Peer")).roleModes_.test('o'),
+                                "Rejected correlation swallowed authoritative MODE for the replacement");
+                        else check(!channel.participants_.contains(client->nicknameKey("Peer")),
+                            "Rejected correlation swallowed authoritative KICK for the replacement");
+                    }
+                    else
+                    {
+                        check(state.empty() && attempt->controlOwnEvent_, "Original member event was not captured before proof");
+                        if(command == "MODE") renameAndReuse();
+                        else client->procMessage(IrcMessage("Peer!replacement@host", "JOIN", {"#send"}));
+                        fence();
+                    }
+                    if(proof == "ack-after") labeled(IrcMessage("local", "ACK", {}));
+                    if(proof == "batch") client->procMessage(IrcMessage("local", "BATCH", {"-member-proof"}));
+                    check(state == (scenario == "reused" ? "stale" : "confirmed"),
+                        "Delayed proof lost captured member evidence or confirmed replacement evidence");
+                    if(scenario == "captured") check(channel.participants_.contains(client->nicknameKey("Peer")) &&
+                        !channel.participants_.at(client->nicknameKey("Peer")).roleModes_.test('o'),
+                        "Delayed proof applied the original action to a replacement member");
+                }
+                client->forceClose();
+            }
+            check(cases == 18, "Member reply identity coverage changed");
+            std::cout << "PASS: first member evidence retains identity; captured proof and departed denials survive (18 cases)\n";
+        }
+
         static void controlRoleKnowledge(IrcClientPool &pool)
         {
             auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 993));
@@ -376,6 +477,7 @@ namespace SudaGureum
             queuedChannelControl(pool);
             channelControlFeedback(pool);
             queuedRoleControl(pool);
+            memberControlReplyIdentity(pool);
             controlRoleKnowledge(pool);
             check(!Submission::validText("#send", "\x01" "ACTION body\x01") &&
                 Submission::validAction("#send", std::string(486, 'a')) &&

@@ -1149,6 +1149,10 @@ namespace SudaGureum
             isMyPrefix(message.prefix_) && sameChannel(args[0], scope->channel_) && sameChannel(args[1], scope->nickname_);
         if((ownNick || ownTopic || ownMode || ownKick) && (labeled || (label.empty() && unique)))
         {
+            // Bind the first positive member event to the dispatched selection.
+            // Captured evidence can still finish on ACK/batch after removal.
+            if((ownMode || ownKick) && !attempt_->controlOwnEvent_ && !validControlScope(scope))
+            { finishControl("stale"); return false; }
             attempt_->controlOwnEvent_ = true;
             if(labeled || plain || attempt_->controlAck_) finishControl("confirmed");
             return false; // Always retain the authoritative identity/roster event.
@@ -1172,16 +1176,9 @@ namespace SudaGureum
             if(message.command_ == "461" && args.size() >= 3 && args[1] == "AWAY" && (labeled || sharedAwayErrorUnique))
             { finishControl("refused"); return true; }
         }
-        if(scope->command_ == "MODE" && message.command_ == "MODE" && args.size() == 3 &&
-            isMyPrefix(message.prefix_) && sameChannel(args[0], scope->channel_) && args[1] == scope->argument_ &&
-            sameChannel(args[2], scope->nickname_))
-        { finishControl("confirmed"); return false; }
         if(scope->command_ == "INVITE" && message.command_ == "341" && args.size() >= 3 && recipient &&
             sameChannel(args[1], scope->argument_) && sameChannel(args[2], scope->channel_))
         { finishControl("confirmed"); return true; }
-        if(scope->command_ == "KICK" && message.command_ == "KICK" && args.size() >= 2 &&
-            isMyPrefix(message.prefix_) && sameChannel(args[0], scope->channel_) && sameChannel(args[1], scope->nickname_))
-        { finishControl("confirmed"); return false; }
         if(!scope->channel_.empty())
         {
             if(scope->command_ == "TOPIC" && message.command_ == "TOPIC" && args.size() == 2 && isMyPrefix(message.prefix_) &&
