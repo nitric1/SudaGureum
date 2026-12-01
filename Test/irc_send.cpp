@@ -200,6 +200,37 @@ namespace SudaGureum
                 check(roleBounds.rosterState_ == "unavailable" && roleBounds.participants_.empty() &&
                     roleBounds.rosterChanges_.empty() && roleBounds.rosterBytes_ == 0,
                     "Buffered roles and membership changes exceeded the roster byte bound");
+                auto &nickBounds = client->channels_["#nick-bounds"];
+                nickBounds.topicMembership_ = ++client->nextTopicMembership_;
+                client->beginRoster("#nick-bounds", nickBounds);
+                for(size_t i = 0; i < 20000 && nickBounds.rosterState_ == "loading"; ++i)
+                {
+                    const auto nick = std::string(220, 'x') + std::to_string(i);
+                    if(client->trackRosterNickname("#nick-bounds", nickBounds, nick, true))
+                        client->trackRosterNickname("#nick-bounds", nickBounds, "new" + nick, true);
+                }
+                check(nickBounds.rosterState_ == "unavailable" && nickBounds.rosterRenames_.empty() &&
+                    nickBounds.rosterIdentities_.empty() && nickBounds.rosterBytes_ == 0,
+                    "Deferred rename indexes exceeded the roster budget or retained partial data");
+                // Near the byte ceiling, discarded rename/evidence indexes no
+                // longer consume budget while the still-live changes replay.
+                auto &nickReplay = client->channels_["#nick-replay"];
+                nickReplay.topicMembership_ = ++client->nextTopicMembership_;
+                client->beginRoster("#nick-replay", nickReplay);
+                const auto joinedNick = "Joined" + std::string(470, 'z');
+                client->changeParticipant("#nick-replay", nickReplay, joinedNick, IrcClient::Participant(joinedNick));
+                for(size_t i = 0; nickReplay.rosterBytes_ + 1024 < 8 * 1024 * 1024; ++i)
+                {
+                    const auto nick = std::string(220, 'x') + std::to_string(i);
+                    if(client->trackRosterNickname("#nick-replay", nickReplay, nick, true))
+                        client->trackRosterNickname("#nick-replay", nickReplay, "new" + nick, true);
+                    check(nickReplay.rosterState_ == "loading", "Near-limit assembly exceeded its budget before replay");
+                }
+                check(!nickReplay.resyncRoster_, "Unrelated rename indexes affected the boundary fixture");
+                client->procMessage(IrcMessage("local", "366", {"Collector", "#nick-replay", "end"}));
+                check(nickReplay.rosterState_ == "ready" && nickReplay.participants_.size() == 2 &&
+                    nickReplay.participants_.contains(client->nicknameKey(joinedNick)) && nickReplay.rosterRenames_.empty() &&
+                    nickReplay.rosterIdentities_.empty(), "Freed assembly indexes incorrectly exhausted the JOIN replay budget");
                 client->forceClose();
                 client->ioc_.restart(); client->ioc_.poll();
                 std::cout << "PASS: worker-delayed NAMES deadlines, nickname reuse resync, atomic rename, no-op changes and sticky stream retirement\n";

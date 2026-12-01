@@ -341,14 +341,16 @@ namespace SudaGureum
     void IrcClient::unavailableRoster(const std::string &channel, Channel &state)
     {
         state.rosterState_ = "unavailable";
-        state.participants_.clear(); state.rosterChanges_.clear(); state.rosterDepartures_.clear(); state.rosterBytes_ = 0;
+        state.participants_.clear(); state.rosterChanges_.clear(); state.rosterDepartures_.clear();
+        state.rosterRenames_.clear(); state.rosterIdentities_.clear(); state.rosterBytes_ = 0;
         if(state.rosterTimer_) state.rosterTimer_->cancel();
         publishRoster(channel, state);
     }
 
     void IrcClient::beginRoster(const std::string &channel, Channel &state, bool query)
     {
-        state.participants_.clear(); state.rosterChanges_.clear(); state.rosterDepartures_.clear(); state.rosterBytes_ = 0;
+        state.participants_.clear(); state.rosterChanges_.clear(); state.rosterDepartures_.clear();
+        state.rosterRenames_.clear(); state.rosterIdentities_.clear(); state.rosterBytes_ = 0;
         // An unlabelled retired stream cannot be attributed after a rejoin. Stay
         // unavailable until the next connection rather than mistake its end for ours.
         if(std::ranges::any_of(retiredNames_, [this, &channel](const auto &name) { return sameChannel(name, channel); }))
@@ -372,16 +374,33 @@ namespace SudaGureum
         if(query) sendMessage(IrcMessage("NAMES", {channel}));
     }
 
+    bool IrcClient::trackRosterNickname(const std::string &channel, Channel &state, const std::string &key, bool renamed)
+    {
+        // A NICK is connection-wide; it proves no membership in a channel whose
+        // list is unfinished. Match either endpoint against names already seen or
+        // identities explicitly referenced by channel events, including later ones.
+        auto &index = renamed ? state.rosterRenames_ : state.rosterIdentities_;
+        if(index.insert(key).second) state.rosterBytes_ += RosterDepartureBytes + key.size();
+        if(renamed ? (state.participants_.contains(key) || state.rosterIdentities_.contains(key)) : state.rosterRenames_.contains(key))
+            state.resyncRoster_ = true;
+        if(state.participants_.size() + state.rosterChanges_.size() + state.rosterRenames_.size() > 50000 ||
+            state.rosterBytes_ > 8 * 1024 * 1024)
+        { unavailableRoster(channel, state); return false; }
+        return true;
+    }
+
     void IrcClient::changeParticipant(const std::string &channel, Channel &state, const std::string &nickname,
-        std::optional<Participant> participant, bool names, bool publish)
+        std::optional<Participant> participant, bool names, bool publish, bool scoped)
     {
         if(state.rosterState_ == "unavailable") return;
         if(nickname.empty() || nickname.size() > 512 || nickname.front() == ':' ||
             std::ranges::any_of(nickname, [](unsigned char c) { return c <= ' ' || c == 127 || c == ',' || c == '!' || c == '@'; })) return;
         try { decodeUtf8(nickname); } catch(...) { return; }
         const auto key = nicknameKey(nickname);
+        if(names && state.namesPending_ && state.rosterRenames_.contains(key)) state.resyncRoster_ = true;
         if(!names && state.namesPending_)
         {
+            if(scoped && !trackRosterNickname(channel, state, key, false)) return;
             if(participant && state.rosterDepartures_.contains(key))
             {
                 // A JOIN can reuse a departed nickname; chunks cannot identify its owner.
@@ -393,7 +412,7 @@ namespace SudaGureum
                 state.rosterBytes_ += RosterDepartureBytes + key.size();
             state.rosterChanges_.push_back({nickname, std::move(participant)});
             state.rosterBytes_ += RosterChangeBytes + 2 * nickname.size();
-            if(state.participants_.size() + state.rosterChanges_.size() > 50000 || state.rosterBytes_ > 8 * 1024 * 1024)
+            if(state.participants_.size() + state.rosterChanges_.size() + state.rosterRenames_.size() > 50000 || state.rosterBytes_ > 8 * 1024 * 1024)
                 unavailableRoster(channel, state);
             return;
         }
@@ -428,7 +447,7 @@ namespace SudaGureum
             state.rosterBytes_ += RosterParticipantBytes + key.size() + nickname.size();
             state.participants_.emplace(key, std::move(*participant));
         }
-        if(state.participants_.size() + state.rosterChanges_.size() > 50000 || state.rosterBytes_ > 8 * 1024 * 1024)
+        if(state.participants_.size() + state.rosterChanges_.size() + state.rosterRenames_.size() > 50000 || state.rosterBytes_ > 8 * 1024 * 1024)
         { unavailableRoster(channel, state); return; }
         if(publish && state.rosterState_ == "ready") publishRoster(channel, state);
     }
@@ -439,10 +458,11 @@ namespace SudaGureum
         if(state.rosterState_ == "unavailable" || nickname.empty() || nickname.size() > 512) return false;
         if(state.namesPending_)
         {
+            if(!trackRosterNickname(channel, state, nicknameKey(nickname), false)) return false;
             // Replay deltas after all chunks, including for members not seen yet.
             state.rosterChanges_.push_back({nickname, std::nullopt, mode, adding});
             state.rosterBytes_ += RosterChangeBytes + 2 * nickname.size();
-            if(state.participants_.size() + state.rosterChanges_.size() > 50000 || state.rosterBytes_ > 8 * 1024 * 1024)
+            if(state.participants_.size() + state.rosterChanges_.size() + state.rosterRenames_.size() > 50000 || state.rosterBytes_ > 8 * 1024 * 1024)
                 unavailableRoster(channel, state);
             return false;
         }
@@ -1857,11 +1877,8 @@ namespace SudaGureum
                 if(channel.second.namesPending_ && channel.second.rosterState_ == "loading")
                 {
                     auto &state = channel.second;
-                    // A later NAMES chunk may already use the new nickname or
-                    // a reused old nickname. End this assembly before querying a
-                    // fresh list rather than infer identities from chunk timing.
-                    state.resyncRoster_ = true;
-                    unavailableRoster(channel.first, state);
+                    if(trackRosterNickname(channel.first, state, nicknameKey(previous), true))
+                        trackRosterNickname(channel.first, state, nicknameKey(message.params_[0]), true);
                     continue;
                 }
                 const auto participant = channel.second.participants_.find(nicknameKey(previous));
@@ -1915,7 +1932,9 @@ namespace SudaGureum
         else if(message.command_ == "QUIT")
         {
             const auto nick = getNicknameFromPrefix(message.prefix_);
-            for(auto &[name, state] : channels_) changeParticipant(name, state, nick, std::nullopt);
+            // Like NICK, QUIT is connection-wide and does not itself prove that
+            // an unseen nickname belongs to every channel being assembled.
+            for(auto &[name, state] : channels_) changeParticipant(name, state, nick, std::nullopt, false, true, false);
         }
         else if(message.command_ == "TOPIC")
         {
@@ -2055,8 +2074,14 @@ namespace SudaGureum
                     unavailableRoster(joined->first, state);
                 state.namesPending_ = false;
                 auto changes = std::move(state.rosterChanges_);
-                state.rosterDepartures_.clear();
-                if(state.rosterState_ == "loading")
+                // These indexes are freed before replay, whereas the moved
+                // change vector is still live and keeps its existing charge.
+                for(auto *index : {&state.rosterDepartures_, &state.rosterRenames_, &state.rosterIdentities_})
+                {
+                    for(const auto &key : *index) state.rosterBytes_ -= RosterDepartureBytes + key.size();
+                    index->clear();
+                }
+                if(state.rosterState_ == "loading" && !state.resyncRoster_)
                     for(auto &change : changes)
                     {
                         if(change.nickname_.empty()) continue;

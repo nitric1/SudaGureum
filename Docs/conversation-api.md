@@ -129,9 +129,13 @@ All three subscription types share bounded, fair write scheduling.
 The roster exists only in account memory and is never stored in the archive.
 Initial NAMES assembly allows 15 seconds, 50,000 members and 8 MiB including
 buffered membership changes. Overflow or timeout discards partial data and leaves
-history and sending available. A NICK during initial assembly conservatively
-drains that assembly and requests fresh NAMES, avoiding assumptions about nickname
-reuse across chunks. Ambiguous CASEMAPPING identities also cause resynchronization.
+history and sending available. During initial assembly, a bounded index defers
+potential NICK changes until either folded endpoint occurs in that channel's
+NAMES or an explicit channel membership/role event. A related rename drains the
+old assembly and requests fresh NAMES, avoiding assumptions about nickname reuse
+across chunks. An unrelated connection-wide NICK leaves loading and the matching
+terminator unchanged and sends no extra query. Connection-wide QUIT alone does
+not establish membership. Ambiguous CASEMAPPING identities also cause resynchronization.
 If previously distinct saved channels become equivalent,
 both rosters are unavailable until their ownership is unambiguous. An unfinished
 unlabeled NAMES stream retired by departure makes same-channel rejoins unavailable

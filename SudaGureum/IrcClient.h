@@ -100,6 +100,7 @@ namespace SudaGureum
             };
             std::vector<RosterChange> rosterChanges_;
             std::set<std::string> rosterDepartures_;
+            std::set<std::string> rosterRenames_, rosterIdentities_;
             size_t rosterBytes_ = 0;
             bool namesPending_ = false, resyncRoster_ = false, ambiguousRosterScope_ = false;
             std::string rosterState_ = "loading";
@@ -312,7 +313,8 @@ namespace SudaGureum
         void beginRoster(const std::string &channel, Channel &state, bool query = false);
         void unavailableRoster(const std::string &channel, Channel &state);
         void changeParticipant(const std::string &channel, Channel &state, const std::string &nickname,
-            std::optional<Participant> participant, bool names = false, bool publish = true);
+            std::optional<Participant> participant, bool names = false, bool publish = true, bool scoped = true);
+        bool trackRosterNickname(const std::string &channel, Channel &state, const std::string &key, bool renamed);
         bool changeParticipantRole(const std::string &channel, Channel &state,
             const std::string &nickname, char mode, bool adding);
         bool setNicknamePrefixes(const std::string &advertisement);

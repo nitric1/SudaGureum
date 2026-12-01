@@ -14,7 +14,11 @@ Review this plan with the [0.8 product plan](product-plan-0.8.md) before impleme
 The live name/count path is implemented. The [client reference](conversation-api.md#live-members)
 defines scoped pages, single-use cursors, mapping and availability generations,
 retirement rules and the browser hooks for later stages. Initial NICK changes
-conservatively drain the old assembly before a fresh NAMES query. Ambiguous
+are indexed within the assembly budget and trigger a fresh query only when
+either folded endpoint belongs to that channel's names or explicit membership/
+role events. Later chunks still establish previously unseen members. Unrelated
+NICK events leave the original assembly and its terminator intact. Related
+ambiguous renames drain the old assembly before a fresh NAMES query. Ambiguous
 unlabeled streams remain unavailable until reconnect. No database migration is
 introduced; roles, completion and WHOIS remain in S2 through S4.
 
