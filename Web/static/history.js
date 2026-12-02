@@ -1591,26 +1591,47 @@
   };
   const focusable = panel => [...panel.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')]
     .filter(node => !node.disabled && node.tabIndex >= 0 && visible(node));
+  const drawerViewport = () => {
+    const view = window.visualViewport;
+    return {top: view?.offsetTop || 0, left: view?.offsetLeft || 0,
+      bottom: Math.min(innerHeight, view ? view.offsetTop + view.height : innerHeight),
+      right: Math.min(innerWidth, view ? view.offsetLeft + view.width : innerWidth)};
+  };
+  const sizeDrawer = () => {
+    if (!drawer) return;
+    const view = drawerViewport();
+    for (const [key, value] of Object.entries({top: view.top, left: view.left,
+      height: view.bottom - view.top, width: view.right - view.left}))
+      root.style.setProperty('--workspace-view-' + key, value + 'px');
+  };
   const revealFocus = (node, container = drawer) => {
     if (!container?.contains(node)) return;
     // Reveal only within the active panel, never by scrolling its background.
     for (let parent = node.parentElement; parent && container.contains(parent); parent = parent.parentElement) {
       const style = getComputedStyle(parent);
       if (parent !== container && !/(auto|scroll)/.test(style.overflowX + style.overflowY)) continue;
-      const bounds = parent.getBoundingClientRect();
-      let top = bounds.top + parent.clientTop;
-      const left = bounds.left + parent.clientLeft, bottom = top + parent.clientHeight, right = left + parent.clientWidth;
+      const area = drawerViewport();
+      for (let clip = parent; clip && container.contains(clip); clip = clip.parentElement) {
+        const css = getComputedStyle(clip), bounds = clip.getBoundingClientRect();
+        const top = bounds.top + clip.clientTop, left = bounds.left + clip.clientLeft;
+        if (clip === container || /(auto|scroll|hidden|clip|overlay)/.test(css.overflowY)) {
+          area.top = Math.max(area.top, top); area.bottom = Math.min(area.bottom, top + clip.clientHeight);
+        }
+        if (clip === container || /(auto|scroll|hidden|clip|overlay)/.test(css.overflowX)) {
+          area.left = Math.max(area.left, left); area.right = Math.min(area.right, left + clip.clientWidth);
+        }
+      }
       const whois = document.getElementById('member-whois');
       if (parent === roster && document.getElementById('members-list')?.contains(node) && whois && !whois.hidden &&
           getComputedStyle(whois).position === 'sticky') {
         const panel = whois.getBoundingClientRect();
-        if (panel.top < bottom && panel.bottom > top) top = Math.max(top, panel.bottom);
+        if (panel.top < area.bottom && panel.bottom > area.top) area.top = Math.max(area.top, panel.bottom);
       }
       const target = node.getBoundingClientRect();
-      if (target.bottom > bottom) parent.scrollTop += target.bottom - bottom;
-      else if (target.top < top) parent.scrollTop += target.top - top;
-      if (target.right > right) parent.scrollLeft += target.right - right;
-      else if (target.left < left) parent.scrollLeft += target.left - left;
+      if (target.bottom > area.bottom) parent.scrollTop += target.bottom - area.bottom;
+      else if (target.top < area.top) parent.scrollTop += target.top - area.top;
+      if (target.right > area.right) parent.scrollLeft += target.right - area.right;
+      else if (target.left < area.left) parent.scrollLeft += target.left - area.left;
     }
   };
   const focus = node => {
@@ -1681,7 +1702,7 @@
     position = capture(); drawer = panel; opener = trigger;
     document.body.dataset.historyCovered = 'true';
     panel.classList.add('workspace-drawer-open'); panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-modal', 'true');
-    backdrop.hidden = false; layout(); isolate(panel);
+    backdrop.hidden = false; sizeDrawer(); layout(); isolate(panel);
     focus(focusable(panel)[0]) || focus(panel); notify();
   }
   navToggle.addEventListener('click', () => openDrawer(navigation, navToggle));
@@ -1756,12 +1777,14 @@
     notify();
   });
   const resized = () => {
-    // Visual viewport changes (including the keyboard) retain the current drawer and focus.
+    // Visual viewport changes (including zoom and the keyboard) retain the current drawer and focus.
+    sizeDrawer();
     if (drawer && !visible(document.activeElement)) focus(focusable(drawer)[0]) || focus(drawer);
     else if (drawer) revealFocus(document.activeElement);
     notify();
   };
   window.addEventListener('resize', resized);
   window.visualViewport?.addEventListener('resize', resized);
+  window.visualViewport?.addEventListener('scroll', resized, {passive: true});
   document.body.dataset.workspaceEnhanced = 'true'; layout(); notify();
 })();
