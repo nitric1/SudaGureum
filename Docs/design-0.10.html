@@ -15,7 +15,6 @@
   .app { height:100vh; height:100dvh; display:grid; grid-template-columns:182px minmax(0,1fr) }
   .sidebar { min-height:0; display:flex; flex-direction:column; background:var(--pine); color:#f3f4e9 }
   .server { display:flex; align-items:center; gap:8px; min-height:39px; padding:0 13px; border-bottom:1px solid #3a554b; color:#dae5d9; font:600 12px var(--mono) }
-  .server::before { content:""; height:6px; width:6px; border-radius:50%; background:#aad49d }
   .side-scroll { overflow:auto; padding:0 6px 10px }
   .eyebrow { font:600 10px/1.4 var(--mono); text-transform:uppercase; letter-spacing:.9px }
   .group { margin:14px 7px 4px; color:#b1c8b9 }
@@ -55,7 +54,10 @@
   .prompt { font:bold 18px var(--mono); color:var(--green); margin-left:6px }
   input { flex:1; min-width:0; background:transparent; border:none; padding:5px 0 }
   .send { background:#245b47; border-radius:3px; color:white; padding:4px 10px; font-weight:600; font-size:13px }
-  .meta { margin-top:3px; display:flex; justify-content:space-between; font:11px var(--mono); color:var(--muted) }
+  .compose-note { color:var(--muted); font-size:12px; overflow-wrap:anywhere }
+  .compose-note:not(:empty) { margin-bottom:4px }
+  .compose-note[data-kind=typing]:not(:empty)::before { content:""; display:inline-block; width:3px; height:3px; margin:0 13px 3px 2px; border-radius:50%; background:var(--green); box-shadow:4px 0 var(--green),8px 0 var(--green) }
+  .compose-note[data-kind=warning] { padding-left:7px; border-left:2px solid #a56619; color:#774715 }
   .roster { background:#f4f4eb; border-left:1px solid var(--line); padding:10px 12px; overflow:auto }
   .roster h2 { display:flex; align-items:center; gap:8px; font-size:15px; font-weight:650 }
   .roster h2 span { font:12px var(--mono); color:var(--muted) }
@@ -65,14 +67,15 @@
   .archive-note { margin-left:auto; font:11px var(--mono); color:#bfd0c1 }
   .side-row[aria-current=true] .archive-note { color:inherit }
   .send:disabled { background:#67736b; cursor:default }
-  .foot { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:6px 16px; border-top:1px solid var(--line); background:#e9eddf; color:#3b5145; font:11px var(--mono) }
-  .dot { width:7px; height:7px; background:#357453; border-radius:50% }
-  .foot-end { margin-left:auto }
   .mobile-nav,.close-drawer,.scrim { display:none }
   dialog { max-width:min(430px,92vw); overflow-wrap:anywhere; border:1px solid var(--line); border-radius:8px; background:var(--paper); padding:22px; color:var(--ink) }
   dialog::backdrop { background:#152d2780 }
   dialog h2 { font-size:18px; margin-bottom:10px }
   dialog p { margin-bottom:15px; color:var(--muted) }
+  .preview { margin-bottom:14px; border-block:1px solid var(--line); padding:6px 0; font-size:13px }
+  .preview summary { cursor:pointer; color:var(--green) }
+  .preview label { display:block; margin:8px 0 }
+  .preview select { max-width:100%; font:inherit }
   @media(max-width:1000px) { .app {grid-template-columns:160px minmax(0,1fr)} .main {grid-template-columns:minmax(0,1fr) 124px} }
   @media(max-width:760px) {
     .app {display:flex} .workspace {flex:1} .main {display:flex} .chat {flex:1}
@@ -84,7 +87,7 @@
     .head-actions {gap:2px} .tool .caption {display:none} .context {padding-left:5px; font-size:12px; line-height:1.25}
     #context-text {display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; white-space:normal; overflow-wrap:anywhere}
     .history {padding:8px 5px} .row {grid-template-columns:32px 32px minmax(0,1fr); gap:5px; padding:2px 3px}
-    .row time,.row .nick {font-size:11px} .foot {padding:4px 8px} .composer {padding:5px}
+    .row time,.row .nick {font-size:11px} .composer {padding:5px}
     .side-row {min-height:34px} .close-drawer {min-width:32px; min-height:32px}
   }
 </style>
@@ -113,18 +116,24 @@
     </header>
     <div class="main"><section class="chat" aria-label="Conversation">
       <div class="history" tabindex="0" aria-label="Conversation history"><div class="date-line">Wed, 02 Dec 2026 · UTC</div><div id="log"></div></div>
-      <form class="composer"><div class="compose"><span class="prompt" aria-hidden="true">›</span><input id="draft" aria-label="Message" autocomplete="off" required><button class="send">Send ↵</button></div>
-        <div class="meta"><span id="destination"></span><span>Enter to send</span></div>
+      <form class="composer">
+        <p id="compose-note" class="compose-note" role="status" aria-atomic="true"></p>
+        <div class="compose"><span class="prompt" aria-hidden="true">›</span><input id="draft" aria-label="Message" autocomplete="off" required><button class="send">Send ↵</button></div>
       </form>
     </section>
     <aside class="roster" id="members" aria-label="Channel members"><h2>Members <span id="member-count"></span><button class="close-drawer" aria-label="Close members">×</button></h2><div id="member-list"></div><p class="role-key">@ operator<br>+ voiced</p></aside></div>
-    <footer class="foot"><span class="dot"></span>IRC connected<span aria-hidden="true">·</span><span id="membership"></span><span class="foot-end">Design preview · 0.10</span></footer>
   </main>
 </div>
-<dialog aria-labelledby="details-title"><h2 id="details-title"></h2><p id="details-context"></p><p id="details-copy"></p><form method="dialog"><button class="tool">Close</button></form></dialog>
+<dialog aria-labelledby="details-title"><h2 id="details-title"></h2><p id="details-context"></p><p id="details-copy"></p>
+  <details class="preview"><summary>Preview controls</summary>
+    <label>IRC connection <select id="connection-preview"><option value="connected">Connected</option><option value="connecting">Connecting</option><option value="disconnected">Disconnected</option></select></label>
+    <button class="tool" type="button" id="typing-preview">Preview typing</button>
+  </details>
+  <form method="dialog"><button class="tool">Close</button></form>
+</dialog>
 <script>
   const rooms = {
-    observatory: {topic:"Tonight’s skywatch · field notes and telescope setup", members:["@ sol","+ jun","mira","orin","vega"], rows:[
+    observatory: {topic:"Tonight’s skywatch · field notes and telescope setup", typingNick:"jun", members:["@ sol","+ jun","mira","orin","vega"], rows:[
       ["20:41","sol","Clear sky over the east ridge. How is the new mount tracking?"],
       ["20:42","jun","First ten minutes look good. I’m keeping an eye on the drift."],
       ["20:43","orin","The finder scope was a little off after the drive up."],
@@ -135,7 +144,7 @@
       ["20:49","orin","That did it. The pair is cleanly separated now."],
       ["20:51","jun","I’ll put the alignment notes in #workbench."],
       ["20:52","vega","Clouds are holding off here too. We have another hour."]]},
-    workbench: {topic:"Equipment, repairs and alignment notes", members:["@ jun","mira","orin"], rows:[
+    workbench: {topic:"Equipment, repairs and alignment notes", typingNick:"orin", members:["@ jun","mira","orin"], rows:[
       ["20:48","orin","I tightened the two screws on the finder bracket."],["20:50","mira","The mount is tracking smoothly now."],["20:51","jun","Alignment notes from the east ridge are ready."]]},
     "field-log": {left:true, rows:[["17:12","mira","Last readings are in the notebook."],["17:14","sol","Thanks. See you on the ridge tonight."]]},
     jun: {rows:[["20:39","jun","Are you taking the spare eyepiece up to the ridge?"],["20:40","mira","Yes, it’s in the blue case."],["20:41","jun","Thanks. I’ll meet you by the telescope."]]}
@@ -143,6 +152,8 @@
   const $ = selector => document.querySelector(selector);
   const small = matchMedia("(max-width:760px)");
   const drafts = {};
+  const typingTimers = new Map();
+  let connection = "connected";
   let current, drawer, opener, showMembers = true;
   function element(tag, value, cls) {
     const el = document.createElement(tag);
@@ -157,12 +168,41 @@
     $("#log").append(row);
   }
   function panels() {
-    const hasRoster = Boolean(rooms[current].members);
+    const hasRoster = connection === "connected" && Boolean(rooms[current].members);
     $("#members-toggle").hidden = !hasRoster;
     $("#members-toggle").setAttribute("aria-expanded",String(hasRoster && (small.matches ? drawer === $("#members") : showMembers)));
     $("#nav-toggle").setAttribute("aria-expanded",String(drawer === $("#nav")));
     $("#members").hidden = !hasRoster || (!small.matches && !showMembers);
     $(".main").classList.toggle("no-members",$("#members").hidden);
+  }
+  function updateComposer() {
+    const room = rooms[current];
+    const history = $(".history");
+    const atEnd = history.scrollHeight - history.clientHeight - history.scrollTop < 2;
+    const warnings = [];
+    if (connection === "connecting") warnings.push("Connecting to Libera.Chat…");
+    if (connection === "disconnected") warnings.push("Disconnected from Libera.Chat.");
+    if (room.left) warnings.push("You left #" + current + ". Rejoin to send messages.");
+    const blocked = warnings.length > 0;
+    const target = room.left || room.members ? "#" + current : current;
+    const typingNick = room.typingNick || current;
+    const note = $("#compose-note");
+    note.dataset.kind = blocked ? "warning" : "typing";
+    note.textContent = blocked ? warnings.join(" ") : typingTimers.has(current) ? typingNick + " is typing…" : "";
+    $("#draft").placeholder = "Message " + target;
+    $("#draft").disabled = blocked;
+    $(".send").disabled = $("#typing-preview").disabled = blocked;
+    if (atEnd) history.scrollTop = history.scrollHeight;
+  }
+  function previewTyping() {
+    if (connection !== "connected" || rooms[current].left) return;
+    const target = current;
+    clearTimeout(typingTimers.get(target));
+    typingTimers.set(target,setTimeout(()=>{
+      typingTimers.delete(target);
+      if (current === target) updateComposer();
+    },6000));
+    updateComposer();
   }
   function closeDrawer() {
     drawer?.classList.remove("open");
@@ -189,16 +229,11 @@
     if (current) drafts[current] = $("#draft").value;
     closeDrawer();
     current = name;
-    const room = rooms[name], channel = Boolean(room.members || room.left), target = (channel ? "#" : "") + name;
+    const room = rooms[name], channel = Boolean(room.members || room.left);
     $("#title").replaceChildren(element("span",channel ? "#" : "↗","title-symbol"),document.createTextNode(name));
-    $("#context-text").textContent = room.left ? "You left this channel. Messages sent during your absence may be missing." : room.topic || "Replies are addressed to jun on Libera.Chat.";
+    $("#context-text").textContent = room.left ? "Saved channel history" : room.topic || "Replies are addressed to jun on Libera.Chat.";
     $("#context-text").title = $("#context-text").textContent;
-    $("#membership").textContent = room.left ? "Left " + target : channel ? "Joined " + target : "Private conversation";
-    $("#draft").disabled = $(".send").disabled = Boolean(room.left);
-    $(".meta span:last-child").textContent = room.left ? "History only" : "Enter to send";
-    $("#draft").placeholder = room.left ? "Rejoin the channel to send messages" : "Message " + target;
     $("#draft").value = drafts[name] || "";
-    $("#destination").textContent = "mira → " + target;
     $("#log").replaceChildren(); room.rows.forEach(addRow);
     $("#member-list").replaceChildren();
     for (const member of room.members || []) {
@@ -210,7 +245,7 @@
     $("#member-count").textContent = room.members?.length || "";
     for (const btn of document.querySelectorAll("[data-target]")) btn.setAttribute("aria-current",String(btn.dataset.target === name));
     document.querySelector('[data-target="'+name+'"] .count')?.remove();
-    panels(); $(".history").scrollTop = $(".history").scrollHeight;
+    panels(); updateComposer(); $(".history").scrollTop = $(".history").scrollHeight;
   }
   document.querySelectorAll("[data-target]").forEach(btn=>btn.onclick=()=>selectRoom(btn.dataset.target));
   $("#nav-toggle").onclick = e => openDrawer($("#nav"),e.currentTarget);
@@ -235,18 +270,29 @@
   $(".composer").onsubmit = e => {
     e.preventDefault();
     const value = $("#draft").value.trim();
-    if (!value || rooms[current].left) return;
+    if (!value || connection !== "connected" || rooms[current].left) return;
     const entry = [new Date().toISOString().slice(11,16),"mira",value];
     rooms[current].rows.push(entry); addRow(entry);
     $("#draft").value = ""; $(".history").scrollTop = $(".history").scrollHeight; $("#draft").focus();
   };
-  $("#info").onclick = () => {
+  function updateDetails() {
     const room = rooms[current], channel = Boolean(room.members || room.left);
     $("#details-title").textContent = channel ? "#" + current : "Private conversation with jun";
     $("#details-context").textContent = $("#context-text").textContent;
-    $("#details-copy").textContent = room.left ? "History collection stopped at 17:18 UTC." : channel ? "Joined on Libera.Chat. Channel history collection is active. Times are shown in UTC." : "Times are shown in UTC.";
+    $("#details-copy").textContent = room.left ? "History collection stopped at 17:18 UTC. Messages sent during your absence may be missing." : connection !== "connected" ? "Saved history is available. Live updates resume after IRC reconnects." : channel ? "Channel history collection is active. Times are shown in UTC." : "Times are shown in UTC.";
+  }
+  $("#info").onclick = () => {
+    updateDetails();
     $("dialog").showModal();
   };
+  $("#connection-preview").onchange = e => {
+    connection = e.target.value;
+    for (const timer of typingTimers.values()) clearTimeout(timer);
+    typingTimers.clear();
+    panels(); updateComposer(); updateDetails();
+  };
+  $("#typing-preview").onclick = () => { $("dialog").close(); previewTyping(); };
   selectRoom("observatory");
+  previewTyping();
 </script>
 </html>
