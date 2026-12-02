@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const readline = require('node:readline');
+const fs = require('node:fs'), path = require('node:path');
 const {chromium} = require('playwright');
 const {expect: baseExpect} = require('playwright/test');
 const {watchSocket, readySocket} = require('./hold_socket.cjs');
@@ -21,10 +22,43 @@ async function fixture(command, ...args) {
     await page.getByRole('button', {name: 'Sign in', exact: true}).click();
     const composer = page.locator('#composer'), notices = page.locator('#composer-notices');
     const send = page.locator('#send'), draft = page.locator('#draft');
+    const warningGeometry = [];
+    const warningPlacement = async label => {
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({width, height: 800});
+        await expect.poll(() => notices.evaluate(node => node.nextElementSibling?.id),
+          {message: label + ': warnings must immediately precede the composer'}).toBe('composer');
+        const result = await page.evaluate(() => {
+          const status = document.getElementById('members-status'), notices = document.getElementById('composer-notices');
+          const form = document.getElementById('composer'), input = form.querySelector('.compose-line');
+          const rect = node => {const r=node.getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:r.height};};
+          return {status:rect(status),notices:rect(notices),form:rect(form),input:rect(input),
+            statusNext:status.nextElementSibling?.id,noticeNext:notices.nextElementSibling?.id,
+            statusCount:document.querySelectorAll('#members-status').length,
+            headerHeight:document.querySelector('.workspace-header').getBoundingClientRect().height,
+            logHeight:document.getElementById('history-log').getBoundingClientRect().height};
+        });
+        assert.equal(result.statusNext,'composer-notices',JSON.stringify(result));
+        assert.equal(result.noticeNext,'composer');assert.equal(result.statusCount,1);
+        assert.ok(result.status.height>0&&result.notices.height>0&&result.status.bottom<=result.notices.top+1,JSON.stringify(result));
+        assert.ok(Math.abs(result.form.top-result.notices.bottom-4)<=1,JSON.stringify(result));
+        assert.ok(Math.abs(result.input.top-result.form.top)<=1&&result.logHeight>40,JSON.stringify(result));
+        if(width<=760)assert.equal(result.headerHeight,40);
+        warningGeometry.push({label,width,...result});
+        if(process.env.SUDA_TEST_ARTIFACTS) {
+          fs.mkdirSync(process.env.SUDA_TEST_ARTIFACTS,{recursive:true});
+          await page.screenshot({path:path.join(process.env.SUDA_TEST_ARTIFACTS,label+'-'+width+'.png')});
+          fs.writeFileSync(path.join(process.env.SUDA_TEST_ARTIFACTS,'warning-geometry.json'),JSON.stringify(warningGeometry,null,2));
+        }
+      }
+      await page.setViewportSize({width:1280,height:800});
+    };
+
     await expect(send).toBeEnabled();
     const server = await composer.getAttribute('data-server');
     const conversation = await composer.locator('[name=conversation]').inputValue();
     await readySocket(page, 'account.open'); await readySocket(page);
+    await expect.poll(() => page.evaluate(() => window.SudaRoster?.current)).toBe(true);
     await expect(notices).toBeHidden(); assert.equal(await notices.evaluate(node => node.getBoundingClientRect().height), 0);
     await expect(page.locator('#send-availability')).toBeHidden();
     await expect(page.locator('#live-status')).toHaveClass('visually-hidden');
@@ -125,8 +159,10 @@ async function fixture(command, ...args) {
     await fixture('server', server, 'stop');
     await expect(notices).toContainText('Disconnected from '); await expect(notices).toContainText('Connection state: stopped.');
     await expect(notices).toContainText('You left #send. Rejoin to send messages.');
+    await warningPlacement('disconnected-left');
     await fixture('server', server, 'connect');
     await expect(notices).toContainText('Connecting to '); await expect(notices).toContainText('You left #send. Rejoin to send messages.');
+    await warningPlacement('connecting-left');
     await expect(send).toBeDisabled(); await expect(draft).toHaveValue('/me waiting');
     await fixture('release-registration');
     await expect(notices).not.toContainText('Connecting to '); await expect(notices).toContainText('You left #send.');

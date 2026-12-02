@@ -1685,7 +1685,7 @@
       const contextual = roster.hidden && !window.SudaRoster?.current;
       const home = contextual ? form.parentElement : membersStatusHome;
       if (membersStatus.parentElement !== home)
-        home.insertBefore(membersStatus, contextual ? form : membersStatusNext);
+        home.insertBefore(membersStatus, contextual ? document.getElementById('composer-notices') : membersStatusNext);
     }
   };
   function closeDrawer(returnFocus = true) {

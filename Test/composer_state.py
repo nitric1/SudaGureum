@@ -35,6 +35,10 @@ class StateIrc(ControlIrc):
             self.send(conn, b":local 475 Collector #refused :Bad channel key (fixture)\r\n")
             return
         super().confirm(conn, arguments)
+        channel = arguments.split(" ", 1)[0]
+        nickname = self.names[conn]
+        self.send(conn, (f':local 353 {nickname} = {channel} :{nickname} Peer\r\n'
+                         f':local 366 {nickname} {channel} :End\r\n').encode())
 
     def release_registration(self):
         eventually(lambda: self.welcome is not None, "No held IRC welcome", timeout=20)

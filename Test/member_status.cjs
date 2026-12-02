@@ -41,12 +41,13 @@ async function bounds(page, label, records) {
         const r=node.getBoundingClientRect(),v=visualViewport,h=document.querySelector('.workspace-header').getBoundingClientRect();
         return {text:node.textContent,top:r.top,bottom:r.bottom,left:r.left,right:r.right,height:r.height,width:r.width,
             view:{top:v.offsetTop,left:v.offsetLeft,bottom:v.offsetTop+v.height,right:v.offsetLeft+v.width},headerHeight:h.height,
-            composer:!!node.closest('.workspace-composer'),role:node.getAttribute('role'),count:document.querySelectorAll('#members-status').length,
+            next:node.nextElementSibling?.id,composer:!!node.closest('.workspace-composer'),role:node.getAttribute('role'),count:document.querySelectorAll('#members-status').length,
             logHeight:document.getElementById('history-log').getBoundingClientRect().height};
     });
     assert.ok(result.width>0&&result.height>1&&result.top>=result.view.top-1&&result.bottom<=result.view.bottom+1&&
         result.left>=result.view.left-1&&result.right<=result.view.right+1,JSON.stringify(result));
     assert.equal(result.count,1);assert.equal(result.role,'status');assert.ok(result.logHeight>100);
+    if(result.composer)assert.equal(result.next,'composer-notices');
     if(await page.evaluate(()=>innerWidth<=760))assert.equal(result.headerHeight,40);
     await expect(page.locator('#composer-notices')).not.toContainText('You left');
     records.push({label,...result});
