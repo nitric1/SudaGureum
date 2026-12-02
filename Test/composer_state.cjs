@@ -44,6 +44,75 @@ async function fixture(command, ...args) {
     await expect(send).toBeEnabled(); await expect(notices).toBeHidden();
     await expect(draft).toHaveValue('newer edit during web-only outage');
     assert.deepEqual(await fixture('checkpoint'), before, 'Reconnect replayed a send');
+    // Keep WSS live but delay genuine conversation frames through a native IRC reconnect.
+    const socketsBeforeIrc = await page.evaluate(() => window.socketProbe.connections.length);
+    const opensBeforeIrc = await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'conversation.open').length);
+    const priorGeneration = await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'conversation.open').at(-1).params.generation);
+    const mutationCount = () => page.evaluate(() => window.socketProbe.requests.filter(request => ['submission.send', 'submission.action', 'irc.nick', 'irc.away', 'peer.ensure', 'channel.invite', 'channel.topic'].includes(request.op)).length);
+    const mutationsBeforeIrc = await mutationCount();
+    await page.evaluate(() => {
+      const socket = window.socketProbe.connections.at(-1), deliver = socket.onmessage;
+      window.heldConversations = [];
+      socket.onmessage = event => {
+        const frame = JSON.parse(event.data), operation = window.socketProbe.requests.find(request => request.id === frame.id)?.op;
+        if (frame.event === 'conversation.batch' || operation === 'conversation.open') { window.heldConversations.push(event); return; }
+        deliver.call(socket, event);
+      };
+      window.releaseConversations = () => {
+        socket.onmessage = deliver;
+        for (const event of window.heldConversations.splice(0)) deliver.call(socket, event);
+      };
+    });
+    await fixture('cycle-irc');
+    await expect(notices).toContainText(/Disconnected from|Connecting to/);
+    await expect(send).toBeDisabled();
+    await fixture('release-registration');
+    await page.waitForFunction(server => window.socketProbe.latest['account.batch']?.data.state.servers.some(item => item.key === server && item.connection.state === 'connected'), server);
+    await expect(send).toBeDisabled();
+    for (const text of ['stale cached readiness', '/invite Peer', '/nick Other']) {
+      await draft.fill(text); await expect(send).toBeDisabled();
+      await composer.evaluate(form => form.requestSubmit());
+    }
+    await expect(page.locator('#topic-edit')).toBeDisabled();
+    assert.equal(await mutationCount(), mutationsBeforeIrc, 'Stale message or privileged command was dispatched');
+    assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'conversation.open').length), opensBeforeIrc + 1, 'IRC loss should renew one conversation generation without churn');
+    assert.notEqual(await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'conversation.open').at(-1).params.generation), priorGeneration);
+    await expect(draft).toBeEditable();
+    assert.equal(await page.evaluate(() => window.socketProbe.connections.length), socketsBeforeIrc, 'IRC recovery opened another WSS connection');
+    await page.evaluate(() => window.releaseConversations());
+    await expect(send).toBeEnabled();
+    await draft.fill('newer edit during web-only outage');
+    console.error('PASS: actual same-WSS IRC recovery retires stale message/control authorization, renews one generation and opens only after genuine fresh conversation delivery');
+    // Reverse the delivery order: genuine fresh conversation first, connected account last.
+    const opensBeforeReverse = await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'conversation.open').length);
+    await page.evaluate(server => {
+      const socket = window.socketProbe.connections.at(-1), deliver = socket.onmessage;
+      window.heldConnected = [];
+      socket.onmessage = event => {
+        const frame = JSON.parse(event.data);
+        if (frame.event === 'account.batch' && frame.data.state.servers.some(item => item.key === server && item.connection.state === 'connected')) {
+          window.heldConnected.push(event); return;
+        }
+        deliver.call(socket, event);
+      };
+      window.releaseConnected = () => { socket.onmessage = deliver; for (const event of window.heldConnected.splice(0)) deliver.call(socket, event); };
+    }, server);
+    await fixture('cycle-irc');
+    await expect(notices).toContainText(/Disconnected from|Connecting to/);
+    await fixture('release-registration');
+    await page.waitForFunction(() => {
+      const probe = window.socketProbe, generation = probe.requests.filter(request => request.op === 'conversation.open').at(-1).params.generation;
+      return window.heldConnected.length && ['conversation.open', 'conversation.batch'].some(name => probe.latest[name]?.data.generation === generation && probe.latest[name].data.state.send.available);
+    });
+    await expect(send).toBeDisabled();
+    await draft.fill('/invite Peer'); await expect(send).toBeDisabled(); await composer.evaluate(form => form.requestSubmit());
+    assert.equal(await mutationCount(), mutationsBeforeIrc);
+    await page.evaluate(() => window.releaseConnected());
+    await expect(send).toBeEnabled();
+    assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'conversation.open').length), opensBeforeReverse + 1, 'Fresh-before-connected order caused another conversation reopen');
+    assert.equal(await page.evaluate(() => window.socketProbe.connections.length), socketsBeforeIrc);
+    await draft.fill('newer edit during web-only outage');
+    console.error('PASS: genuine fresh-conversation-before-connected order recovers without lock or extra WSS/generation churn');
     await fixture('part', conversation);
     await expect(notices).toContainText('You left #send. Rejoin to send messages.'); await expect(send).toBeDisabled();
     await draft.fill('/nick NewNick'); await expect(send).toBeEnabled();
@@ -68,9 +137,39 @@ async function fixture(command, ...args) {
     await expect(notices).toContainText('Join refused'); await expect(notices).toContainText('The channel key is missing or incorrect.');
     await expect(send).toBeDisabled(); await expect(draft).toBeEditable();
     await expect(notices.getByRole('link', {name: 'Review channel join'})).toHaveAttribute('href', '/channels');
+    // Peer conversations have no join token, but must retire old send readiness too.
+    await draft.fill('/query RecoveryPeer'); await expect(send).toBeEnabled(); await send.click();
+    await expect(composer).toHaveAttribute('data-kind', 'peer'); await expect(send).toBeEnabled();
+    for (const order of ['account-first', 'conversation-first']) {
+      const before = await page.evaluate(() => ({sockets: window.socketProbe.connections.length, opens: window.socketProbe.requests.filter(request => request.op === 'conversation.open').length}));
+      const mutations = await mutationCount();
+      await page.evaluate(({server, order}) => {
+        const socket = window.socketProbe.connections.at(-1), deliver = socket.onmessage; window.heldRecovery = [];
+        socket.onmessage = event => {
+          const frame = JSON.parse(event.data), operation = window.socketProbe.requests.find(request => request.id === frame.id)?.op;
+          const hold = order === 'account-first' ? frame.event === 'conversation.batch' || operation === 'conversation.open' :
+            frame.event === 'account.batch' && frame.data.state.servers.some(item => item.key === server && item.connection.state === 'connected');
+          if (hold) { window.heldRecovery.push(event); return; } deliver.call(socket, event);
+        };
+        window.releaseRecovery = () => { socket.onmessage = deliver; for (const event of window.heldRecovery.splice(0)) deliver.call(socket, event); };
+      }, {server, order});
+      await fixture('cycle-irc'); await expect(notices).toContainText(/Disconnected from|Connecting to/);
+      await fixture('release-registration');
+      await page.waitForFunction(({server, order}) => {
+        const probe = window.socketProbe;
+        if (order === 'account-first') return probe.latest['account.batch']?.data.state.servers.some(item => item.key === server && item.connection.state === 'connected');
+        const generation = probe.requests.filter(request => request.op === 'conversation.open').at(-1).params.generation;
+        return window.heldRecovery.length && ['conversation.open', 'conversation.batch'].some(name => probe.latest[name]?.data.generation === generation && probe.latest[name].data.state.send.available);
+      }, {server, order});
+      for (const text of ['stale private message', '/nick Other', '/msg Other private']) {
+        await draft.fill(text); await expect(send).toBeDisabled(); await composer.evaluate(form => form.requestSubmit());
+      }
+      assert.equal(await mutationCount(), mutations, 'Peer recovery dispatched stale text/command');
+      await page.evaluate(() => window.releaseRecovery()); await expect(send).toBeEnabled();
+      assert.deepEqual(await page.evaluate(() => ({sockets: window.socketProbe.connections.length, opens: window.socketProbe.requests.filter(request => request.op === 'conversation.open').length})), {sockets: before.sockets, opens: before.opens + 1});
+      console.error('PASS: native peer same-WSS recovery ' + order + ', blocked stale dispatch and fresh reopening without replay/churn');
+    }
     assert.ok(!errors.length, errors.join('\n'));
     assert.equal(await page.evaluate(() => window.socketProbe.requests.some(request => /typing/i.test(request.op))), false);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => process.exit());
-
-

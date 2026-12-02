@@ -89,7 +89,7 @@
   const draftKey = (server, kind, id) => 'SudaGureumDraft:0.9:' + JSON.stringify([form.dataset.account, server, kind, id]);
   const storageKey = draftKey(form.dataset.server, kind, conversation);
   let pending = null, lastAttempt = null, revision = 0, stopped = false, available = false, posting = false;
-  let selection = null, serverReady = false, controlPosting = false;
+  let selection = null, serverReady = false, controlPosting = false, conversationPosition = null;
   let channelControlJoin = null, knownTopic = null;
   let selectedServer = null, membershipState = null, expectedSelection = null;
   let accountEpoch = null, conversationEpoch = null, transportLost = false, stoppedReason = null;
@@ -270,7 +270,16 @@
     if (stopped) return;
     selectedServer = event.detail.state.servers.find(server => server.key === form.dataset.server) || null;
     accountEpoch = event.detail.epoch;
-    serverReady = selectedServer?.connection.state === 'connected';
+    const connected = selectedServer?.connection.state === 'connected';
+    const lostReady = serverReady && !connected;
+    serverReady = connected;
+    if (lostReady) {
+      // Retire the old join/send authorization even if IRC recovers on this WSS session.
+      // A fresh generation rejects queued old deliveries and can arrive before connected.
+      if (controlPosting) show('Command unconfirmed. Keep your draft; it will not be replayed.');
+      selection = null; available = false; channelControlJoin = null;
+      subscribeConversation();
+    }
     updateSend();
   });
   document.addEventListener('sudagureum:conversation-scope', event => {
@@ -778,6 +787,7 @@
     for (const attempt of state.submissions.changes)
       settle({...attempt, server: form.dataset.server, conversation, state: attempt.state === 'awaiting_feedback' ? 'sent' : attempt.state,
         feedback_pending: attempt.state === 'awaiting_feedback', detail: attempt.error});
+    conversationPosition = {...result.position};
     cursor = result.position.message; table.dataset.cursor = cursor; liveCaughtUp = !result.more;
     if (followAtApply) { following = true; unread = 0; scrollToEnd(); }
     else {
@@ -803,8 +813,9 @@
     if (pending && pending.conversation !== conversation) showDestination(pending);
   if (pending) show(unknown + '. The submitted text is retained.');
   });
-  window.SudaLive.subscribe('conversation', {server: form.dataset.server, conversation}, applyConversation,
-    {server: form.dataset.server, conversation, epoch: 'https', message: cursor, submission: sendRevision, gap: collectionCursor, send: '0'});
+  const subscribeConversation = () => window.SudaLive.subscribe('conversation', {server: form.dataset.server, conversation}, applyConversation,
+    conversationPosition || {server: form.dataset.server, conversation, epoch: 'https', message: cursor, submission: sendRevision, gap: collectionCursor, send: '0'});
+  subscribeConversation();
   window.addEventListener('online', () => queueRead());
   window.addEventListener('resize', () => { if (following && !earlier && !logCovered()) scrollToEnd(); queueRead(); });
   document.addEventListener('visibilitychange', () => queueRead());

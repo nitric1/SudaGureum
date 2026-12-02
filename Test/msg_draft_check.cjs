@@ -9,7 +9,7 @@ const markup = fs.readFileSync(path.join(web, 'templates/history.mustache'), 'ut
 const first = source.slice(0, source.indexOf('// Shared live roster contract')).replace(/\}\)\(\);\s*$/, `globalThis.test = {parseComposer, validNick, validSend, recoverText, draftKey, bindDestination: typeof bindDestination === 'undefined' ? null : bindDestination, ensurePeer: typeof ensurePeer === 'undefined' ? null : ensurePeer, settle, lookupPending, applyConversation,
 get pending() {return pending;}, get revision() {return revision;}};})();`);
 class Element {
- constructor() {this.scrollTop=0; this.scrollHeight=20; this.clientHeight=20; this.dataset={}; this.children=[]; this.events={}; this.value=''; this.hidden=false; this.textContent=''; this.isConnected=true;}
+ constructor() {this.clientTop=0;this.clientLeft=0;this.clientWidth=1000;this.scrollTop=0; this.scrollHeight=20; this.clientHeight=20; this.dataset={}; this.children=[]; this.events={}; this.value=''; this.hidden=false; this.textContent=''; this.isConnected=true;}
  addEventListener(name, fn) {(this.events[name] ||= []).push(fn);}
  async fire(name) {for (const fn of this.events[name] || []) await fn({preventDefault(){}});}
  closest() {return null;}
@@ -36,7 +36,7 @@ function fixture({kind='peer', id='42', storage=new Map(), request=async()=>{}, 
  const window={innerHeight:800,innerWidth:1000,scrollY:0,scrollTo(){},scrollBy(){},addEventListener:(name,fn)=>(windows[name]||=[]).push(fn),location:{hash:'',assign:url=>navigations.push(url)},
  SudaLive:{epoch:'epoch',subscribe(type,params,apply,position){calls.push({op:type+'.open',params,position});},request:async(op,params)=>{calls.push({op,params}); return request(op,params);}}};
  const timers=[];
- const context={window,document,sessionStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)},console,TextEncoder,URLSearchParams,crypto:require('node:crypto').webcrypto,ResizeObserver:class {observe(){}},
+ const context={window,document,sessionStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)},console,TextEncoder,URLSearchParams,crypto:require('node:crypto').webcrypto,getComputedStyle:()=>({overflowX:'visible',overflowY:'visible'}),ResizeObserver:class {observe(){}},
  CustomEvent:class{constructor(type,params){this.type=type;this.detail=params?.detail;}},setTimeout:fn=>(timers.push(fn),timers.length),clearTimeout(){},requestAnimationFrame:()=>0,cancelAnimationFrame(){}};
  vm.runInNewContext(first, context);
  const emit=(name,detail)=>document.dispatchEvent({type:'sudagureum:'+name,detail});

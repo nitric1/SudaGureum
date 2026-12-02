@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const {webcrypto} = require('node:crypto');
 class Element {
-  constructor() { this.scrollHeight = 600; this.scrollTop = 0; this.clientHeight = 600; this.dataset = {}; this.children = []; this.handlers = new Map(); this.value = ''; this.textContent = ''; this.hidden = false; this.disabled = false; }
+  constructor() {this.clientTop=0;this.clientLeft=0;this.clientWidth=1000; this.scrollHeight = 600; this.scrollTop = 0; this.clientHeight = 600; this.dataset = {}; this.children = []; this.handlers = new Map(); this.value = ''; this.textContent = ''; this.hidden = false; this.disabled = false; }
   addEventListener(name, callback) { if (!this.handlers.has(name)) this.handlers.set(name, []); this.handlers.get(name).push(callback); }
   dispatchEvent(event) { for (const callback of this.handlers.get(event.type) || []) callback(event); return true; }
   async fire(type, detail) { for (const callback of this.handlers.get(type) || []) await callback({type, detail, preventDefault() {}}); }
@@ -40,8 +40,14 @@ function fixture(kind = 'channel', saved = null) {
   const storage = new Map(), storageKey = 'SudaGureumDraft:0.9:' + JSON.stringify(['owner', 'server-1', kind, form.elements.conversation.value]);
   if (saved) storage.set(storageKey, JSON.stringify(saved));
   const requests = [];
-  let apply;
-  window.SudaLive = {subscribe(name, params, callback) { apply = callback; }, request(op, params) {
+  let apply, subscriptions = 0, currentGeneration = 'view-1';
+  window.SudaLive = {subscribe(name, params, callback) {
+    apply = callback;
+    if (++subscriptions > 1) {
+      currentGeneration = 'view-' + subscriptions;
+      document.dispatchEvent(new CustomEvent('sudagureum:conversation-scope', {detail: {...params, generation: currentGeneration}}));
+    }
+  }, request(op, params) {
     requests.push({op, params});
     return Promise.resolve({...params, state: 'unknown', text: 'held text', detail: 'Fixture unknown outcome'});
   }};
@@ -49,14 +55,14 @@ function fixture(kind = 'channel', saved = null) {
     window, document, console, CustomEvent, TextEncoder, URLSearchParams, crypto: webcrypto,
     sessionStorage: {getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value)},
     setTimeout() { return 1; }, clearTimeout() {}, requestAnimationFrame() { return 1; }, cancelAnimationFrame() {},
-    ResizeObserver: class {observe() {}}
+    getComputedStyle: () => ({overflowX: 'visible', overflowY: 'visible'}), ResizeObserver: class {observe() {}}
   });
   const event = (name, detail) => document.fire('sudagureum:' + name, detail);
   const account = (state = 'connected', diagnostic = '', epoch = 'epoch-1', key = 'server-1') => event('account', {
     epoch, state: {servers: [{key, label: 'Network [one]', connection: {state, diagnostic}}]}
   });
-  const scope = (generation = 'view-1') => event('conversation-scope', {server: form.dataset.server, conversation: form.elements.conversation.value, generation});
-  const delivery = (membership = 'joined', available = true, generation = 'view-1', epoch = 'epoch-1', controls = true) => apply({
+  const scope = (generation = currentGeneration) => { currentGeneration = generation; return event('conversation-scope', {server: form.dataset.server, conversation: form.elements.conversation.value, generation}); };
+  const delivery = (membership = 'joined', available = true, generation = currentGeneration, epoch = 'epoch-1', controls = true) => apply({
     server: form.dataset.server, conversation: form.elements.conversation.value, kind, generation,
     history: 'continued', more: false, entries: [], position: {epoch, message: '0'},
     state: {membership: {state: membership, reason: membership === 'refused' ? 'Bad key <private>' : ''},
@@ -83,7 +89,7 @@ function fixture(kind = 'channel', saved = null) {
   }
   for (const command of ['/topic edited', '/invite Peer', '/mode +o Peer', '/kick Peer']) {
     await f.draft(command); assert.equal(f.ids.get('send').disabled, false, command);
-    f.delivery('joined', false, 'view-1', 'epoch-1', false); assert.equal(f.ids.get('send').disabled, true, command + ' needs channel controls');
+    f.delivery('joined', false, undefined, 'epoch-1', false); assert.equal(f.ids.get('send').disabled, true, command + ' needs channel controls');
     f.delivery('joined', false);
   }
   for (const text of ['ordinary', '/me action', '//literal']) { await f.draft(text); assert.equal(f.ids.get('send').disabled, true); }
@@ -127,4 +133,3 @@ function fixture(kind = 'channel', saved = null) {
   assert.ok(pending.requests.every(r => r.op === 'submission.get'), 'Recovery only looks up saved results');
   console.log('PASS: account/conversation agreement, state notices, command gates, generation/epoch retirement, WSS-only outage, draft/pending recovery, DM and rejoin focus');
 })().catch(error => { console.error(error); process.exitCode = 1; });
-

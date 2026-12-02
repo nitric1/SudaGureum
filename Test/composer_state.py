@@ -3,6 +3,7 @@ import argparse
 from contextlib import closing
 import json
 import os
+import socket
 from pathlib import Path
 import subprocess
 import tempfile
@@ -36,8 +37,8 @@ class StateIrc(ControlIrc):
         super().confirm(conn, arguments)
 
     def release_registration(self):
+        eventually(lambda: self.welcome is not None, "No held IRC welcome", timeout=20)
         self.hold_registration = False
-        eventually(lambda: self.welcome is not None, "No held IRC welcome")
         self.send(*self.welcome)
         self.welcome = None
 
@@ -60,6 +61,10 @@ def run(executable, directory, channel):
                             conn = irc.connections[-1]
                             ping(irc, conn, "Collector", "web-only-outage")
                             result = {"connections": len(irc.connections), "messages": len(irc.wire_messages())}
+                        elif name == "cycle-irc":
+                            irc.hold_registration = True
+                            irc.welcome = None
+                            irc.connections[-1].shutdown(socket.SHUT_RDWR)
                         elif name == "part":
                             check(part(cookie, token, args[0])[0] == 303, "Part failed")
                             eventually(lambda: "#send" in irc.targets("PART"), "PART was not dispatched")

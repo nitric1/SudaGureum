@@ -3,7 +3,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
 const webRoot=path.resolve(process.env.SUDA_RECONNECT_WEB||path.join(__dirname,'../Web'));
 const baselineWeb=process.env.SUDA_RECONNECT_BASELINE_WEB;
 class Element {
- constructor(){this.scrollTop=0;this.scrollHeight=20;this.clientHeight=20;this.dataset={};this.children=[];this.events={};this.value='';this.textContent='';this.hidden=false;this.disabled=false;}
+ constructor(){this.clientTop=0;this.clientLeft=0;this.clientWidth=1000;this.scrollTop=0;this.scrollHeight=20;this.clientHeight=20;this.dataset={};this.children=[];this.events={};this.value='';this.textContent='';this.hidden=false;this.disabled=false;}
  addEventListener(name,fn){(this.events[name]||=[]).push(fn);}
  fire(name){for(const fn of this.events[name]||[])fn({preventDefault(){}});}
  closest() {return null;}
@@ -37,7 +37,7 @@ function fixture({source='source',kind='channel',draftText,operation='submission
   close(){this.readyState=3;if(this.onclose)this.onclose();}
  }
  const window={innerHeight:800,innerWidth:1000,scrollY:0,location:{host:'fixture.invalid',hash:''},scrollTo(){},scrollBy(){},addEventListener:(name,fn)=>(windowEvents[name]||=[]).push(fn)};
- context={window,document,WebSocket:Socket,console,TextEncoder,URLSearchParams,crypto:require('node:crypto').webcrypto,AbortController,fetch:async()=>({status:204}),ResizeObserver:class{observe(){}},sessionStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)},
+ context={window,document,WebSocket:Socket,console,TextEncoder,URLSearchParams,crypto:require('node:crypto').webcrypto,AbortController,fetch:async()=>({status:204}),getComputedStyle:()=>({overflowX:'visible',overflowY:'visible'}),ResizeObserver:class{observe(){}},sessionStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)},
  CustomEvent:class{constructor(type,params){this.type=type;this.detail=params?.detail;}},setTimeout:(fn,delay=0)=>{const id=++timerId;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id),requestAnimationFrame:()=>0,cancelAnimationFrame(){}};
  const live=fs.readFileSync(root+'live.js','utf8'),first=live.indexOf('\n(() => {');
  vm.runInNewContext(live.slice(0,live.indexOf('\n(() => {',first+1)),context);
