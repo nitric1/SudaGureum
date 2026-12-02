@@ -187,3 +187,5 @@ The [0.7 product plan](Docs/product-plan-0.7.md) and [implementation plan](Docs/
 The [0.8 product plan](Docs/product-plan-0.8.md) and [implementation plan](Docs/implementation-plan-0.8.md) cover live channel member lists, channel privileges, nickname completion and WHOIS lookups.
 
 The [0.9 product plan](Docs/product-plan-0.9.md) and [implementation plan](Docs/implementation-plan-0.9.md) cover composer commands, channel operations and saved private conversations.
+
+The [0.10 product plan](Docs/product-plan-0.10.md) and [implementation plan](Docs/implementation-plan-0.10.md) cover replacing the web pages served by the 0.9 service.
