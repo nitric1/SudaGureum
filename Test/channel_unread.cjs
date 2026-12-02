@@ -65,7 +65,7 @@ async function run() {
         const newId = await fixture('join elsewhere');
         assert.equal(newId, '9007199254740993');
         for (const tab of [page, list]) {
-            const row = tab.locator('#channel-list li[data-channel-id="' + newId + '"]');
+            const row = tab.locator(':is(#channel-list, #workspace-catalog) li[data-channel-id="' + newId + '"]');
             await expect(row.locator('a')).toContainText('#new-channel');
             await expect(row.locator('[data-unread-channel]')).toHaveAttribute('data-count', '1');
         }

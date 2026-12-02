@@ -9,7 +9,7 @@ async function run() {
         await page.getByLabel('User ID').fill(process.env.SUDA_TEST_USER);
         await page.getByLabel('Password').fill(process.env.SUDA_TEST_PASSWORD);
         await page.getByRole('button', {name: 'Sign in'}).click();
-        await page.locator('#channel-list a').filter({hasText: '#private'}).click();
+        await page.locator(':is(#channel-list, #workspace-catalog) a').filter({hasText: '#private'}).click();
         const original = page.url();
         await page.locator('#draft').fill('before departure');
         await page.locator('#send').click();

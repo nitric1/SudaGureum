@@ -40,7 +40,7 @@ async function run() {
             if (action === 'Connect') {
                 await tabs[0].goto(origin + '/channels');
                 for (const channelName of ['#send', '#private']) {
-                    const membership = tabs[0].locator('#channel-list li').filter({has: tabs[0].getByRole(
+                    const membership = tabs[0].locator(':is(#channel-list, #workspace-catalog) li').filter({has: tabs[0].getByRole(
                         'link', {name: server + ' / ' + channelName, exact: true})});
                     await expect(membership.locator('[data-membership-channel]')).toHaveText('Joined', {timeout: 10000});
                 }

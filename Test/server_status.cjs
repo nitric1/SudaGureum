@@ -62,7 +62,7 @@ async function run() {
         await expect(draft).toHaveValue('unsaved draft');
         await expect(draft).toBeFocused();
         await view.goto('https://localhost:44444/channels');
-        const member = view.locator('#channel-list li').filter({has: view.getByRole('link', {name: 'Network B / #dev', exact: true})})
+        const member = view.locator(':is(#channel-list, #workspace-catalog) li').filter({has: view.getByRole('link', {name: 'Network B / #dev', exact: true})})
             .locator('[data-membership-channel]');
         await expect(member).toHaveText('Joined');
         for (const [action, expected] of [['Stop', 'Server stopped'], ['Connect', 'Joined']]) {

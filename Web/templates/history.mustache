@@ -1,4 +1,12 @@
 {{> page_open}}
+<div id="history-workspace">
+  <aside id="workspace-navigation" aria-label="Conversations">
+    <h2 class="workspace-brand">Conversations</h2>
+    <div id="workspace-catalog"></div>
+    {{> channel_list}}
+    <div class="workspace-identity">Account <strong>{{user_id}}</strong></div>
+  </aside>
+  <section id="workspace-main" aria-label="Conversation workspace">
 {{#conversation}}
   <p>Signed in as {{user_id}}</p>
   <h2>{{> server_label}} / {{conversation_target}}</h2>
@@ -6,7 +14,7 @@
   <p><a href="{{latest_url}}">Refresh to latest</a></p>
   <form id="sign-out" method="post" action="/logout"><button type="submit">Sign out</button></form>
 {{/conversation}}
-{{> channel_list}}
+
 {{#conversation}}
   {{#is_channel}}
   <p id="membership-status" role="status">{{membership_status}}</p>
@@ -120,4 +128,6 @@
     <tbody>{{#messages}}{{> history_row}}{{/messages}}</tbody>
   </table>
 {{/conversation}}
+  </section>
+</div>
 {{> page_close}}

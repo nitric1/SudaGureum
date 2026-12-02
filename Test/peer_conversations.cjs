@@ -34,7 +34,7 @@ async function readCase(ctx) {
   await fixture('dm', 'FirstPeer', text);
   const unread = page.locator('[data-unread-conversation="' + peer + '"]');
   await expect.poll(async () => Number(await unread.getAttribute('data-count'))).toBeGreaterThan(0);
-  await page.locator('#peer-list a[href="/history?conversation=' + peer + '"]').click();
+  await page.locator(':is(#peer-list, #workspace-catalog) a[href="/history?conversation=' + peer + '"]').click();
   await ctx.readySocket(page);
   await expect(page).toHaveURL(historyUrl(peer));
   const row = page.locator('#history-messages tbody pre').filter({hasText: text});

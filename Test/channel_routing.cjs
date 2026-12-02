@@ -10,7 +10,7 @@ async function run() {
         await page.getByLabel('User ID').fill(process.env.SUDA_TEST_USER);
         await page.getByLabel('Password').fill(process.env.SUDA_TEST_PASSWORD);
         await page.getByRole('button', {name: 'Sign in'}).click();
-        const channel = name => page.locator('#channel-list a').filter({hasText: name});
+        const channel = name => page.locator(':is(#channel-list, #workspace-catalog) a').filter({hasText: name});
         await channel('#send').click();
         await page.locator('#draft').fill('draft in first channel');
         const bookmark = page.url();

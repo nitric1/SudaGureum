@@ -13,6 +13,69 @@
   const csrf = document.querySelector('input[name="csrf"]')?.value;
   const history = document.getElementById('history-messages');
   const joins = document.getElementById('server-joins');
+  const catalog = document.getElementById('workspace-catalog');
+  const groups = new Map();
+  const joinItems = new Map(Array.from(joins?.children || [], item => [item.dataset.serverJoin, item]));
+  const selectedConversation = document.getElementById('composer')?.elements.conversation.value;
+  const arrange = (parent, order) => {
+    for (const [index, item] of order.entries())
+      if (parent.children[index] !== item) parent.insertBefore(item, parent.children[index] || null);
+  };
+  const groupCatalog = servers => {
+    if (!catalog) return;
+    const present = new Set();
+    for (const server of servers) {
+      present.add(server.key);
+      let group = groups.get(server.key);
+      if (!group) {
+        const section = node('section'); section.dataset.catalogServer = server.key;
+        const heading = node('h3'); heading.append(label(server));
+        group = {section, lists: new Map(), empty: new Map()};
+        section.append(heading);
+        for (const [kind, title] of [['channel', 'Channels'], ['peer', 'Private conversations']]) {
+          const subheading = node('h4', title), list = node('ul'), empty = node('p', 'None yet.');
+          list.dataset.catalogKind = kind; list.setAttribute('aria-label', title + ' on ' + server.label);
+          group.lists.set(kind, list); group.empty.set(kind, empty); section.append(subheading, list, empty);
+        }
+        const join = node('details'); join.className = 'catalog-join'; join.append(node('summary', 'Join a channel'));
+        group.join = join; section.append(join); groups.set(server.key, group); catalog.append(section);
+      }
+      for (const kind of ['channel', 'peer']) {
+        const source = kind === 'channel' ? rows : peerRows;
+        const order = server.conversations.filter(c => c.kind === kind).map(c => {
+          const item = source.get(c.id); if (!item) return null;
+          const link = item.querySelector('a');
+          // Keep the destination and accessible server context while showing the compact target.
+          link.setAttribute('aria-label', server.label + ' / ' + c.target); link.title = server.label + ' / ' + c.target;
+          if (link.textContent !== c.target) link.textContent = c.target;
+          if (c.id === selectedConversation) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
+          item.dataset.serverKey = server.key;
+          const unread = item.querySelector('[data-count]');
+          if (unread) {
+            const count = unread.dataset.count;
+            if (unread.textContent !== count) unread.textContent = count;
+            unread.setAttribute('aria-label', count + ' unread');
+          }
+          const member = item.querySelector('[data-membership-channel]');
+          if (member) member.dataset.membershipState = c.membership?.state || (member.textContent === 'Joined' ? 'joined' : '');
+          return item;
+        }).filter(Boolean);
+        const list = group.lists.get(kind); list.setAttribute('aria-label', (kind === 'channel' ? 'Channels' : 'Private conversations') + ' on ' + server.label);
+        arrange(list, order); group.empty.get(kind).hidden = !!order.length;
+      }
+      const join = joinItems.get(server.key);
+      if (join && join.parentElement !== group.join) group.join.append(join);
+      group.join.hidden = !join;
+    }
+    for (const [key, group] of groups) if (!present.has(key)) { group.section.remove(); groups.delete(key); }
+    arrange(catalog, servers.map(server => groups.get(server.key).section));
+    // The unchanged SSR lists remain the fallback when scripts are unavailable.
+    for (const element of [list, peers, joins, document.getElementById('peers-empty')]) if (element) element.hidden = true;
+    for (const element of [list, peers]) {
+      const section = element?.closest('section');
+      if (section) section.hidden = true;
+    }
+  };
   let stopped = false, accountEpoch = null, state = null, readChannel = null, settingsRequest = null;
   let fetchingSettings = false, settingsNeeded = false, settingsKey = null, settingsTimer = null, settingsFailures = 0, settingsVersion = 0;
   const tokens = new Map(Array.from(serverList?.children || [], row => [row.dataset.serverKey, row.dataset.editRevision]));
@@ -83,9 +146,9 @@
         const name = row.querySelector('input[name="display_name"]');
         if (name.defaultValue !== server.name) { if (name.value === name.defaultValue) name.value = server.name; name.defaultValue = server.name; }
       }
-      if (joins && !Array.from(joins.children).some(item => item.dataset.serverJoin === server.key)) {
+      if (joins && !joinItems.has(server.key)) {
         const item = node('div'); item.dataset.serverJoin = server.key; const title = node('h3', 'Join on ');
-        title.append(label(server)); item.append(title, joinForm(server)); joins.append(item);
+        title.append(label(server)); item.append(title, joinForm(server)); joins.append(item); joinItems.set(server.key, item);
       }
       for (const conversation of server.conversations) {
         if (conversation.kind === 'peer') {
@@ -136,21 +199,22 @@
     if (list) {
       const present = new Set(order);
       for (const [id, row] of rows) if (!present.has(row)) { row.remove(); rows.delete(id); }
-      for (const [index, row] of order.entries()) if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
+      if (!catalog) arrange(list, order);
       list.dataset.unreadRevision = state.unread.revision;
       if (unreadOnly) document.getElementById('unread-empty').hidden = !!order.length;
     }
     if (peers) {
       const present = new Set(peerOrder);
       for (const [id, row] of peerRows) if (!present.has(row)) { row.remove(); peerRows.delete(id); }
-      for (const [index, row] of peerOrder.entries()) if (peers.children[index] !== row) peers.insertBefore(row, peers.children[index] || null);
+      if (!catalog) arrange(peers, peerOrder);
       document.getElementById('peers-empty').hidden = !!peerOrder.length;
     }
+    groupCatalog(state.servers);
     const profiles = new Map(state.servers.map(server => [server.key, server]));
     for (const text of document.querySelectorAll('[data-server-label]')) {
       const server = profiles.get(text.dataset.serverLabel); if (server && text.textContent !== server.label) text.textContent = server.label;
     }
-    // Keep the same message and its viewport offset when navigation above it changes.
+    // Preserve the reading position in the legacy window-scrolling history view.
     if (history && before < window.innerHeight) { const shift = history.getBoundingClientRect().top - before; if (shift) window.scrollBy(0, shift); }
     if (needSettings) {
       const key = JSON.stringify(state.servers.map(server => [server.key, server.edit_revision]));
@@ -245,6 +309,16 @@
       if (result && decimal(result.conversation) && decimal(result.read_position) && decimal(result.unread) && decimal(result.unread_revision)) applyRead(result);
     };
   };
+  if (catalog) {
+    const servers = new Map(Array.from(joinItems, ([key, item]) => [key, {key, label: item.querySelector('[data-server-label]').textContent, conversations: []}]));
+    for (const [kind, source] of [['channel', rows], ['peer', peerRows]]) for (const [id, item] of source) {
+      const serverLabel = item.querySelector('[data-server-label]'), key = serverLabel.dataset.serverLabel;
+      if (!servers.has(key)) servers.set(key, {key, label: serverLabel.textContent, conversations: []});
+      const target = item.querySelector('a').textContent.slice(serverLabel.textContent.length).replace(/^\s*\/\s*/, '').trim();
+      servers.get(key).conversations.push({id, kind, target});
+    }
+    groupCatalog(Array.from(servers.values()));
+  }
   connectReadChannel();
   document.addEventListener('sudagureum:unread', event => {
     applyRead(event.detail);

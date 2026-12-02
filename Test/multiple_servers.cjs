@@ -1,3 +1,4 @@
+const assert = require('node:assert/strict');
 const {chromium} = require('playwright');
 const {expect} = require('playwright/test');
 const {randomUUID} = require('node:crypto');
@@ -87,7 +88,9 @@ async function run() {
         await expect(settings.locator('[name="port"]')).toHaveValue('6699');
         await expect(settings.locator('[name="tls"]')).not.toBeChecked();
         await page.goto(origin + '/history?conversation=' + first);
-        const select = id => page.locator('#channel-list a[href="/history?conversation=' + id + '"]').click();
+        const select = id => page.locator(':is(#channel-list, #workspace-catalog) a[href="/history?conversation=' + id + '"]').click();
+        await expect(page.locator('[data-catalog-server]')).toHaveCount(3);
+        await expect(page.locator('[aria-current="page"]')).toHaveAttribute('href', '/history?conversation=' + first);
         await page.locator('#draft').fill('draft for A');
         await select(second);
         const bookmark = page.url();
@@ -118,6 +121,11 @@ async function run() {
         expect(archiveId).toMatch(/^[1-9][0-9]*$/);
         await expect.poll(readPosition).toBe(archiveId);
         await select(first);
+        const pendingJoin = page.locator('[data-catalog-server="' + server + '"] .catalog-join');
+        await pendingJoin.locator('summary').click();
+        await pendingJoin.locator('input[name="name"]').fill('#unsubmitted-channel');
+        await pendingJoin.locator('input[name="key"]').fill('unsubmitted-key');
+        await pendingJoin.locator('form').evaluate(form => { window.savedJoinForm = form; });
         const profile = listTab.locator('li[data-server-key="' + server + '"]');
         const rename = profile.locator('form[action="/server/rename"]');
         await rename.locator('[name="display_name"]').fill('Renamed B');
@@ -131,6 +139,10 @@ async function run() {
         await expect(profile.locator('[data-connection-status]')).toHaveText('Connected', {timeout: 10000});
         await expect(page.locator('#draft')).toHaveValue('draft for A');
         expect(await readPosition()).toBe(archiveId);
+        await expect(pendingJoin.locator('input[name="name"]')).toHaveValue('#unsubmitted-channel');
+        await expect(pendingJoin.locator('input[name="key"]')).toHaveValue('unsubmitted-key');
+        assert.ok(await pendingJoin.locator('form').evaluate(form => form === window.savedJoinForm));
+        await expect(page.locator('[aria-current="page"]')).toHaveAttribute('href', '/history?conversation=' + first);
         await page.goto(bookmark);
         await expect(page.getByRole('heading', {name: 'Renamed B / #dev', exact: true})).toBeVisible();
         await expect(page.locator('tbody')).toContainText('browser send on B');
