@@ -1,3 +1,4 @@
+const {openMemberActions} = require('./member_actions.cjs');
 const assert = require('node:assert/strict');
 const readline = require('node:readline');
 const {chromium} = require('playwright');
@@ -20,12 +21,17 @@ async function fixture(command, ...args) {
       await page.goto('https://localhost:44444/history?conversation=' + process.env.SUDA_TEST_CHANNEL);
       await page.waitForFunction(() => window.SudaRoster?.current);
       await expect(page.locator('.member-whois')).toHaveCount(3);
+      await expect(page.locator('#members-status')).toHaveClass('visually-hidden');
+      await expect(page.locator('.member-whois').first()).toBeHidden();
+      await expect(page.locator('.member-menu details')).toHaveCount(0);
     }
     assert.equal(await fixture('count'), 0);
-    const action = (page, nick) => page.locator('.member-row').filter({has: page.locator('.member-nickname', {hasText: new RegExp('^' + nick + '$')})}).getByRole('button', {name: 'Look up ' + nick, exact: true});
+    const action = (page, nick) => page.locator('.member-row').filter({has: page.locator('.member-nickname', {hasText: new RegExp('^' + nick + '$')})}).getByRole('menuitem', {name: 'Look up ' + nick, exact: true});
     const provisional = await holdSocketFrame(first, 'members.open');
+    await openMemberActions(first, 'Peer');
     await action(first, 'Peer').click();
-    await action(first, 'Peer').evaluate(button => button.click()); // Repeated action never queues WHOIS.
+    await openMemberActions(first, 'Peer');
+    await action(first, 'Peer').click(); // Repeated action never queues WHOIS.
     await expect.poll(() => fixture('count')).toBe(1);
     await fixture('irc', ':Visitor!u@h JOIN #send');
     await provisional.ready();
@@ -55,6 +61,7 @@ async function fixture(command, ...args) {
     await first.waitForTimeout(1100);
     const oldToken = await first.evaluate(() => window.SudaRoster.snapshot.members.find(member => member.nickname === 'Peer').member);
     const held = await holdSocketFrame(first, 'members.whois');
+    await openMemberActions(first, 'Peer');
     await action(first, 'Peer').click();
     await expect.poll(() => fixture('count')).toBe(2);
     await fixture('reply', 1); await held.ready();
@@ -66,6 +73,7 @@ async function fixture(command, ...args) {
     // Delay an actual outgoing request until its token has been retired.
     await first.waitForTimeout(1100);
     const request = await holdSocketRequest(first, 'members.whois');
+    await openMemberActions(first, 'Peer');
     await action(first, 'Peer').click(); await request.ready();
     await fixture('irc', ':Peer!u@h PART #send', ':Peer!u@h JOIN #send');
     await request.release();
@@ -74,11 +82,13 @@ async function fixture(command, ...args) {
     // A visible different row is still a selection while the snapshot is provisional.
     await first.waitForTimeout(1100);
     const churn = await holdSocketFrame(first, 'members.open');
+    await openMemberActions(first, 'Peer');
     await action(first, 'Peer').click();
     await expect.poll(() => fixture('count')).toBe(3);
     const retiredId = await first.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'members.whois').at(-1).id);
     await fixture('irc', ':Churn!u@h JOIN #send');
     await churn.ready();
+    await openMemberActions(first, 'Other');
     await action(first, 'Other').click();
     await fixture('reply', 2);
     await first.waitForFunction(id => window.socketProbe.latest['members.whois']?.id === id, retiredId);

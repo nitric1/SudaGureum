@@ -16,6 +16,10 @@ async function run() {
         await channel('#send').click();
         await page.locator('#draft').fill('keep this draft');
         const join = page.locator('form[action="/join"]').filter({has: page.locator('input[name="name"]:not([type="hidden"])')});
+        const disclosure = join.locator('xpath=ancestor::details[1]');
+        if (await disclosure.count() && await disclosure.getAttribute('open') === null)
+            await disclosure.locator(':scope > summary').click();
+        await expect(join.locator('input[name="name"]')).toBeVisible();
         await join.locator('input[name="name"]').fill('#browser');
         await join.getByRole('button').click();
         await expect(page.locator('#send')).toBeEnabled();

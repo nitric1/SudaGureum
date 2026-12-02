@@ -1,3 +1,4 @@
+const {openDetails} = require('./history_view.cjs');
 const {chromium} = require('playwright');
 const {expect} = require('playwright/test');
 
@@ -14,14 +15,17 @@ async function run() {
         await page.locator('#draft').fill('before departure');
         await page.locator('#send').click();
         await expect(page.locator('tbody')).toContainText('before departure');
+        await openDetails(page);
         await page.getByRole('button', {name: /^Leave( channel)?$/i}).click();
         await expect(page.locator('#membership-status')).toContainText('Leaving');
         await expect(page.locator('#send')).toBeDisabled();
         console.log('confirm PART');
-        const button = page.getByRole('button', {name: /^Rejoin( channel)?$/i}).first();
-        await expect(button).toBeVisible({timeout: 10000});
+        const warningRejoin = page.locator('#composer-notices').getByRole('button', {name: 'Rejoin channel', exact: true});
+        await expect(warningRejoin).toBeVisible({timeout: 10000});
+        await warningRejoin.click();
         await expect(page.locator('tbody')).toContainText('before departure');
-        const form = page.locator('form').filter({has: page.getByRole('button', {name: /^Rejoin( channel)?$/i})}).filter({visible: true}).first();
+        const form = page.locator('#rejoin-channel');
+        const button = form.getByRole('button', {name: 'Rejoin', exact: true});
         await expect(form.locator('[name="key"]')).toHaveValue('');
         await form.locator('[name="key"]').fill(process.env.SUDA_NEW_KEY);
         await button.click();

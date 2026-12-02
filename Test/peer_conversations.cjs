@@ -1,3 +1,4 @@
+const {openMemberActions} = require('./member_actions.cjs');
 const {openDetails} = require('./history_view.cjs');
 'use strict';
 // Controlled browser support; importing exports helpers without launching Playwright.
@@ -112,20 +113,25 @@ async function memberCase(ctx) {
   await atHistory(ctx, ctx.channel);
   await fixture('names', ['Collector', 'Peer']);
   const row = nickname => page.locator('.member-row').filter({has: page.locator('.member-nickname', {hasText: new RegExp('^' + nickname + '$')})});
-  const message = nickname => row(nickname).getByRole('button', {name: 'Message ' + nickname, exact: true});
+  const message = nickname => row(nickname).getByRole('menuitem', {name: 'Message ' + nickname, exact: true});
+  await openMemberActions(page, 'Peer');
   await expect(message('Peer')).toBeEnabled();
   const before = await fixture('checkpoint');
   const held = await ctx.holdSocketRequest(page, 'peer.ensure');
+  await openMemberActions(page, 'Peer');
   await message('Peer').click(); const request = await held.ready();
   assert.deepEqual(Object.keys(request.params).sort(), ['channel', 'generation', 'member', 'membership', 'server']);
   await fixture('rename', 'Peer', 'MovedPeer');
   await expect(row('Peer')).toHaveCount(0);
   await held.release();
   await expect(page).toHaveURL(historyUrl(ctx.channel));
-  await expect(page.locator('#peer-query-status')).toContainText(/stale|changed|current/i);
+  await expect(page.locator('#send-status')).toContainText(/stale|changed|current/i);
+  await expect(page.locator('#send-status')).toBeVisible();
   await fixture('no-actions', before);
   await fixture('rename', 'MovedPeer', 'Peer');
+  await openMemberActions(page, 'Peer');
   await expect(message('Peer')).toBeEnabled();
+  await openMemberActions(page, 'Peer');
   await message('Peer').click();
   await expect(page).not.toHaveURL(historyUrl(ctx.channel)); await ctx.readySocket(page);
   await expect(page.locator('#composer')).toHaveAttribute('data-kind', 'peer');

@@ -1,4 +1,5 @@
 'use strict';
+const {openDetails} = require('./history_view.cjs');
 // Reusable Playwright channel control flows; importing does not launch a browser.
 // Reuse the existing Python <-> Node fixture bridge; required additions:
 // checkpoint -> action-frame count; expect-control(exact) -> held record index;
@@ -24,6 +25,8 @@ async function release(fixture, frame) {
 }
 
 async function topicUI({first, second, fixture, expect}) {
+  await openDetails(first);
+  await openDetails(second);
   const text = first.locator('#topic-text'), other = second.locator('#topic-text');
   const original = await text.textContent();
   const checkpoint = await fixture('checkpoint');
@@ -62,6 +65,25 @@ async function topicUI({first, second, fixture, expect}) {
 }
 
 async function roleUI({first, fixture, expect}) {
+  const compact = row(first, 'Peer');
+  await expect(compact.locator('summary')).toHaveCount(1);
+  await expect(compact.locator('details details')).toHaveCount(0);
+  await expect(compact.locator('.member-whois')).toBeHidden();
+  await expect(compact.locator('.member-message')).toBeHidden();
+  await expect(first.locator('#members-status')).toHaveClass('visually-hidden');
+  const sizes = await compact.evaluate(node => ({row: node.getBoundingClientRect().height, trigger: node.querySelector('summary').getBoundingClientRect().height}));
+  require('node:assert/strict').ok(sizes.row <= sizes.trigger + 8, 'Ordinary member must occupy one compact row');
+  await first.bringToFront();
+  await menu(first, 'Peer');
+  const reads = await first.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'conversation.read').length);
+  await fixture('messages', 'incoming while member actions cover history');
+  await expect(first.locator('#new-messages')).toHaveText('New messages (1)');
+  await expect(first.locator('#history-messages tbody pre').filter({hasText: 'incoming while member actions cover history'})).toBeVisible();
+  require('node:assert/strict').equal(await first.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'conversation.read').length), reads, 'Covered log advanced reading');
+  await row(first, 'Peer').getByRole('button', {name: 'Actions for Peer', exact: true}).press('Escape');
+  await first.locator('#new-messages').click();
+  const displayed = await first.locator('#history-messages tbody tr').last().getAttribute('data-archive-id');
+  await expect.poll(() => first.evaluate(id => window.socketProbe.requests.some(request => request.op === 'conversation.read' && request.params.displayed === id), displayed)).toBe(true);
   const checkpoint = await fixture('checkpoint');
   const opener = row(first, 'Peer').getByRole('button', {name: 'Actions for Peer', exact: true});
   await opener.focus(); await opener.press('ArrowUp');
@@ -80,6 +102,8 @@ async function roleUI({first, fixture, expect}) {
     await item.focus(); await item.press('Enter');
     await release(fixture, 'MODE #send ' + mode + ' Peer');
     await expect(first.locator('#channel-control-status')).toHaveText('IRC confirmed ' + mode + ' for Peer.');
+    await expect(first.locator('#channel-control-status')).toBeVisible();
+    await expect(first.locator('#workspace-details')).not.toHaveAttribute('open', '');
     await first.waitForFunction(previous => window.SudaRoster.current && window.SudaRoster.snapshot.revision !== previous, beforeRevision);
     await expect(row(first, 'Peer').locator('.member-prefix')).toHaveText(prefix);
     await expect(row(first, 'Peer').locator('.member-nickname')).toHaveText('Peer');
@@ -102,6 +126,7 @@ async function roleUI({first, fixture, expect}) {
 }
 
 async function inviteUI({first, fixture, expect}) {
+  await openDetails(first);
   const count = await first.locator('.member-row').count();
   await first.getByLabel('Invite nickname', {exact: true}).fill('Visitor');
   await first.getByRole('button', {name: 'Invite', exact: true}).click();
@@ -131,9 +156,18 @@ async function kickUI({first, fixture, expect}) {
   await menu(first, 'Peer');
   await first.getByRole('menuitem', {name: 'Kick', exact: true}).click();
   const confirmation = first.getByRole('dialog', {name: 'Confirm kick', exact: true});
+  await expect(confirmation).toBeVisible();
+  await expect(first.locator('#workspace-details')).not.toHaveAttribute('open', '');
+  await expect(confirmation.getByLabel('Reason (optional)', {exact: true})).toBeFocused();
+  await confirmation.getByLabel('Reason (optional)', {exact: true}).fill('invalid\x01reason');
+  await confirmation.getByRole('button', {name: 'Kick Peer', exact: true}).click();
+  await expect(first.locator('#kick-feedback')).toBeVisible();
+  await expect(first.locator('#kick-feedback')).toHaveText('Enter one reason without protocol or CTCP delimiters.');
+  await fixture('assert-no-actions', checkpoint);
   await expect(confirmation).toContainText('#send');
   await expect(confirmation).toContainText('Peer');
   await confirmation.getByRole('button', {name: 'Cancel', exact: true}).click();
+  await expect(row(first, 'Peer').getByRole('button', {name: 'Actions for Peer', exact: true})).toBeFocused();
   await fixture('assert-no-actions', checkpoint);
   await expect(row(first, 'Peer')).toHaveCount(1);
 
@@ -144,6 +178,7 @@ async function kickUI({first, fixture, expect}) {
   const denied = await fixture('expect-control', 'KICK #send Peer :retained refusal');
   await fixture('refuse-control', denied, '482');
   await expect(first.locator('#channel-control-status')).toHaveText('IRC refused the kick. The reason is retained for this member.');
+  await expect(first.locator('#channel-control-status')).toBeVisible();
   await expect(row(first, 'Peer')).toHaveCount(1);
   await menu(first, 'Peer');
   await first.getByRole('menuitem', {name: 'Kick', exact: true}).click();

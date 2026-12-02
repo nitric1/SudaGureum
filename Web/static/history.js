@@ -823,16 +823,39 @@
   // Actions must require current and revalidate their scope at the server.
   window.SudaRoster = Object.freeze({get snapshot() { return snapshot; }, get current() { return current; }});
   const stale = () => {
-    current = false;
+    current = false; status.className = ''; status.textContent = 'Updating channel members.';
     document.dispatchEvent(new CustomEvent('sudagureum:roster-stale', {detail: {...scope, revision: pending}}));
   };
   const clear = (state = 'unavailable') => {
     current = false;
     if (snapshot !== null) publish(null);
+    const focused = list.contains(document.activeElement);
     list.replaceChildren(); count.textContent = '';
+    if (focused) document.getElementById('draft').focus();
     panel.dataset.state = state; panel.dataset.membership = '0'; panel.dataset.revision = '0';
+    status.className = '';
     status.textContent = state === 'loading' ? 'Loading members.' : 'Live members unavailable.';
   };
+  // WHOIS and Message share the same native disclosure as moderation actions.
+  list.addEventListener('click', event => {
+    const button = event.target.closest('.member-whois, .member-message');
+    const menu = button?.closest('.member-menu');
+    if (!menu || button.disabled) return;
+    menu.querySelector('summary').focus(); menu.open = false;
+  });
+  list.addEventListener('focusout', event => {
+    const menu = event.target.closest('.member-menu');
+    if (menu?.open && !menu.contains(event.relatedTarget)) menu.open = false;
+  });
+  list.addEventListener('toggle', event => {
+    const opened = event.target;
+    if (!opened.matches('.member-menu') || !opened.open) return;
+    for (const menu of list.querySelectorAll('.member-menu[open]')) if (menu !== opened) menu.open = false;
+  }, true);
+  document.addEventListener('click', event => {
+    if (event.target.closest('.member-menu')) return;
+    for (const menu of list.querySelectorAll('.member-menu[open]')) menu.open = false;
+  });
   const reset = () => {
     ++version; scope = null; rosterScope = null; joined = null; pending = handled = '0'; unsupported = false; failures = 0;
     clearTimeout(retry); retry = null; clear();
@@ -863,16 +886,18 @@
           if (currentVersion !== version) return;
           for (const member of members.slice(offset, offset + 128)) {
             const row = document.createElement('li'); row.className = 'member-row'; row.dataset.nickname = member.nickname; row.dataset.member = member.member;
-            const nick = document.createElement('span'); nick.className = 'member-nickname'; nick.textContent = member.nickname;
+            const nick = document.createElement('span'); nick.className = 'member-nickname'; nick.textContent = member.nickname; nick.title = member.nickname;
             const actions = document.createElement('span'); actions.className = 'member-actions';
             const whois = document.createElement('button'); whois.type = 'button'; whois.className = 'member-whois';
-            whois.textContent = 'WHOIS'; whois.setAttribute('aria-label', 'Look up ' + member.nickname); actions.append(whois);
+            whois.textContent = 'WHOIS'; whois.setAttribute('aria-label', 'Look up ' + member.nickname); whois.setAttribute('role', 'menuitem');
             const message = document.createElement('button'); message.type = 'button'; message.className = 'member-message';
-            message.textContent = 'Message'; message.setAttribute('aria-label', 'Message ' + member.nickname); message.disabled = true; actions.append(message);
+            message.textContent = 'Message'; message.setAttribute('aria-label', 'Message ' + member.nickname); message.disabled = true; message.setAttribute('role', 'menuitem');
             const menu = document.createElement('details'); menu.className = 'member-menu';
-            const summary = document.createElement('summary'); summary.textContent = 'Actions';
+            const summary = document.createElement('summary'); summary.textContent = '⋮'; summary.title = 'Actions for ' + member.nickname;
             summary.setAttribute('role', 'button'); summary.setAttribute('aria-label', 'Actions for ' + member.nickname);
+            summary.setAttribute('aria-haspopup', 'menu');
             const options = document.createElement('div'); options.setAttribute('role', 'menu');
+            options.setAttribute('aria-label', 'Actions for ' + member.nickname); options.append(whois, message);
             for (const [action, label] of [['+v', 'Grant voice'], ['-v', 'Revoke voice'], ['+o', 'Grant operator'], ['-o', 'Revoke operator'], ['kick', 'Kick']]) {
               const button = document.createElement('button'); button.type = 'button'; button.setAttribute('role', 'menuitem');
               button.dataset.channelAction = action; button.textContent = label; button.disabled = true; options.append(button);
@@ -888,16 +913,23 @@
       if (currentVersion !== version) return;
       // Publish a complete revision even on a busy channel, then catch up. The
       // visible list remains complete throughout paging and bounded DOM work.
+      const focusedMember = list.contains(document.activeElement) ? document.activeElement.closest('.member-row')?.dataset.member : null;
       list.replaceChildren(fragment);
+      if (focusedMember) {
+        const replacement = Array.from(list.children).find(row => row.dataset.member === focusedMember);
+        (replacement?.querySelector('summary') || document.getElementById('draft')).focus();
+      }
       panel.dataset.state = first.state; panel.dataset.membership = first.membership; panel.dataset.revision = first.revision;
       count.textContent = first.count === null ? '' : '(' + first.count + ')';
-      status.textContent = first.state === 'ready' ? 'Live members.' : first.state === 'loading' ? 'Loading members.' : 'Live members unavailable.';
+      const fresh = compare(pending, first.revision) <= 0;
+      status.textContent = first.state === 'ready' ? (!fresh ? 'Updating channel members.' : members.length ? 'Live members.' : 'No live members.') : first.state === 'loading' ? 'Loading members.' : 'Live members unavailable.';
+      status.className = first.state === 'ready' && members.length && fresh ? 'visually-hidden' : '';
       handled = first.revision; failures = 0;
       current = first.state === 'ready' && compare(pending, handled) <= 0;
       publish(Object.freeze({...first, cursor: null, members: Object.freeze(members.map(Object.freeze))}));
     } catch (error) {
       if (currentVersion === version) {
-        failed = true; stale();
+        failed = true; stale(); status.textContent = 'Live members could not be refreshed.';
         if (error.code === 'unknown_operation') { unsupported = true; clear(); }
         else if (error.code === 'stale_cursor' || error.code === 'stale_scope') clear();
         // Retry transient failures at most three times. A later notification or
@@ -1256,14 +1288,18 @@
     const roster = snapshot(), controls = window.SudaChannelControls;
     for (const button of list.querySelectorAll('[data-channel-action]'))
       button.disabled = !roster || controls.busy || button.dataset.channelAction !== 'kick' && !roster.role_modes?.includes(button.dataset.channelAction[1]);
-    if (!roster || controls.busy) for (const menu of list.querySelectorAll('.member-menu')) menu.open = false;
+    if (!window.SudaRoster?.current || controls.busy) for (const menu of list.querySelectorAll('.member-menu')) {
+      if (menu.open && menu.contains(document.activeElement)) menu.querySelector('summary').focus();
+      menu.open = false;
+    }
   };
   list.addEventListener('click', async event => {
     const button = event.target.closest('[data-channel-action]');
     if (!button || button.disabled || !/^[+-][vo]$/.test(button.dataset.channelAction)) return;
     const selected = target(button.closest('.member-row')), binding = window.SudaChannelControls.binding;
     if (!selected) return;
-    button.closest('details').open = false; status.textContent = 'Waiting for IRC confirmation…';
+    const menu = button.closest('details'); menu.querySelector('summary').focus(); menu.open = false;
+    status.textContent = 'Waiting for IRC confirmation…';
     try {
       const result = await window.SudaChannelControls.request('channel.role',
         {membership: selected.membership, member: selected.member, mode: button.dataset.channelAction});
@@ -1338,6 +1374,8 @@
     const selected = pending; pending = null;
     retained = {key: key(selected.binding, selected.target), reason: input.value};
     if (dialog.open) dialog.close();
+    const opener = selected.opener?.isConnected && !selected.opener.closest('[hidden], [inert]') ? selected.opener : document.getElementById('draft');
+    opener?.focus();
     selected.resolve(choice);
   };
   const update = () => {
@@ -1351,7 +1389,8 @@
     if (pending || !binding || window.SudaChannelControls.busy || !actions.current(target))
       return Promise.reject(new Error('This member is no longer current. Review the live roster.'));
     return new Promise(resolve => {
-      pending = {binding, target, resolve};
+      pending = {binding, target, resolve, opener: document.activeElement};
+      document.getElementById('kick-feedback').textContent = '';
       input.value = Object.hasOwn(target, 'reason') ? target.reason : retained?.key === key(binding, target) ? retained.reason : '';
       document.getElementById('kick-target').textContent = 'Kick ' + target.nickname + ' from ' + document.getElementById('composer').dataset.target + '?';
       submit.textContent = 'Kick ' + target.nickname;
@@ -1360,7 +1399,10 @@
   };
   submit.addEventListener('click', () => {
     update(); if (!pending) return;
-    if (/[\x00\r\n\x01]/.test(input.value)) { status.textContent = 'Enter one reason without protocol or CTCP delimiters.'; return; }
+    if (/[\x00\r\n\x01]/.test(input.value)) {
+      document.getElementById('kick-feedback').textContent = 'Enter one reason without protocol or CTCP delimiters.';
+      input.focus(); return;
+    }
     finish({reason: input.value});
   });
   document.getElementById('kick-cancel').addEventListener('click', () => finish(null));
@@ -1372,7 +1414,7 @@
     if (!button || button.disabled) return;
     const selected = actions.target(button.closest('.member-row'));
     if (!selected) return;
-    button.closest('details').open = false;
+    const menu = button.closest('details'); menu.querySelector('summary').focus(); menu.open = false;
     try {
       const choice = await confirmKick(selected);
       if (!choice) return;
@@ -1407,7 +1449,7 @@
     if (!window.SudaRoster?.current || !member) return;
     const binding = {...roster, member: member.member, nickname: member.nickname};
     try { await window.SudaPeers.open(binding); }
-    catch (error) { document.getElementById('peer-query-status').textContent = error.message; }
+    catch (error) { document.getElementById('send-status').textContent = error.message; }
     finally { refresh(); }
   });
   for (const name of ['roster', 'roster-stale', 'channel-controls', 'conversation-scope', 'disconnected'])
