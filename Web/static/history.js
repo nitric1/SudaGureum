@@ -1174,7 +1174,8 @@
     const scroller = document.getElementById('workspace-roster');
     if (!scroller || panel.hidden || !scroller.getClientRects().length || !panel.getClientRects().length) return;
     const row = Array.from(list.children).find(row => row.dataset.member === member);
-    if (!row) return;
+    // A late reply or resize must not undo navigation to another member.
+    if (!row || !row.contains(document.activeElement)) return;
     const viewport = scroller.getBoundingClientRect(), output = panel.getBoundingClientRect();
     const bounds = row.getBoundingClientRect();
     const top = Math.max(0, viewport.top, output.bottom) + 4, bottom = Math.min(window.innerHeight, viewport.bottom);

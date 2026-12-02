@@ -51,6 +51,26 @@ async function whoisVisibilityCases(page,reply,screenshot=async()=>{}){
    await trigger.focus();await assertVisibleOutput(page,name);
    await page.waitForTimeout(1100); // The native WHOIS path rate-limits explicit requests.
   }
+  // Move keyboard intent to a distant member while the actual lookup remains pending.
+  const pendingName=nickname(5),pendingTrigger=page.getByRole('button',{name:'Actions for '+pendingName,exact:true});
+  await pendingTrigger.scrollIntoViewIfNeeded();await pendingTrigger.click();
+  await page.getByRole('menuitem',{name:'Look up '+pendingName,exact:true}).click();
+  await expect(page.locator('#whois-status')).toHaveText('Looking up '+pendingName+'…');
+  for(let i=0;i<35;i++)await page.keyboard.press('Tab');
+  const intended=page.getByRole('button',{name:'Actions for '+nickname(40),exact:true});
+  await expect(intended).toBeFocused();await expect(intended).toBeInViewport();
+  const scrollBefore=await page.locator('#workspace-roster').evaluate(node=>node.scrollTop);
+  const logBefore=await page.locator('#history-log').evaluate(node=>node.scrollTop);
+  assert.ok(scrollBefore>300,'Keyboard navigation did not leave the initiating member');
+  await reply(pendingName);
+  await expect(page.locator('#whois-status')).toHaveText('IRC details for '+pendingName);
+  await page.waitForTimeout(100); // Include the panel ResizeObserver, not just synchronous result rendering.
+  await expect(intended).toBeFocused();await expect(intended).toBeInViewport();
+  const scrollAfter=await page.locator('#workspace-roster').evaluate(node=>node.scrollTop);
+  assert.ok(scrollAfter>=scrollBefore-1,'Late WHOIS scrolled back to the initiating row: '+JSON.stringify({scrollBefore,scrollAfter}));
+  assert.equal(await page.locator('#history-log').evaluate(node=>node.scrollTop),logBefore,'Late WHOIS moved inert history');
+  await screenshot(label+'-late-response');
+  await page.waitForTimeout(1100);
   if(width<=760){await page.getByRole('button',{name:'Close members',exact:true}).click();await expect(page.getByRole('button',{name:'Members',exact:true})).toBeFocused();}
  }
 }
@@ -68,7 +88,7 @@ if(require.main===module){
    await expect(page.locator('.member-row')).toHaveCount(181);
    const reply=async nickname=>{process.stdout.write(JSON.stringify(['reply',nickname])+'\n');const next=await lines.next();assert.ok(!next.done);JSON.parse(next.value);};
    await whoisVisibilityCases(page,reply,async name=>{if(process.env.SUDA_TEST_ARTIFACTS)await page.screenshot({path:path.join(process.env.SUDA_TEST_ARTIFACTS,'whois-'+name+'.png')});});
-   assert.deepEqual(errors,[]);console.error('PASS: WHOIS visible with 181 members at top/scrolled, bounded growing output, retained Actions focus and actual mobile drawer at 390/280px widths and 844/482px heights');
+   assert.deepEqual(errors,[]);console.error('PASS: WHOIS visible with 181 members at top/scrolled, bounded growing output, retained Actions focus and actual mobile drawer at 390/280px widths and 844/482px heights; pending keyboard intent survives late results');
   }finally{await browser.close();}
  })().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>input.close());
 }

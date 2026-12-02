@@ -45,7 +45,7 @@ def run(executable, directory, channel):
                         index += 1
                         browser.stdin.write("null\n")
                         browser.stdin.flush()
-                    check(browser.wait(timeout=15) == 0 and index == 6, "WHOIS visibility browser failed")
+                    check(browser.wait(timeout=15) == 0 and index == 9, "WHOIS visibility browser failed")
                 finally:
                     if browser.poll() is None:
                         browser.kill()
