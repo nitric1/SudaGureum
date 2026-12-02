@@ -86,12 +86,13 @@
   const storageKey = draftKey(form.dataset.server, kind, conversation);
   let pending = null, lastAttempt = null, revision = 0, stopped = false, available = false, posting = false;
   let selection = null, serverReady = false, controlPosting = false, conversationPosition = null;
-  let channelControlJoin = null, knownTopic = null;
+  let channelControlJoin = null, lastChannelJoin = null, retiredChannelJoin = false, knownTopic = null;
+  const retiredChannelJoins = new Set();
   let selectedServer = null, membershipState = null, expectedSelection = null;
   let accountEpoch = null, conversationEpoch = null, transportLost = false, stoppedReason = null;
   // A conversation can arrive before its account snapshot, or outlive an IRC disconnect.
   // Only fresh, matching views of both streams permit dispatch.
-  const selectedReady = () => !!selection && serverReady && accountEpoch === conversationEpoch;
+  const selectedReady = () => !!selection && serverReady && accountEpoch === conversationEpoch && !retiredChannelJoin;
   const messageReady = () => selectedReady() && available;
   const channelReady = () => selectedReady() && channelControlJoin;
   const warningText = document.createElement('p'), serverAction = document.createElement('a');
@@ -273,6 +274,7 @@
       // Retire the old join/send authorization even if IRC recovers on this WSS session.
       // A fresh generation rejects queued old deliveries and can arrive before connected.
       if (controlPosting) show('Command unconfirmed. Keep your draft; it will not be replayed.');
+      if (lastChannelJoin !== null) retiredChannelJoins.add(lastChannelJoin);
       selection = null; available = false; channelControlJoin = null;
       subscribeConversation();
     }
@@ -739,7 +741,12 @@
     const state = result.state;
     conversationEpoch = result.position.epoch; transportLost = false;
     membershipState = kind === 'channel' ? state.membership : null;
-    channelControlJoin = state.controls?.available && typeof state.controls.join === 'string' ? state.controls.join : null;
+    const join = state.controls?.available && typeof state.controls.join === 'string' ? state.controls.join : null;
+    // A new WSS generation can still snapshot the old IRC join before cleanup finishes.
+    // Join tokens are opaque strings; neither generation nor numeric membership IDs renew them.
+    retiredChannelJoin = join !== null && retiredChannelJoins.has(join);
+    channelControlJoin = retiredChannelJoin ? null : join;
+    if (join !== null && !retiredChannelJoin) lastChannelJoin = join;
     knownTopic = kind === 'channel' ? state.topic.text : null;
     if (result.history === 'recent') {
       // A vanished boundary explicitly replaces recent history; an older HTTPS passage stays readable.

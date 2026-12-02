@@ -66,7 +66,7 @@ function fixture(kind = 'channel', saved = null) {
     server: form.dataset.server, conversation: form.elements.conversation.value, kind, generation,
     history: 'continued', more: false, entries: [], position: {epoch, message: '0'},
     state: {membership: {state: membership, reason: membership === 'refused' ? 'Bad key <private>' : ''},
-      topic: {text: null}, send: {available, feedback: 'Specific send feedback'}, controls: {available: controls, join: 'join-1'},
+      topic: {text: null}, send: {available, feedback: 'Specific send feedback'}, controls: {available: controls, join: 'join-' + generation},
       submissions: {changes: []}}
   });
   const draft = async text => { ids.get('draft').value = text; await ids.get('draft').fire('input'); };

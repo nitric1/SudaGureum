@@ -45,6 +45,7 @@ async function fixture(command, ...args) {
     await expect(draft).toHaveValue('newer edit during web-only outage');
     assert.deepEqual(await fixture('checkpoint'), before, 'Reconnect replayed a send');
     // Keep WSS live but delay genuine conversation frames through a native IRC reconnect.
+    const joinBeforeIrc = await page.evaluate(() => window.SudaChannelControls.binding.join);
     const socketsBeforeIrc = await page.evaluate(() => window.socketProbe.connections.length);
     const opensBeforeIrc = await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'conversation.open').length);
     const priorGeneration = await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'conversation.open').at(-1).params.generation);
@@ -81,9 +82,11 @@ async function fixture(command, ...args) {
     assert.equal(await page.evaluate(() => window.socketProbe.connections.length), socketsBeforeIrc, 'IRC recovery opened another WSS connection');
     await page.evaluate(() => window.releaseConversations());
     await expect(send).toBeEnabled();
+    assert.notEqual(await page.evaluate(() => window.SudaChannelControls.binding.join), joinBeforeIrc, 'A confirmed reconnect reused the retired opaque JOIN token');
     await draft.fill('newer edit during web-only outage');
     console.error('PASS: actual same-WSS IRC recovery retires stale message/control authorization, renews one generation and opens only after genuine fresh conversation delivery');
     // Reverse the delivery order: genuine fresh conversation first, connected account last.
+    const joinBeforeReverse = await page.evaluate(() => window.SudaChannelControls.binding.join);
     const opensBeforeReverse = await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'conversation.open').length);
     await page.evaluate(server => {
       const socket = window.socketProbe.connections.at(-1), deliver = socket.onmessage;
@@ -109,6 +112,7 @@ async function fixture(command, ...args) {
     assert.equal(await mutationCount(), mutationsBeforeIrc);
     await page.evaluate(() => window.releaseConnected());
     await expect(send).toBeEnabled();
+    assert.notEqual(await page.evaluate(() => window.SudaChannelControls.binding.join), joinBeforeReverse, 'Conversation-first recovery did not replace the retired JOIN token');
     assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'conversation.open').length), opensBeforeReverse + 1, 'Fresh-before-connected order caused another conversation reopen');
     assert.equal(await page.evaluate(() => window.socketProbe.connections.length), socketsBeforeIrc);
     await draft.fill('newer edit during web-only outage');

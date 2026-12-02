@@ -81,7 +81,7 @@ async function roleUI({first, fixture, expect}) {
   await expect(first.locator('#history-messages tbody pre').filter({hasText: 'incoming while member actions cover history'})).toBeVisible();
   require('node:assert/strict').equal(await first.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'conversation.read').length), reads, 'Covered log advanced reading');
   await row(first, 'Peer').getByRole('button', {name: 'Actions for Peer', exact: true}).press('Escape');
-  await first.locator('#new-messages').click();
+  // Dismissing the menu exposes this final row and permits the normal read preflight.
   const displayed = await first.locator('#history-messages tbody tr').last().getAttribute('data-archive-id');
   await expect.poll(() => first.evaluate(id => window.socketProbe.requests.some(request => request.op === 'conversation.read' && request.params.displayed === id), displayed)).toBe(true);
   const checkpoint = await fixture('checkpoint');

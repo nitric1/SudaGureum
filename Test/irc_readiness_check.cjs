@@ -114,11 +114,45 @@ async function fixture(kind,{earlier=false,pending=false}={}){
   }
   cases++;
  }
+ // IRC cleanup can lag the account transition: even a new WSS generation can carry the retired JOIN.
+ for(const beforeConnected of [false,true])for(const cleanupBeforeLoss of [false,true]){
+  const f=await fixture('channel'),old=f.opens()[0];
+  const oldJoin='00000000000000009007199254740992',newJoin='00000000000000009007199254740993';
+  assert.equal(Number(oldJoin),Number(newJoin),'Adversarial opaque JOIN strings should collide if incorrectly coerced');
+  f.account('connected');f.deliver(old,{join:oldJoin,send:'1'});
+  if(cleanupBeforeLoss)f.deliver(old,{ready:false,join:null,send:'2',membership:'joining',snapshot:false});
+  f.account('waiting_to_retry');const fresh=f.opens().at(-1);
+  if(!beforeConnected)f.account('connected');
+  // This ordinary fixture is deliberately reordered, not given a special stale/error shape.
+  f.deliver(fresh,{join:oldJoin,send:'3'});
+  if(beforeConnected)f.account('connected');
+  const member={server:f.server,channel:f.conversation,generation:fresh.params.generation,membership:'9007199254741023',mapping_generation:'0',availability_generation:'1',member:'current-member',nickname:'Peer'};
+  f.window.SudaRoster={current:true,snapshot:{...member,state:'ready',case_mapping:'ascii',members:[member]}};
+  await f.blocked('new generation still has retired JOIN');
+  const before=f.sentMutations().length;
+  for(const text of ['/mode +v Peer','/kick Peer reason']){await f.input(text);assert.equal(f.nodes.get('send').disabled,true);await f.nodes.get('composer').fire('submit');}
+  for(const op of ['channel.topic','channel.role','channel.invite','channel.kick'])await assert.rejects(f.window.SudaChannelControls.request(op,{membership:member.membership,member:member.member}));
+  await assert.rejects(f.window.SudaPeers.open(member));
+  assert.equal(f.sentMutations().length,before,'Old JOIN authorized member or command dispatch');
+  f.deliver(fresh,{join:newJoin,send:'4',snapshot:false});
+  await f.input('genuine new JOIN send');assert.equal(f.nodes.get('send').disabled,false);
+  const control=f.window.SudaChannelControls.request('channel.invite',{nickname:'Peer'});await tick();
+  const invite=f.socket.sent.at(-1);assert.equal(invite.op,'channel.invite');assert.equal(invite.params.join,newJoin);
+  f.socket.reply({type:'result',id:invite.id,data:{...invite.params,state:'confirmed'}});await control;
+  const submission=f.nodes.get('composer').fire('submit');await tick();
+  const sent=f.sentMutations().at(-1);assert.equal(sent.op,'submission.send','Genuine replacement JOIN failed to reopen ordinary dispatch');
+  f.socket.reply({type:'result',id:sent.id,data:{...sent.params,state:'sent',archive_id:null,detail:''}});await submission;
+  assert.equal(f.nodes.get('draft').value,'','Confirmed replacement-token send did not settle');
+  f.deliver(fresh,{join:oldJoin,send:'5',snapshot:false});await f.blocked('retired JOIN returned after replacement succeeded');
+  f.deliver(fresh,{join:newJoin,send:'6',snapshot:false});await f.input('replacement still usable');assert.equal(f.nodes.get('send').disabled,false);
+  assert.equal(f.opens().length,2,'Token fencing caused subscription churn');assert.equal(f.sockets.length,1);
+  cases++;
+ }
  for(const kind of ['channel','peer'])for(const earlier of [false,true]){
   const f=await fixture(kind,{earlier,pending:true}),old=f.opens()[0];
   f.account('connected');f.deliver(old,{send:'1'});await tick();
   const initial=f.socket.sent.find(request=>request.op==='submission.get');assert.ok(initial);
-  f.account('waiting_to_retry');const fresh=f.opens().at(-1);f.deliver(fresh,{send:'2'});f.account('connecting');f.account('connected');
+  f.account('waiting_to_retry');const fresh=f.opens().at(-1);f.deliver(fresh,{join:'rejoined-pending',send:'2'});f.account('connecting');f.account('connected');
   f.socket.reply({type:'result',id:initial.id,data:{server:f.server,conversation:f.conversation,id:'saved-id',text:'old attempt',state:'sent',detail:''}});
   await f.flush();
   const lookups=f.socket.sent.filter(request=>request.op==='submission.get');assert.equal(lookups.length,2,'Renewed selection must reconcile the pending identity');
