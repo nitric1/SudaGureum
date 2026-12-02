@@ -17,18 +17,21 @@ from stage3_history import prepare
 from stage3_setup import PASSWORD
 
 
-def run(args, root):
+def run(args, root, *, channel='#send', topic=None, script=None):
     irc = CompletionIrc()
     try:
-        values = prepare(args.executable.resolve(), root, irc, root, '#send')
+        if topic is not None:
+            irc.topics[channel.lower()] = topic
+        values = prepare(args.executable.resolve(), root, irc, root, channel)
         archive = Path(values['data_path']) / 'Archive.db'
         seeded_archive(archive, values)
         with web_server(args.executable.resolve(), root, irc, values) as conn:
-            peer = Peer(irc, '#send')
+            peer = Peer(irc, channel)
             try:
                 env = dict(os.environ, SUDA_TEST_USER=values['user_id'], SUDA_TEST_PASSWORD=PASSWORD,
-                           SUDA_TEST_ARTIFACTS=os.environ.get('SUDA_TEST_ARTIFACTS', str(root / 'browser')))
-                with subprocess.Popen(['node', str(Path(__file__).with_suffix('.cjs')), args.browser_channel],
+                           SUDA_TEST_ARTIFACTS=os.environ.get('SUDA_TEST_ARTIFACTS', str(root / 'browser')),
+                           SUDA_TEST_CHANNEL=channel, SUDA_TEST_TOPIC=topic or '')
+                with subprocess.Popen(['node', str(script or Path(__file__).with_suffix('.cjs')), args.browser_channel],
                                       env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       text=True, encoding='utf-8') as process:
                     try:

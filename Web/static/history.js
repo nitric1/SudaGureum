@@ -1501,9 +1501,24 @@
   };
   const navToggle = button('workspace-nav-toggle', 'Conversations', navigation);
   const membersToggle = button('workspace-members-toggle', 'Members', roster);
-  header.prepend(navToggle);
-  if (roster) header.append(membersToggle);
+  const decorate = (control, shapes) => {
+    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    icon.setAttribute('viewBox', '0 0 20 20'); icon.setAttribute('aria-hidden', 'true');
+    for (const [tag, attributes] of shapes) {
+      const shape = document.createElementNS(icon.namespaceURI, tag);
+      for (const [name, value] of Object.entries(attributes)) shape.setAttribute(name, value);
+      icon.append(shape);
+    }
+    const label = document.createElement('span'); label.className = 'workspace-control-label';
+    label.textContent = control.textContent; control.title = control.textContent;
+    control.className = 'workspace-toolbar-control'; control.replaceChildren(icon, label);
+  };
+  decorate(navToggle, [['path', {d: 'M3 5h14M3 10h14M3 15h14'}]]);
+  decorate(membersToggle, [['circle', {cx: '8', cy: '6', r: '2.8'}],
+    ['path', {d: 'M2 16c.5-5.9 11.5-5.9 12 0M13 3.8a2.5 2.5 0 0 1 0 4.8m1.4 2.8q3.2.7 3.6 4.6'}]]);
   const details = document.getElementById('workspace-details');
+  header.prepend(navToggle);
+  if (roster) header.insertBefore(membersToggle, details);
   const backdrop = button('workspace-backdrop', 'Close panel');
   backdrop.tabIndex = -1; backdrop.hidden = true;
   document.body.append(backdrop);
