@@ -54,14 +54,14 @@
   .prompt { font:bold 18px var(--mono); color:var(--green); margin-left:6px }
   input { flex:1; min-width:0; background:transparent; border:none; padding:5px 0 }
   .send { background:#245b47; border-radius:3px; color:white; padding:4px 10px; font-weight:600; font-size:13px }
-  .status-bar { flex:0 0 24px; display:flex; align-items:center; padding:0 12px; border-top:1px solid var(--line); background:#eff1e7; color:var(--muted); font:12px/1.3 var(--mono) }
-  #status-note { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
-  #status-note[data-kind=typing]:not(:empty)::before { content:""; display:inline-block; width:3px; height:3px; margin:0 13px 3px 2px; border-radius:50%; background:var(--green); box-shadow:4px 0 var(--green),8px 0 var(--green) }
-  #status-note[data-kind=warning] { padding-left:7px; border-left:2px solid #a56619; color:#774715 }
+  #send-warning:not(:empty) { margin-bottom:4px; padding-left:7px; border-left:2px solid #a56619; color:#774715; font-size:12px; overflow-wrap:anywhere }
   .roster { background:#f4f4eb; border-left:1px solid var(--line); padding:10px 12px; overflow:auto }
   .roster h2 { display:flex; align-items:center; gap:8px; font-size:15px; font-weight:650 }
   .roster h2 span { font:12px var(--mono); color:var(--muted) }
-  .person { padding:3px 0; font:13px var(--mono) }
+  .person { display:flex; align-items:center; padding:3px 0; font:13px var(--mono) }
+  .member-typing { margin-left:5px; padding:0 3px; border-radius:3px; background:#dce8d8; color:#25523e; font:bold 12px/14px var(--mono); letter-spacing:1px }
+  @keyframes typing-pulse { 50% { opacity:.45 } }
+  @media(prefers-reduced-motion:no-preference) { .member-typing { animation:typing-pulse 1.25s ease-in-out infinite } }
   .role { display:inline-block; text-align:center; width:23px; color:var(--green) }
   .role-key { color:var(--muted); font:11px/1.6 var(--mono); border-top:1px solid var(--line); padding-top:10px; margin-top:14px }
   .archive-note { margin-left:auto; font:11px var(--mono); color:#bfd0c1 }
@@ -117,11 +117,11 @@
     <div class="main"><section class="chat" aria-label="Conversation">
       <div class="history" tabindex="0" aria-label="Conversation history"><div class="date-line">Wed, 02 Dec 2026 · UTC</div><div id="log"></div></div>
       <form class="composer">
+        <p id="send-warning" role="status" aria-atomic="true"></p>
         <div class="compose"><span class="prompt" aria-hidden="true">›</span><input id="draft" aria-label="Message" autocomplete="off" required><button class="send">Send ↵</button></div>
       </form>
     </section>
     <aside class="roster" id="members" aria-label="Channel members"><h2>Members <span id="member-count"></span><button class="close-drawer" aria-label="Close members">×</button></h2><div id="member-list"></div><p class="role-key">@ operator<br>+ voiced</p></aside></div>
-    <footer class="status-bar" aria-label="Conversation status"><p id="status-note" role="status" aria-atomic="true"></p></footer>
   </main>
 </div>
 <dialog aria-labelledby="details-title"><h2 id="details-title"></h2><p id="details-context"></p><p id="details-copy"></p>
@@ -178,28 +178,30 @@
   function updateComposer() {
     const room = rooms[current];
     const warnings = [];
-    if (connection === "connecting") warnings.push("Connecting…");
-    if (connection === "disconnected") warnings.push("Disconnected");
-    if (room.left) warnings.push("Left #" + current);
-    const blocked = warnings.length > 0;
+    if (connection === "disconnected") warnings.push("Disconnected from Libera.Chat.");
+    if (room.left) warnings.push("You left #" + current + ". Rejoin to send messages.");
+    const blocked = connection !== "connected" || Boolean(room.left);
     const target = room.left || room.members ? "#" + current : current;
-    const typingNick = room.typingNick || current;
-    const note = $("#status-note");
-    note.dataset.kind = blocked ? "warning" : "typing";
-    note.textContent = blocked ? warnings.join(" · ") : typingTimers.has(current) ? typingNick + " is typing…" : "";
+    $("#send-warning").textContent = warnings.join(" ");
     $("#draft").placeholder = "Message " + target;
     $("#draft").disabled = blocked;
-    $(".send").disabled = $("#typing-preview").disabled = blocked;
+    $(".send").disabled = blocked;
+    $("#typing-preview").hidden = !room.typingNick;
+    $("#typing-preview").disabled = blocked;
+  }
+  function updateTypingMarker() {
+    const marker = $("#member-list .member-typing");
+    if (marker) marker.hidden = !typingTimers.has(current);
   }
   function previewTyping() {
-    if (connection !== "connected" || rooms[current].left) return;
+    if (connection !== "connected" || !rooms[current].typingNick) return;
     const target = current;
     clearTimeout(typingTimers.get(target));
     typingTimers.set(target,setTimeout(()=>{
       typingTimers.delete(target);
-      if (current === target) updateComposer();
+      if (current === target) updateTypingMarker();
     },6000));
-    updateComposer();
+    updateTypingMarker();
   }
   function closeDrawer() {
     drawer?.classList.remove("open");
@@ -237,12 +239,20 @@
       const [prefix,nick] = member.includes(" ") ? member.split(" ") : ["",member];
       const person = element("div","","person");
       person.append(element("span",prefix,"role"),document.createTextNode(nick));
+      if (nick === room.typingNick) {
+        const marker = element("span","...","member-typing");
+        marker.setAttribute("role","img");
+        marker.setAttribute("aria-label","Typing");
+        marker.title = "Typing";
+        marker.hidden = true;
+        person.append(marker);
+      }
       $("#member-list").append(person);
     }
     $("#member-count").textContent = room.members?.length || "";
     for (const btn of document.querySelectorAll("[data-target]")) btn.setAttribute("aria-current",String(btn.dataset.target === name));
     document.querySelector('[data-target="'+name+'"] .count')?.remove();
-    panels(); updateComposer(); $(".history").scrollTop = $(".history").scrollHeight;
+    panels(); updateComposer(); updateTypingMarker(); $(".history").scrollTop = $(".history").scrollHeight;
   }
   document.querySelectorAll("[data-target]").forEach(btn=>btn.onclick=()=>selectRoom(btn.dataset.target));
   $("#nav-toggle").onclick = e => openDrawer($("#nav"),e.currentTarget);
@@ -286,9 +296,14 @@
     connection = e.target.value;
     for (const timer of typingTimers.values()) clearTimeout(timer);
     typingTimers.clear();
-    panels(); updateComposer(); updateDetails();
+    panels(); updateComposer(); updateTypingMarker(); updateDetails();
   };
-  $("#typing-preview").onclick = () => { $("dialog").close(); previewTyping(); };
+  $("#typing-preview").onclick = () => {
+    $("dialog").close();
+    if (small.matches) openDrawer($("#members"),$("#members-toggle"));
+    else { showMembers = true; panels(); }
+    previewTyping();
+  };
   selectRoom("observatory");
   previewTyping();
 </script>
