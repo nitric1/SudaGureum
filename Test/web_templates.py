@@ -131,6 +131,19 @@ def check_list_partials(cookie):
                            (channel["row_html"], "channel_row"), (unread["row_html"], "unread_row"),
                            (mentions["rows_html"], "mention_row")):
         check(f"<!-- {name} -->" in fragment, f"Missing edited {name} in HTTPS update")
+    # Native grouping must preserve the roots consumed by existing clients.
+    for fragment, tag, attribute, value in (
+            (server["row_html"], "li", "data-server-key", server["key"]),
+            (server["join_html"], "div", "data-server-join", server["key"]),
+            (channel["row_html"], "li", "data-channel-id", channel["conversation"]),
+            (unread["row_html"], "li", "data-channel-id", channel["conversation"])):
+        root = Elements(fragment).nodes[0]
+        check(root["tag"] == tag and root["attributes"].get(attribute) == value, root)
+    for fragment in (server["row_html"], server["join_html"]):
+        parsed = Elements(fragment)
+        for form in (node for node in parsed.nodes if node["tag"] == "form"):
+            check(any(node["tag"] == "input" and node["attributes"].get("name") == "csrf" and
+                      node["attributes"].get("value") and form in node["parents"] for node in parsed.nodes), form)
 
 
 def check_history_templates(cookie, values, irc, conn):

@@ -1,5 +1,8 @@
 {{> page_open}}
-<p>Signed in as {{user_id}}</p>
+<h2>Conversations</h2>
 {{> channel_list}}
+<footer aria-label="Account">
+<p>Account: {{user_id}}</p>
 <form method="post" action="/logout"><button type="submit">Sign out</button></form>
+</footer>
 {{> page_close}}

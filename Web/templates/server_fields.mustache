@@ -1,7 +1,12 @@
+<fieldset>
+<legend>Connection settings</legend>
 <p><label>Host <input name="host" value="{{host}}" required></label></p>
 <p><label>Port <input name="port" type="number" min="1" max="65535" value="{{port}}" required></label></p>
 <p><label><input name="tls" type="checkbox" value="1"{{#tls}} checked{{/tls}}> Use TLS</label></p>
 <p><label>Preferred nickname <input name="nickname" value="{{nickname}}" required></label></p>
+</fieldset>
+<fieldset>
+<legend>Credentials</legend>
 <p><label>Server password <input name="server_password" type="password" autocomplete="new-password"></label></p>
 {{#editing}}
 <p>Saved password: <span data-password-status>{{#password_set}}Set{{/password_set}}{{^password_set}}Not set{{/password_set}}</span>. Leave blank to keep it.</p>
@@ -16,5 +21,9 @@
 <input type="hidden" name="original_nickserv_account" value="{{nickserv_account}}">
 <p><label><input type="checkbox" name="clear_nickserv_password" value="1"> Remove saved NickServ password</label></p>
 {{/editing}}
+</fieldset>
+<fieldset>
+<legend>Startup commands</legend>
 <p><label>Startup commands (one IRC command per line)<br><textarea name="startup_commands" rows="4" spellcheck="false">{{startup_commands}}</textarea></label></p>
 {{#editing}}<input type="hidden" name="startup_revision" value="{{startup_revision}}">{{/editing}}
+</fieldset>

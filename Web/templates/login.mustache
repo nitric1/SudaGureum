@@ -1,9 +1,11 @@
 {{> page_open}}
-{{#failed}}
-  <p>Incorrect user ID or password.</p>
-{{/failed}}
   <h2>Sign in</h2>
+{{#failed}}
+  <p role="alert">Incorrect user ID or password.</p>
+{{/failed}}
   <form method="post" action="/login">
+    <fieldset>
+    <legend>Account credentials</legend>
     <p>
       <label>User ID
         <input name="user_id" autocomplete="username" required>
@@ -15,5 +17,6 @@
       </label>
     </p>
     <button type="submit">Sign in</button>
+    </fieldset>
   </form>
 {{> page_close}}

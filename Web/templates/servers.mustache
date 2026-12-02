@@ -1,10 +1,18 @@
 {{> page_open}}
-<p>Signed in as {{user_id}}</p>
+<nav aria-label="Account navigation">
+  <ul>
+    <li><a href="/channels">Channels</a></li>
+    <li><a href="/servers" aria-current="page">Servers</a></li>
+    <li><a href="/unread-channels">Unread channels</a></li>
+    <li><a href="/mentions">Unread mentions</a></li>
+  </ul>
+</nav>
 <h2>Servers</h2>
 <ul id="server-list" data-unread-scope="{{unread_scope}}">
 {{#servers}}{{> server_row}}{{/servers}}
 </ul>
-<h3>Add server</h3>
+<section aria-labelledby="add-server-heading">
+<h3 id="add-server-heading">Add server</h3>
 <form method="post" action="/server/add">
   <input type="hidden" name="csrf" value="{{csrf}}">
   <p><label>Display name <input name="display_name" required></label></p>
@@ -12,7 +20,10 @@
   <button type="submit">Add server</button>
 </form>
 <p>The new server starts stopped. Connect it, then choose a channel to join.</p>
-<p><a href="/channels">Channels</a> / <a href="/unread-channels">Unread channels</a> / <a href="/mentions">Unread mentions</a></p>
+</section>
 <script src="/live.js" defer></script><script src="/channels.js" defer></script>
+<footer aria-label="Account">
+<p>Account: {{user_id}}</p>
 <form method="post" action="/logout"><button type="submit">Sign out</button></form>
+</footer>
 {{> page_close}}

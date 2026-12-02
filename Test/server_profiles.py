@@ -150,7 +150,7 @@ def rename_profile(executable, directory, certificates):
         # Put an offline profile first in sort order, with the same channel spelling on both profiles.
         with closing(connect_archive(archive)) as db, db:
             db.execute("INSERT INTO ServerProfile(userId,serverName,displayName,initialChannel,host,port,encoding,nickname,tls,registrationTimeoutSec,desiredConnection,originalProfile) VALUES(?,'aaa','Offline','#send','localhost',6667,'UTF-8','Other',0,30,0,0)", (owner,))
-            other = seed_channel(db, owner, 'aaa', '#send', 0, None).lastrowid
+            other = seed_channel(db, owner, 'aaa', '#send', 0, None)
             for network in (key, "aaa"):
                 seed_log(db, None, owner, network, '#send', 1, 'Peer', 5, network + ' history', 1, 0)
             read_id = db.execute("SELECT idx FROM Log WHERE message=?", (key + " history",)).fetchone()[0]

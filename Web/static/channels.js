@@ -25,17 +25,19 @@
   const label = server => { const span = node('span', server.label); span.dataset.serverLabel = server.key; return span; };
   const joinForm = (server, channel) => {
     const form = node('form'); form.method = 'post'; form.action = '/join';
+    const group = node('fieldset');
+    group.append(node('legend', channel ? 'Retry ' + channel.name : 'Join a channel')); form.append(group);
     for (const [name, value] of Object.entries({csrf, server: server.key, ...(channel ? {name: channel.name} : {})})) {
-      const input = node('input'); input.type = 'hidden'; input.name = name; input.value = value; form.append(input);
+      const input = node('input'); input.type = 'hidden'; input.name = name; input.value = value; group.append(input);
     }
     if (channel) { form.dataset.joinChannel = channel.id; form.hidden = channel.membership.state !== 'refused'; }
     else {
       const text = node('label', 'Channel '), input = node('input'); input.name = 'name'; input.required = true;
-      input.autocomplete = 'off'; text.append(input); const paragraph = node('p'); paragraph.append(text); form.append(paragraph);
+      input.autocomplete = 'off'; text.append(input); const paragraph = node('p'); paragraph.append(text); group.append(paragraph);
     }
     const text = node('label', 'Channel key (optional) '), key = node('input'); key.type = 'password'; key.name = 'key'; key.autocomplete = 'off';
-    text.append(key); const paragraph = node('p'); paragraph.append(text); form.append(paragraph);
-    const button = node('button', channel ? 'Retry join' : 'Join'); button.type = 'submit'; form.append(button); return form;
+    text.append(key); const paragraph = node('p'); paragraph.append(text); group.append(paragraph);
+    const button = node('button', channel ? 'Retry join' : 'Join'); button.type = 'submit'; group.append(button); return form;
   };
   const serverRow = key => Array.from(serverList?.children || []).find(row => row.dataset.serverKey === key);
   const updateSettings = (row, server) => {

@@ -6,11 +6,16 @@
   <p data-connection-status data-state="{{connection_state}}" role="status">{{connection_status}}</p>
   <p data-connection-diagnostic>{{connection_diagnostic}}</p>
   <form method="post" action="/server/rename">
+    <fieldset>
+    <legend>Server name</legend>
     <input type="hidden" name="server" value="{{server_key}}">
     <input type="hidden" name="csrf" value="{{csrf}}">
     <p><label>Display name <input name="display_name" value="{{display_name}}" required></label></p>
     <button type="submit">Save name</button>
+    </fieldset>
   </form>
+  <fieldset>
+  <legend>Connection controls</legend>
   <form method="post" action="/server/connect">
     <input type="hidden" name="server" value="{{server_key}}">
     <input type="hidden" name="csrf" value="{{csrf}}">
@@ -27,7 +32,8 @@
     <input type="hidden" name="retry_token" value="{{retry_token}}">
     <button type="submit">Retry</button>
   </form>
-  <form method="post" action="/server/edit">
+  </fieldset>
+  <form method="post" action="/server/edit" aria-label="Edit server connection">
     <input type="hidden" name="server" value="{{server_key}}">
     <input type="hidden" name="original_host" value="{{host}}">
     <input type="hidden" name="original_port" value="{{port}}">
