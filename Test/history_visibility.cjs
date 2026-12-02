@@ -23,12 +23,20 @@ async function visibilityCases(page, fixture) {
     });
     assert.ok(geometry.rowBottom > geometry.clipBottom+10 && geometry.rowBottom < geometry.screenBottom, JSON.stringify(geometry));
     let count=(await reads(page)).length;
+    const clippedPosition = await log.evaluate(node => node.scrollTop);
     await fixture('messages','ancestor-clipped incoming'); await arrived('ancestor-clipped incoming');
     await settle(page); assert.equal((await reads(page)).length,count,'Ancestor-clipped last row was acknowledged');
-    // Move only the ancestor: no log scroll, resize or application event may be needed.
+    assert.equal(await log.evaluate(node => node.scrollTop),clippedPosition,'Clipped history auto-followed hidden arrivals');
+    await expect(page.locator('#new-messages')).toHaveText('New messages (1)');
+    // Explicitly catch up inside the still-clipped log; the indicator must remain until actual visibility.
+    await end(); await settle(page);
+    assert.equal((await reads(page)).length,count);
+    await expect(page.locator('#new-messages')).toHaveText('New messages (1)');
+    // Move only the ancestor to expose the final row; no application event may be needed.
     await content.evaluate(node => { const row=document.querySelector('#history-messages tbody').lastElementChild.getBoundingClientRect(); const bounds=node.getBoundingClientRect(); node.scrollTop+=row.bottom-bounds.top-node.clientTop-node.clientHeight+1; });
     await expect.poll(async () => (await reads(page)).length).toBeGreaterThan(count);
     assert.equal((await reads(page)).at(-1).params.displayed,await lastID(page));
+    await expect(page.locator('#new-messages')).toBeHidden();
     await content.evaluate(node => { delete node.dataset.readTestClipped; node.scrollTop=0; });
     await page.setViewportSize({width:1100,height:800}); await end(); await settle(page);
     const draft=page.locator('#draft'), chooser=page.locator('#nickname-completion');
@@ -67,9 +75,11 @@ async function visibilityCases(page, fixture) {
     await fixture('messages','actions-covered incoming'); await arrived('actions-covered incoming');
     await end(); await settle(page);
     assert.equal((await reads(page)).length,count,'Open Actions menu advanced read');
+    await expect(page.locator('#new-messages')).toHaveText('New messages (1)');
     await menu.locator('summary').click();
     await expect.poll(async () => (await reads(page)).length).toBeGreaterThan(count);
     assert.equal((await reads(page)).at(-1).params.displayed,await lastID(page));
+    await expect(page.locator('#new-messages')).toBeHidden();
     // The actual incoming rows remain present exactly once throughout every covering/dismissal cycle.
     for (const text of ['ancestor-clipped incoming','completion-covered incoming','completion-dismiss incoming','actions-covered incoming']) await arrived(text);
 }

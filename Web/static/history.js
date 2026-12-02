@@ -64,15 +64,11 @@
   const scrollToEnd = () => { log.scrollTop = log.scrollHeight; };
   log.addEventListener('scroll', () => {
     if (earlier) return;
-    following = atLiveEnd();
-    if (displayedBoundary()) { unread = 0; showArrivals(); }
-    queueRead();
+    reassessReading();
   }, {passive: true});
   arrivals.addEventListener('click', () => {
     if (earlier) { window.location.assign(latestUrl); return; }
-    following = true; scrollToEnd();
-    if (displayedBoundary()) { unread = 0; showArrivals(); }
-    queueRead();
+    following = true; scrollToEnd(); reassessReading();
   });
   const exactTarget = () => {
     const id = window.location.hash.slice(1);
@@ -310,10 +306,9 @@
     return Array.from(document.querySelectorAll('dialog[open], #workspace-details[open] .details-content, .member-menu[open] [role="menu"], #nickname-completion:not([hidden])'))
       .some(panel => !panel.hidden && overlaps(panel.getBoundingClientRect(), bounds));
   };
-  const displayedBoundary = () => {
-    if (stopped || readRejected || earlier || !liveCaughtUp || document.visibilityState !== 'visible' ||
-        !following || !atLiveEnd() || logCovered()) return null;
-    // Only acknowledge an actual row displayed inside the log and the visible viewport.
+  // Auto-follow, arrival indicators and read acknowledgements share the same visible end.
+  const visibleBoundary = () => {
+    if (document.visibilityState !== 'visible' || logCovered()) return null;
     const last = table.tBodies[0].lastElementChild;
     if (!last?.dataset.archiveId) return null;
     const bounds = last.getBoundingClientRect(), viewport = visibleLog();
@@ -321,6 +316,8 @@
       bounds.bottom > viewport.top && bounds.top < viewport.bottom && bounds.bottom <= viewport.bottom + 1 &&
       bounds.right > viewport.left && bounds.left < viewport.right ? last.dataset.archiveId : null;
   };
+  const displayedBoundary = () => stopped || readRejected || earlier || !liveCaughtUp ||
+    !following || !atLiveEnd() ? null : visibleBoundary();
   const queueRead = (delay = 0) => {
     if (stopped || readRejected || reading) return;
     clearTimeout(readTimer);
@@ -329,14 +326,22 @@
       readFrame = requestAnimationFrame(() => { readFrame = null; acknowledgeDisplayed(); });
     }, delay);
   };
+  const reassessReading = () => {
+    following = !earlier && atLiveEnd();
+    queueRead();
+  };
   const acknowledgeDisplayed = async () => {
     const displayed = displayedBoundary();
-    if (reading || !displayed || compareIds(displayed, confirmedRead) <= 0) return;
+    if (reading || !displayed) return;
+    if (compareIds(displayed, confirmedRead) <= 0) { unread = 0; showArrivals(); return; }
     reading = true;
     let retryDelay = 0;
     const readEpoch = window.SudaLive.epoch;
     try {
-      const result = await window.SudaLive.request('conversation.read', {server: form.dataset.server, conversation, displayed});
+      const pendingRead = window.SudaLive.request('conversation.read', {server: form.dataset.server, conversation, displayed});
+      // Capture/send while the row is visible, before removing the badge changes the log's height.
+      unread = 0; showArrivals();
+      const result = await pendingRead;
       if (stopped || readEpoch !== window.SudaLive.epoch || result.epoch !== readEpoch) return;
       if (result.server !== form.dataset.server || result.conversation !== conversation || compareIds(result.read_position, displayed) < 0)
         throw new Error('Reading progress was not confirmed.');
@@ -349,7 +354,7 @@
     } finally {
       reading = false;
       const next = displayedBoundary();
-      if (next && compareIds(next, confirmedRead) > 0) queueRead(retryDelay);
+      if (next && (unread > 0 || compareIds(next, confirmedRead) > 0)) queueRead(retryDelay);
     }
   };
   const outcomeText = result => {
@@ -730,7 +735,7 @@
         result.generation !== expectedSelection) return;
     const selected = selection !== result.generation;
     selection = result.generation;
-    const followAtApply = following && atLiveEnd() && !logCovered(), position = followAtApply ? null : capturePosition();
+    const followAtApply = following && atLiveEnd() && !!visibleBoundary(), position = followAtApply ? null : capturePosition();
     const state = result.state;
     conversationEpoch = result.position.epoch; transportLost = false;
     membershipState = kind === 'channel' ? state.membership : null;
@@ -789,11 +794,12 @@
         feedback_pending: attempt.state === 'awaiting_feedback', detail: attempt.error});
     conversationPosition = {...result.position};
     cursor = result.position.message; table.dataset.cursor = cursor; liveCaughtUp = !result.more;
-    if (followAtApply) { following = true; unread = 0; scrollToEnd(); }
-    else {
-      unread += arrived;
-      restorePosition(position);
-    }
+    unread += arrived;
+    if (followAtApply) { following = true; scrollToEnd(); }
+    else restorePosition(position);
+    // Avoid adding a badge while following a genuinely visible end. Existing badges
+    // stay in layout until the read preflight has captured that same visible row.
+    if (followAtApply && visibleBoundary() && arrivals.hidden) unread = 0;
     showArrivals(); queueRead(); updateSend();
     if (selected) lookupPending();
     if (recovering) { recoveredIncoming += arrived; recovering = result.more; }
@@ -817,23 +823,23 @@
     conversationPosition || {server: form.dataset.server, conversation, epoch: 'https', message: cursor, submission: sendRevision, gap: collectionCursor, send: '0'});
   subscribeConversation();
   window.addEventListener('online', () => queueRead());
-  window.addEventListener('resize', () => { if (following && !earlier && !logCovered()) scrollToEnd(); queueRead(); });
-  document.addEventListener('visibilitychange', () => queueRead());
-  const readLayout = new ResizeObserver(() => { if (following && !earlier && !logCovered()) scrollToEnd(); queueRead(); });
+  const resizedReading = () => {
+    if (following && !earlier && visibleBoundary()) scrollToEnd();
+    reassessReading();
+  };
+  window.addEventListener('resize', resizedReading);
+  document.addEventListener('visibilitychange', reassessReading);
+  const readLayout = new ResizeObserver(resizedReading);
   readLayout.observe(log);
   readLayout.observe(table);
-  document.addEventListener('sudagureum:visibility', () => {
-    following = !earlier && atLiveEnd();
-    if (displayedBoundary()) { unread = 0; showArrivals(); }
-    queueRead();
-  });
+  document.addEventListener('sudagureum:visibility', reassessReading);
   // Scroll does not bubble. Capture movement of the viewport and containing scrollers.
   document.addEventListener('scroll', event => {
-    if (event.target === document || event.target instanceof Element && event.target.contains(log)) queueRead();
+    if (event.target === document || event.target instanceof Element && event.target.contains(log)) reassessReading();
   }, {capture: true, passive: true});
-  window.visualViewport?.addEventListener('scroll', () => queueRead(), {passive: true});
-  window.visualViewport?.addEventListener('resize', () => queueRead(), {passive: true});
-  document.addEventListener('toggle', () => queueRead(), true);
+  window.visualViewport?.addEventListener('scroll', reassessReading, {passive: true});
+  window.visualViewport?.addEventListener('resize', resizedReading, {passive: true});
+  document.addEventListener('toggle', reassessReading, true);
   queueRead();
   if (pending && pending.conversation !== conversation) showDestination(pending);
   if (pending) show(unknown + '. Checking the saved result…');
