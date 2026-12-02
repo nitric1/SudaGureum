@@ -1688,7 +1688,11 @@
     if (role === null) old.removeAttribute('role'); else old.setAttribute('role', role);
     backdrop.hidden = true; delete document.body.dataset.historyCovered;
     layout(); restore(saved);
-    if (returnFocus) { if (!focus(target)) fallbackFocus(); }
+    if (returnFocus) {
+      if (!focus(target)) fallbackFocus();
+      // Return to the opener's visible screen area after a zoomed viewport was panned.
+      document.activeElement?.scrollIntoView({block: 'nearest', inline: 'nearest'});
+    }
     notify();
   }
   function openDrawer(panel, trigger) {

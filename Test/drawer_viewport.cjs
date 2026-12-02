@@ -69,29 +69,54 @@ async function viewportCases(page) {
         await cdp.send('Emulation.setPageScaleFactor',{pageScaleFactor:1});
         await page.setViewportSize({width:390,height:844});await page.keyboard.press('Escape');await expect(trigger).toBeFocused();
     }
-    // Pan Chrome's actual visual viewport; no browser metric is replaced or mocked.
-    await page.locator('#workspace-nav-toggle').evaluate(node=>node.focus({preventScroll:true}));
-    await cdp.send('Emulation.setPageScaleFactor',{pageScaleFactor:2});
-    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:360,y:780,id:0}]});
-    for(let i=1;i<=12;i++) {
-        await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:360-i*15,y:780-i*25,id:0}]});
-        await page.waitForTimeout(20);
+    // Preserve actual zoom while dismissing both opposing drawers after a genuine viewport pan.
+    for(const kind of ['navigation','roster']) for(const dismissal of ['backdrop','Escape']) {
+        const trigger=page.locator(kind==='navigation'?'#workspace-nav-toggle':'#workspace-members-toggle');
+        await trigger.evaluate(node=>node.focus({preventScroll:true}));
+        await cdp.send('Emulation.setPageScaleFactor',{pageScaleFactor:2});
+        await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:360,y:780,id:0}]});
+        for(let i=1;i<=12;i++) {
+            await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:360-i*15,y:780-i*25,id:0}]});
+            await page.waitForTimeout(20);
+        }
+        await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+        await expect.poll(()=>page.evaluate(()=>visualViewport.offsetTop)).toBeGreaterThan(0);
+        await expect.poll(()=>page.evaluate(()=>visualViewport.offsetLeft)).toBeGreaterThan(0);
+        const pannedLog=await log.evaluate(node=>node.scrollTop);
+        await page.keyboard.press('Enter');
+        for(let i=0;i<25;i++) {await visibleFocus(page,records,kind+' panned '+dismissal+' next '+i);await page.keyboard.press('Tab');}
+        await page.keyboard.press('Shift+Tab');await visibleFocus(page,records,kind+' panned previous');
+        if(process.env.SUDA_TEST_ARTIFACTS) {
+            fs.mkdirSync(process.env.SUDA_TEST_ARTIFACTS,{recursive:true});
+            await page.screenshot({path:path.join(process.env.SUDA_TEST_ARTIFACTS,kind+'-'+dismissal+'-zoomed-open.png')});
+        }
+        if(dismissal==='backdrop') {
+            const point=await page.evaluate(kind=>{
+                const r=document.querySelector('.workspace-drawer-open').getBoundingClientRect(),v=visualViewport;
+                const left=kind==='navigation'?r.right:v.offsetLeft,right=kind==='navigation'?v.offsetLeft+v.width:r.left;
+                return {gap:right-left,x:(left+right)/2-v.offsetLeft,y:v.height/2};
+            },kind);
+            assert.ok(point.gap>=31,'Zoom must retain a clickable backdrop strip: '+JSON.stringify(point));
+            await page.mouse.click(point.x,point.y);
+        } else await page.keyboard.press('Escape');
+        await expect(page.locator('#workspace-'+kind)).toBeHidden();await expect(trigger).toBeFocused();
+        await expect.poll(async()=>{const g=await geometry(page),r=g.target,a=g.area;
+            return r.top>=a.top-1&&r.bottom<=a.bottom+1&&r.left>=a.left-1&&r.right<=a.right+1;
+        },{message:kind+' opener must be visible without resetting zoom'}).toBe(true);
+        const restored=await geometry(page);records.push({label:kind+' '+dismissal+' restored opener',...restored});
+        assert.equal(restored.view.scale,2,'Dismissal changed user zoom');
+        if(process.env.SUDA_TEST_ARTIFACTS)
+            await page.screenshot({path:path.join(process.env.SUDA_TEST_ARTIFACTS,kind+'-'+dismissal+'-zoomed-opener.png')});
+        assert.equal(await log.evaluate(node=>node.scrollTop),pannedLog,'Zoom dismissal moved main history');
+        assert.equal(pannedLog,before,'Panning/drawer focus moved the saved log passage');
     }
-    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
-    await expect.poll(()=>page.evaluate(()=>visualViewport.offsetTop)).toBeGreaterThan(0);
-    await expect.poll(()=>page.evaluate(()=>visualViewport.offsetLeft)).toBeGreaterThan(0);
-    const pannedLog=await log.evaluate(node=>node.scrollTop);
-    await page.keyboard.press('Enter');
-    for(let i=0;i<25;i++) {await visibleFocus(page,records,'panned next '+i);await page.keyboard.press('Tab');}
-    await page.keyboard.press('Shift+Tab');await visibleFocus(page,records,'panned previous');
     const artifacts=process.env.SUDA_TEST_ARTIFACTS;
     if(artifacts) {
         fs.mkdirSync(artifacts,{recursive:true});
         await page.screenshot({path:path.join(artifacts,'drawer-visual-viewport.png')});
         fs.writeFileSync(path.join(artifacts,'drawer-visual-viewport.json'),JSON.stringify(records,null,2));
     }
-    assert.equal(await log.evaluate(node=>node.scrollTop),pannedLog,'Offset drawer focus moved main history');
-    await page.keyboard.press('Escape');await cdp.send('Emulation.setPageScaleFactor',{pageScaleFactor:1});
+    await cdp.send('Emulation.setPageScaleFactor',{pageScaleFactor:1});
     await cdp.detach();
     return records;
 }
@@ -107,6 +132,6 @@ if(require.main===module) {
         await expect.poll(()=>page.locator('#workspace-catalog a').count()).toBeGreaterThan(60);
         const records=await viewportCases(page);assert.deepEqual(errors,[]);
         assert.equal(await page.evaluate(()=>window.socketProbe.connections.filter(s=>s.readyState===WebSocket.OPEN).length),1);
-        console.log('PASS: actual Chrome scale2, layout844/visual422, long nav/roster next/back/wrap, nested Escape, resize and nonzero offsets; '+records.length+' visible focus checks');
+        console.log('PASS: actual Chrome scale2, layout844/visual422, long nav/roster next/back/wrap, nested Escape, resize, nonzero offsets and zoom-preserving backdrop/Escape dismissal; '+records.length+' visible focus checks');
     }finally{await browser.close();}})().catch(e=>{console.error(e);process.exitCode=1;});
 }
