@@ -1542,6 +1542,9 @@
   const log = document.getElementById('history-log');
   const form = document.getElementById('composer');
   if (!root || !navigation || !header || !log || !form || !('inert' in HTMLElement.prototype)) return;
+  const membersStatus = document.getElementById('members-status');
+  const membersStatusHome = membersStatus?.parentElement;
+  const membersStatusNext = membersStatus?.nextElementSibling;
   const small = matchMedia('(max-width:760px)');
   const button = (id, label, target) => {
     const node = document.createElement('button');
@@ -1677,6 +1680,13 @@
     navigation.hidden = small.matches && drawer !== navigation;
     if (roster) roster.hidden = !hasRoster || (small.matches ? drawer !== roster : !desktopMembers);
     root.classList.toggle('workspace-no-roster', !roster || roster.hidden || small.matches);
+    if (membersStatus) {
+      // Keep one live region visible while the unavailable/collapsed panel cannot show it.
+      const contextual = roster.hidden && !window.SudaRoster?.current;
+      const home = contextual ? form.parentElement : membersStatusHome;
+      if (membersStatus.parentElement !== home)
+        home.insertBefore(membersStatus, contextual ? form : membersStatusNext);
+    }
   };
   function closeDrawer(returnFocus = true) {
     if (!drawer) return;
