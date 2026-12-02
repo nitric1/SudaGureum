@@ -1480,3 +1480,174 @@
   for (const name of ['roster', 'roster-stale', 'channel-controls', 'conversation-scope', 'disconnected'])
     document.addEventListener('sudagureum:' + name, refresh);
 })();
+
+// Enhance the server-rendered workspace only when native focus isolation is available.
+(() => {
+  const root = document.getElementById('history-workspace');
+  const navigation = document.getElementById('workspace-navigation');
+  const main = document.getElementById('workspace-main');
+  const header = main?.querySelector('header');
+  const roster = document.getElementById('workspace-roster');
+  const log = document.getElementById('history-log');
+  const form = document.getElementById('composer');
+  if (!root || !navigation || !header || !log || !form || !('inert' in HTMLElement.prototype)) return;
+  const small = matchMedia('(max-width:760px)');
+  const button = (id, label, target) => {
+    const node = document.createElement('button');
+    node.id = id; node.type = 'button'; node.textContent = label;
+    node.setAttribute('aria-label', label);
+    if (target) { node.setAttribute('aria-controls', target.id); node.setAttribute('aria-expanded', 'false'); }
+    return node;
+  };
+  const navToggle = button('workspace-nav-toggle', 'Conversations', navigation);
+  const membersToggle = button('workspace-members-toggle', 'Members', roster);
+  header.prepend(navToggle);
+  if (roster) header.append(membersToggle);
+  const details = document.getElementById('workspace-details');
+  const backdrop = button('workspace-backdrop', 'Close panel');
+  backdrop.tabIndex = -1; backdrop.hidden = true;
+  document.body.append(backdrop);
+  const panels = [navigation, roster].filter(Boolean);
+  for (const panel of panels) {
+    const close = button(panel.id + '-close', panel === navigation ? 'Close conversations' : 'Close members');
+    close.className = 'workspace-drawer-close'; panel.prepend(close);
+    close.addEventListener('click', () => closeDrawer());
+  }
+  let drawer = null, opener = null, position = null, desktopMembers = true;
+  const isolation = new Map();
+  const originalRoles = new Map(panels.map(panel => [panel, panel.getAttribute('role')]));
+  const visible = node => node?.isConnected && !node.closest('[inert], [hidden]') &&
+    node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
+  const focusable = panel => [...panel.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')]
+    .filter(node => !node.disabled && node.tabIndex >= 0 && visible(node));
+  const focus = node => { if (visible(node) && !node.disabled) { node.focus({preventScroll: true}); return document.activeElement === node; } return false; };
+  const fallbackFocus = () => focus(navToggle) || focus(membersToggle) || focus(log);
+  const notify = () => document.dispatchEvent(new CustomEvent('sudagureum:visibility'));
+  const eligible = () => {
+    const source = window.SudaRoster, snapshot = source?.snapshot;
+    return Boolean(roster && source?.current && snapshot?.state === 'ready' && form.dataset.kind === 'channel' &&
+      snapshot.server === form.dataset.server && snapshot.channel === form.elements.conversation.value);
+  };
+  const capture = () => {
+    const edge = log.getBoundingClientRect().top;
+    const row = [...log.querySelectorAll('tbody tr[id]')].find(node => node.getBoundingClientRect().bottom > edge);
+    return {row, offset: row ? row.getBoundingClientRect().top - edge : 0, top: log.scrollTop, left: log.scrollLeft};
+  };
+  const restore = saved => {
+    if (!saved) return;
+    if (saved.row?.isConnected) log.scrollTop += saved.row.getBoundingClientRect().top - log.getBoundingClientRect().top - saved.offset;
+    else log.scrollTop = saved.top;
+    log.scrollLeft = saved.left;
+  };
+  const release = () => { for (const [node, inert] of isolation) node.inert = inert; isolation.clear(); };
+  const isolate = panel => {
+    // Walk the active branch so nested roster markup and all body siblings remain isolated.
+    for (let branch = panel; branch && branch !== document.body; branch = branch.parentElement) {
+      for (const node of branch.parentElement.children) {
+        if (node === branch || node === backdrop || !(node instanceof HTMLElement)) continue;
+        isolation.set(node, node.inert); node.inert = true;
+      }
+    }
+  };
+  const layout = () => {
+    const hasRoster = eligible();
+    navToggle.hidden = !small.matches;
+    navToggle.setAttribute('aria-expanded', String(drawer === navigation));
+    membersToggle.hidden = !hasRoster;
+    membersToggle.setAttribute('aria-expanded', String(hasRoster && (small.matches ? drawer === roster : desktopMembers)));
+    navigation.hidden = small.matches && drawer !== navigation;
+    if (roster) roster.hidden = !hasRoster || (small.matches ? drawer !== roster : !desktopMembers);
+    root.classList.toggle('workspace-no-roster', !roster || roster.hidden || small.matches);
+  };
+  function closeDrawer(returnFocus = true) {
+    if (!drawer) return;
+    const old = drawer, target = opener, saved = position;
+    drawer = opener = position = null;
+    release();
+    old.classList.remove('workspace-drawer-open'); old.removeAttribute('aria-modal');
+    const role = originalRoles.get(old);
+    if (role === null) old.removeAttribute('role'); else old.setAttribute('role', role);
+    backdrop.hidden = true; delete document.body.dataset.historyCovered;
+    layout(); restore(saved);
+    if (returnFocus) { if (!focus(target)) fallbackFocus(); }
+    notify();
+  }
+  function openDrawer(panel, trigger) {
+    if (!small.matches || panel === roster && !eligible()) return;
+    if (drawer === panel) { closeDrawer(); return; }
+    closeDrawer(false);
+    // Details and completion keep their native behavior with the drawers closed.
+    if (details) details.open = false;
+    if (document.getElementById('nickname-completion')?.hidden === false)
+      document.getElementById('draft').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+    position = capture(); drawer = panel; opener = trigger;
+    document.body.dataset.historyCovered = 'true';
+    panel.classList.add('workspace-drawer-open'); panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-modal', 'true');
+    backdrop.hidden = false; layout(); isolate(panel);
+    focus(focusable(panel)[0]) || focus(panel); notify();
+  }
+  navToggle.addEventListener('click', () => openDrawer(navigation, navToggle));
+  membersToggle.addEventListener('click', () => {
+    if (small.matches) openDrawer(roster, membersToggle);
+    else {
+      const saved = capture(); desktopMembers = !desktopMembers;
+      layout(); restore(saved); notify();
+    }
+  });
+  backdrop.addEventListener('click', () => closeDrawer());
+  document.addEventListener('keydown', event => {
+    if (document.querySelector('dialog:modal')) return;
+    if (!drawer) {
+      if (event.key === 'Escape' && details?.open) {
+        event.preventDefault(); details.open = false; focus(details.querySelector('summary')); notify();
+      }
+      return;
+    }
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeDrawer(); }
+    else if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      const items = focusable(drawer), first = items[0], last = items.at(-1);
+      if (!items.length) { event.preventDefault(); focus(drawer); }
+      else if (event.shiftKey && (document.activeElement === first || !drawer.contains(document.activeElement))) {
+        event.preventDefault(); focus(last);
+      } else if (!event.shiftKey && (document.activeElement === last || !drawer.contains(document.activeElement))) {
+        event.preventDefault(); focus(first);
+      }
+    }
+  }, true);
+  document.addEventListener('pointerdown', event => {
+    if (!drawer && details?.open && !details.contains(event.target) && !document.querySelector('dialog:modal')) {
+      details.open = false; notify();
+    }
+  });
+  document.addEventListener('focusin', event => {
+    if (drawer && !drawer.contains(event.target) && !document.querySelector('dialog:modal')) focus(focusable(drawer)[0]) || focus(drawer);
+  });
+  for (const panel of panels) {
+    panel.tabIndex = -1;
+    // Follow actual links with their original href; never substitute local selection.
+    panel.addEventListener('click', event => { if (drawer === panel && event.target.closest('a[href]')) closeDrawer(); });
+  }
+  const refresh = () => {
+    const active = document.activeElement;
+    if (drawer === roster && !eligible()) closeDrawer();
+    layout();
+    if (active && !visible(active) && (active === membersToggle || roster?.contains(active))) fallbackFocus();
+    notify();
+  };
+  for (const name of ['roster', 'roster-stale', 'conversation-scope', 'disconnected', 'resume', 'transport'])
+    document.addEventListener('sudagureum:' + name, refresh);
+  small.addEventListener('change', () => {
+    const active = document.activeElement;
+    closeDrawer(); layout();
+    if (active && !visible(active)) fallbackFocus();
+    notify();
+  });
+  const resized = () => {
+    // Visual viewport changes (including the keyboard) retain the current drawer and focus.
+    if (drawer && !visible(document.activeElement)) focus(focusable(drawer)[0]) || focus(drawer);
+    notify();
+  };
+  window.addEventListener('resize', resized);
+  window.visualViewport?.addEventListener('resize', resized);
+  document.body.dataset.workspaceEnhanced = 'true'; layout(); notify();
+})();

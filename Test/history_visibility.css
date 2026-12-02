@@ -1,4 +1,4 @@
 /* Test-only geometry: a containing scroller can clip an otherwise visible log. */
-.workspace-content[data-read-test-clipped] { height:180px; max-height:180px; flex:none; overflow:auto; }
-.workspace-content[data-read-test-clipped] .workspace-chat { height:400px; min-height:400px; flex:none; width:100%; }
+#history-workspace .workspace-content[data-read-test-clipped] { height:180px; max-height:180px; flex:none; overflow:auto; }
+#history-workspace .workspace-content[data-read-test-clipped] .workspace-chat { height:400px; min-height:400px; flex:none; width:100%; }
 .member-menu[data-read-test-menu] [role=menu] { position:fixed; top:150px; left:200px; right:auto; width:180px; }
