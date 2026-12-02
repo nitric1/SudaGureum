@@ -1,6 +1,6 @@
 # SudaGureum 0.10 implementation plan
 
-**Draft for review.** Deliver the [product requirements W1–W6](product-plan-0.10.md) as a replaceable 0.9 web resource directory. The [approved prototype](design-0.10.html) is the visual reference only. Its room fixtures, preview controls, local send echo and typing timers have no production counterpart.
+Deliver the [approved product requirements W1-W6](product-plan-0.10.md) as a replaceable 0.9 web resource directory. The [approved prototype](design-0.10.html) is the visual reference only. Its room fixtures, preview controls, local send echo and typing timers have no production counterpart.
 
 ## Integration contract
 
@@ -67,4 +67,4 @@ Update presentation-dependent locators and window-scroll probes to exercise the 
 
 For the compatibility check, start the same binary first with the original `Web` root, then restart with the candidate root against the same populated disposable 0.9 archive. Reopen a bookmarked message, sign in, read and send, and run `python -B Test/account_wss.py $service` and `python -B Test/read_wss.py $service` for independent-client regression. Verify one existing authenticated socket per live page, no new operation or idle polling, no typing traffic or UI, and no schema migration. Roll back by stopping the fixture service, restoring the original web root and restarting the same binary.
 
-**Review boundary.** The two plans await user approval. Implementation, stage checks and served-page visual review follow that approval. Features needing service, database, API or new IRCv3 support belong to a later release.
+Features needing service, database, API or new IRCv3 support belong to a later release.

@@ -1,6 +1,6 @@
 # SudaGureum 0.10 product plan
 
-**Draft for review.** Turn the built-in history page into a compact IRC workspace for reading and replying across servers. The [approved design](design-0.10.html) sets the layout, density, mobile behavior and composer warning placement. The deliverable is a replacement `Web` directory for the deployed 0.9 service.
+Turn the built-in history page into a compact IRC workspace for reading and replying across servers. The [approved design](design-0.10.html) sets the layout, density, mobile behavior and composer warning placement. The deliverable is a replacement `Web` directory for the deployed 0.9 service.
 
 ## Browser requirements and acceptance
 
@@ -25,4 +25,4 @@ The rich workspace applies to the authenticated history response at `/history` a
 
 The 0.9 executable, database, configuration format, HTTPS routes, security headers, authenticated socket and [conversation API](conversation-api.md) remain compatible. All new IRCv3 behavior and all features requiring a new or changed API are deferred to a later release. Typing indicators exist only in the design document. Production pages omit typing activity, controls, preferences, simulation and transmission.
 
-The visual design is approved. Product scope and the [implementation and validation sequence](implementation-plan-0.10.md) are submitted for approval before implementation. Acceptance is measured on pages served by the unchanged binary.
+The visual design, product scope and [implementation and validation sequence](implementation-plan-0.10.md) are approved. Acceptance is measured on pages served by the unchanged binary.
