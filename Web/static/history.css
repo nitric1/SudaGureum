@@ -124,7 +124,7 @@ tr:target { outline:2px solid #aa7419; outline-offset:-2px; background:#f3eacb; 
   .workspace-header { flex:none; flex-wrap:nowrap; gap:5px; height:40px; min-height:40px; max-height:40px; padding:2px 4px; }
   .workspace-title { flex:0 1 auto; min-width:0; font-size:13px; }
   .workspace-context { padding-left:5px; font-size:12px; }
-  .workspace-server-context, .workspace-control-label { display:none; }
+  .workspace-server-context:not(.workspace-peer-server), .workspace-control-label, .workspace-peer-caption { display:none; }
   .workspace-header .workspace-toolbar-control { width:32px; min-width:32px; min-height:34px; padding:2px 4px; }
   #workspace-details > summary.workspace-toolbar-control { min-height:34px; padding:2px 4px; }
   .workspace-header .workspace-toolbar-control:focus-visible { outline-offset:-2px; }

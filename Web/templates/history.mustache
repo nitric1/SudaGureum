@@ -12,7 +12,7 @@
 {{#conversation}}
     <header class="workspace-header">
       <h2 class="workspace-title" title="{{conversation_target}}">{{conversation_target}}</h2>
-      <p class="workspace-context"><span class="workspace-server-context">{{> server_label}} · </span>{{#is_peer}}Private conversation{{/is_peer}}{{#is_channel}}<span id="workspace-topic" title="{{topic_status}}">{{#has_topic}}{{topic_text}}{{/has_topic}}{{^has_topic}}{{topic_status}}{{/has_topic}}</span>{{/is_channel}}</p>
+      <p class="workspace-context"><span class="workspace-server-context{{#is_peer}} workspace-peer-server{{/is_peer}}">{{> server_label}}{{#is_channel}} · {{/is_channel}}</span>{{#is_peer}}<span class="workspace-peer-caption"> · Private conversation</span>{{/is_peer}}{{#is_channel}}<span id="workspace-topic" title="{{topic_status}}">{{#has_topic}}{{topic_text}}{{/has_topic}}{{^has_topic}}{{topic_status}}{{/has_topic}}</span>{{/is_channel}}</p>
       <details id="workspace-details">
         <summary class="workspace-toolbar-control" aria-label="Details" title="Conversation details"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9.5v4m0-7v.3"/></svg><span class="workspace-control-label">Details</span></summary>
         <div class="details-content">
