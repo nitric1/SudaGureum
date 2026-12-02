@@ -178,6 +178,7 @@
   function updateComposer() {
     const room = rooms[current];
     const warnings = [];
+    if (connection === "connecting") warnings.push("Connecting to Libera.Chat…");
     if (connection === "disconnected") warnings.push("Disconnected from Libera.Chat.");
     if (room.left) warnings.push("You left #" + current + ". Rejoin to send messages.");
     const blocked = connection !== "connected" || Boolean(room.left);
