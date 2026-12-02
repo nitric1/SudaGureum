@@ -300,8 +300,6 @@
   };
   $("#typing-preview").onclick = () => {
     $("dialog").close();
-    if (small.matches) openDrawer($("#members"),$("#members-toggle"));
-    else { showMembers = true; panels(); }
     previewTyping();
   };
   selectRoom("observatory");
