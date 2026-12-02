@@ -22,6 +22,7 @@ async function fixture() {
   const ids = new Map(['member-whois', 'members-list', 'whois-status', 'whois-details'].map(id => [id, new Node('', id)]));
   const form = new Node(), row = new Node(), button = new Node();
   row.className = 'member-row'; row.dataset.member = 'original'; button.className = 'member-whois'; row.append(button); ids.get('members-list').append(row);
+  ids.get('members-list').querySelectorAll = () => [button];
   document.getElementById = id => ids.get(id) || null;
   document.querySelectorAll = selector => selector === 'form[action="/logout"]' ? [form] : [];
   document.createElement = tag => new Node(tag);
@@ -29,6 +30,7 @@ async function fixture() {
   const requests = [], timers = new Map(); let now = 0, timerSerial = 0;
   window.SudaRoster = {current: true, snapshot: {server: 'server', channel: '2', generation: 'view', membership: '11',
     mapping_generation: '0', availability_generation: '4', state: 'ready', members: [{nickname: 'Peer', member: 'original'}]}};
+  window.SudaChannelControls = {binding: {server:'server',channel:'2',generation:'view',join:'current-join'}};
   window.SudaLive = {request: (op, params) => new Promise((resolve, reject) => requests.push({op, params, resolve, reject}))};
   for (const name of ['localStorage', 'sessionStorage', 'indexedDB'])
     Object.defineProperty(window, name, {get() { throw new Error('Private UI touched storage'); }});

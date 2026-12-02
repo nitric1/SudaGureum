@@ -5,7 +5,8 @@ const web=process.env.SUDA_READINESS_WEB||path.join(__dirname,'../Web');
 class Element {
  constructor(){this.dataset={};this.children=[];this.events={};this.value='';this.textContent='';this.hidden=false;this.disabled=false;this.scrollHeight=20;this.scrollTop=0;this.clientHeight=20;this.clientWidth=1000;this.clientTop=0;this.clientLeft=0;}
  addEventListener(name,fn){(this.events[name]||=[]).push(fn);}
- async fire(name){for(const fn of this.events[name]||[])await fn({preventDefault(){}});}
+ async fire(name,event={}){for(const fn of this.events[name]||[])await fn({preventDefault(){},...event});}
+ contains(node){return node===this||this.children.some(child=>child.contains?.(node));}
  querySelectorAll(){return [];}querySelector(){return new Element();}closest(){return null;}
  append(...nodes){this.children.push(...nodes);}prepend(...nodes){this.children.unshift(...nodes);}replaceChildren(...nodes){this.children=nodes;}
  getBoundingClientRect(){return {top:0,bottom:20,left:0,right:1000};}get cells(){return this.children;}
@@ -68,7 +69,16 @@ async function fixture(kind,{earlier=false,pending=false}={}){
   assert.equal(nodes.get('draft').disabled,false,label+': draft must remain editable');
  }
  const flush=async()=>{for(let pass=0;pass<4;++pass){for(const [id,timer]of [...timers])if(timer.delay===0){timers.delete(id);timer.fn();}await tick();}};
- return {nodes,window,socket,sockets,account,opens,deliver,input,sentMutations,blocked,form,server,conversation,flush};
+ const attachWhois=()=>{
+  for(const id of ['members-list','member-whois','whois-status','whois-details'])nodes.set(id,new Element());
+  const list=nodes.get('members-list'),button=new Element(),row=new Element();row.dataset.member='current-member';row.append(button);list.append(row);
+  button.closest=selector=>selector==='.member-whois'?button:selector==='.member-row'?row:null;
+  list.querySelectorAll=selector=>selector==='.member-whois'?[button]:[];
+  document.createDocumentFragment=()=>new Element();
+  vm.runInNewContext(history.slice(history.indexOf('// WHOIS belongs only'),history.indexOf('// Topic editing uses')),context);
+  return {button,click:()=>list.fire('click',{target:button}),refresh:()=>document.dispatchEvent({type:'sudagureum:roster'}),details:nodes.get('whois-details')};
+ };
+ return {nodes,window,socket,sockets,account,opens,deliver,input,sentMutations,blocked,form,server,conversation,flush,attachWhois};
 }
 (async()=>{
  let cases=0;
@@ -147,6 +157,29 @@ async function fixture(kind,{earlier=false,pending=false}={}){
   f.deliver(fresh,{join:newJoin,send:'6',snapshot:false});await f.input('replacement still usable');assert.equal(f.nodes.get('send').disabled,false);
   assert.equal(f.opens().length,2,'Token fencing caused subscription churn');assert.equal(f.sockets.length,1);
   cases++;
+ }
+ // WHOIS is independent of command/submission busy state, but never of the current JOIN binding.
+ {
+  const f=await fixture('channel'),old=f.opens()[0];f.account('connected');f.deliver(old,{join:'retired-whois-join',send:'1'});
+  const ui=f.attachWhois();f.account('waiting_to_retry');const fresh=f.opens().at(-1);f.account('connected');f.deliver(fresh,{join:'retired-whois-join',send:'2'});
+  const member={server:f.server,channel:f.conversation,generation:fresh.params.generation,membership:'9007199254741023',mapping_generation:'0',availability_generation:'1',member:'current-member',nickname:'Peer'};
+  f.window.SudaRoster={current:true,snapshot:{...member,state:'ready',members:[member]}};ui.refresh();
+  assert.equal(ui.button.disabled,true,'Ready-looking retired JOIN roster enabled WHOIS');
+  await ui.click();assert.equal(f.socket.sent.filter(request=>request.op==='members.whois').length,0,'Defensive WHOIS handler dispatched from a retired JOIN');
+  f.deliver(fresh,{join:'genuine-whois-join',send:'3',snapshot:false});assert.equal(ui.button.disabled,false,'Genuine new JOIN did not restore WHOIS');
+  const replyWhois=async()=>{
+   const clicked=ui.click();await tick();const request=f.socket.sent.at(-1);assert.equal(request.op,'members.whois');
+   assert.equal(request.params.membership,'9007199254741023');
+   f.socket.reply({type:'result',id:request.id,data:{...request.params,whois:{nickname:'Peer',username:'private-current-result'}}});await clicked;
+   assert.ok(ui.details.children[0].children.some(node=>node.textContent==='private-current-result'));
+  };
+  const control=f.window.SudaChannelControls.request('channel.invite',{nickname:'Peer'});await tick();const invite=f.socket.sent.at(-1);
+  assert.equal(ui.button.disabled,false,'Moderation busy state disabled eligible WHOIS');await replyWhois();
+  f.socket.reply({type:'result',id:invite.id,data:{...invite.params,state:'confirmed'}});await control;
+  await f.input('ordinary pending');const sending=f.nodes.get('composer').fire('submit');await tick();const submitted=f.socket.sent.at(-1);assert.equal(submitted.op,'submission.send');
+  assert.equal(ui.button.disabled,false,'Pending ordinary submission disabled eligible WHOIS');await replyWhois();
+  f.socket.reply({type:'result',id:submitted.id,data:{...submitted.params,state:'sent',archive_id:null,detail:''}});await sending;
+  assert.equal(f.socket.sent.filter(request=>request.op==='members.whois').length,2,'WHOIS was retried or lost an explicit current action');cases++;
  }
  for(const kind of ['channel','peer'])for(const earlier of [false,true]){
   const f=await fixture(kind,{earlier,pending:true}),old=f.opens()[0];

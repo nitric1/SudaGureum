@@ -1161,6 +1161,14 @@
   const panel = document.getElementById('member-whois'), list = document.getElementById('members-list');
   if (!panel || !list) return;
   const status = document.getElementById('whois-status'), details = document.getElementById('whois-details');
+  const current = () => {
+    const roster = window.SudaRoster, binding = window.SudaChannelControls?.binding;
+    return roster?.current && binding &&
+      ['server', 'channel', 'generation'].every(key => roster.snapshot?.[key] === binding[key]);
+  };
+  const updateButtons = () => {
+    for (const button of list.querySelectorAll('.member-whois')) button.disabled = !current();
+  };
   // Keep one bounded output at the roster's visible edge, without taking focus from Actions.
   const reveal = (member = selected?.member) => {
     const scroller = document.getElementById('workspace-roster');
@@ -1199,7 +1207,7 @@
     // A complete older snapshot may remain visible while S1 fetches a newer one.
     // Keep the selection/details, but never apply a new private reply until that
     // refresh confirms the same token in the same scope.
-    if (!window.SudaRoster.current || !deferred) { if (window.SudaRoster.current) reveal(); return; }
+    if (!current() || !deferred) { if (current()) reveal(); return; }
     if (deferred.error) status.textContent = messages[deferred.error] || 'The lookup could not be completed.';
     else {
       const identity = deferred.data.whois;
@@ -1221,7 +1229,7 @@
     const row = button.closest('.member-row'), roster = window.SudaRoster?.snapshot;
     // A click is still a new selection while rows are provisional. Retire the
     // previous action before refusing to issue a replacement network request.
-    if (!window.SudaRoster?.current || !roster) {
+    if (!current() || !roster) {
       if (selected && row.dataset.member !== selected.member) {
         clear(); panel.hidden = false; status.textContent = 'Members are updating. Select the member again when ready.'; reveal(row.dataset.member);
       }
@@ -1258,10 +1266,11 @@
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => reveal()).observe(panel);
   window.addEventListener('resize', () => reveal());
   document.addEventListener('sudagureum:visibility', () => reveal());
-  document.addEventListener('sudagureum:roster', () => {
-    if (selected) apply();
+  for (const event of ['roster', 'channel-controls']) document.addEventListener('sudagureum:' + event, () => {
+    updateButtons(); if (selected) apply();
   });
   document.addEventListener('sudagureum:roster-stale', event => {
+    updateButtons();
     if (!selected) return;
     const scope = event.detail || {};
     // A provisional notification is not proof of departure. Real scope changes

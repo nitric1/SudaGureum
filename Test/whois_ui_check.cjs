@@ -16,6 +16,7 @@ const {expect} = require('playwright/test');
         Object.defineProperty(window, name, {get() { throw new Error('WHOIS touched persistent storage'); }});
       window.SudaRoster = {current: true, snapshot: {server: 'server', channel: '1', generation: 'view', membership: '2',
         mapping_generation: '0', members: [{nickname: 'Peer', member: 'original'}]}};
+      window.SudaChannelControls = {binding: {server:'server',channel:'1',generation:'view',join:'current-join'}};
       window.requests = [];
       window.SudaLive = {request: (op, params) => new Promise((resolve, reject) => window.requests.push({op, params, resolve, reject}))};
       document.querySelector('form').addEventListener('submit', event => event.preventDefault());
