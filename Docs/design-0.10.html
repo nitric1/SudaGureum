@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SudaGureum · IRC workspace design preview</title>
+<style>
+  :root { color-scheme: light; --paper:#fcfaf5; --ink:#192e2a; --muted:#5c6961; --pine:#193831; --green:#1c6959; --line:#dbded3; --mono:Consolas,"Courier New",monospace; }
+  * { box-sizing:border-box }
+  body { margin:0; font:15px/1.5 "Segoe UI",system-ui,sans-serif; color:var(--ink); background:var(--paper) }
+  button,input { font:inherit; color:inherit }
+  button { cursor:pointer; border:0; background:none }
+  button:focus-visible, summary:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline:3px solid #c77531; outline-offset:-2px }
+  [hidden] { display:none !important }
+  h1,h2,p { margin:0 }
+  .app { height:100vh; height:100dvh; display:grid; grid-template-columns:238px minmax(0,1fr) }
+  .sidebar { min-height:0; display:flex; flex-direction:column; background:var(--pine); color:#f3f4e9 }
+  .brand { display:flex; align-items:center; gap:12px; padding:22px 20px; border-bottom:1px solid #39534b; font-size:20px; font-weight:650; letter-spacing:-.8px }
+  .mark { display:grid; place-items:center; background:#c6e3a7; color:#234638; width:33px; height:33px; border-radius:8px; font:bold 18px var(--mono); letter-spacing:-2px }
+  .side-scroll { overflow:auto; padding:22px 12px }
+  .eyebrow { font:600 11px/1.4 var(--mono); text-transform:uppercase; letter-spacing:1.3px }
+  .group { margin:24px 10px 8px; color:#b1c8b9 }
+  .server { border:1px solid #4c6559; border-radius:7px; padding:11px 12px; background:#234438 }
+  .server .eyebrow { color:#c0d3c4; font-size:10px }
+  .server strong { display:block; margin-top:4px; font-size:15px }
+  .side-row { display:flex; width:100%; align-items:center; gap:10px; min-height:36px; padding:5px 10px; text-align:left; border-radius:5px; color:#d6e1d8 }
+  .side-row:hover { background:#29493e }
+  .side-row[aria-current=true] { background:#c6e3a7; color:#173a2e; font-weight:650 }
+  .glyph { display:inline-grid; place-items:center; width:18px; font:16px var(--mono) }
+  .count { margin-left:auto; min-width:20px; padding:1px 5px; border-radius:4px; text-align:center; color:#244538; background:#c6d5ba; font:12px/18px var(--mono) }
+  .identity { margin-top:auto; padding:15px 18px; display:flex; align-items:center; gap:10px; border-top:1px solid #39534b }
+  .avatar { display:grid; place-items:center; width:32px; height:32px; border-radius:50%; background:#36564a; color:#d9ead2; font:15px var(--mono) }
+  .identity small { display:block; color:#bbcebf; font-size:11px }
+  .workspace { display:flex; flex-direction:column; min-width:0; min-height:0 }
+  header { display:flex; align-items:center; gap:12px; min-height:78px; padding:12px clamp(14px,2.4vw,36px); background:#f4f4eb; border-bottom:1px solid var(--line) }
+  .path { color:var(--muted); font:11px var(--mono); letter-spacing:.3px }
+  h1 { font-size:clamp(20px,2vw,30px); letter-spacing:-1.3px; line-height:1.25 }
+  .title-symbol { color:var(--green); font-weight:450; margin-right:3px }
+  .head-actions { margin-left:auto; display:flex; gap:7px }
+  .tool { border:1px solid #c7cfc3; padding:6px 10px; border-radius:5px; background:#fafaf4; color:#2e4a3e; font-size:13px }
+  .tool:hover { background:#e9eddf }
+  .main { flex:1; min-height:0; display:grid; grid-template-columns:minmax(0,1fr) 190px }
+  .main.no-members { grid-template-columns:minmax(0,1fr) }
+  .chat { display:flex; flex-direction:column; min-height:0; min-width:0 }
+  .context { padding:12px clamp(14px,2.4vw,36px); border-bottom:1px solid var(--line); color:var(--muted); font-size:13px }
+  .context b { margin-right:9px; color:var(--green); font:600 11px var(--mono); letter-spacing:.6px }
+  .history { overflow:auto; flex:1; min-height:0; padding:18px clamp(12px,2.2vw,32px) }
+  .date-line { display:flex; align-items:center; gap:12px; margin:2px 0 18px; color:var(--muted); font:11px var(--mono) }
+  .date-line::after { content:""; height:1px; flex:1; background:var(--line) }
+  .row { display:grid; grid-template-columns:42px 74px minmax(0,1fr); align-items:baseline; gap:12px; padding:5px 6px; line-height:1.52; border-radius:3px; overflow-wrap:anywhere }
+  .row time { color:var(--muted); font:12px var(--mono) }
+  .nick { font:600 13px var(--mono); text-align:right; color:var(--green) }
+  .row[data-nick=jun] .nick { color:#63518b }
+  .row[data-nick=sol] .nick { color:#995426 }
+  .row[data-nick=orin] .nick { color:#385e8d }
+  .row.mention { background:#f3eacb; box-shadow:inset 3px 0 #aa7419 }
+  .row.action span:last-child { font-style:italic; color:var(--muted) }
+  .composer { padding:12px clamp(12px,2.2vw,32px) 14px; border-top:1px solid var(--line) }
+  .compose { display:flex; align-items:center; gap:8px; border:1px solid #809988; background:#fffdf9; padding:6px; border-radius:7px }
+  .prompt { font:bold 18px var(--mono); color:var(--green); margin-left:6px }
+  input { flex:1; min-width:0; background:transparent; border:none; padding:5px 0 }
+  .send { background:#245b47; border-radius:4px; color:white; padding:7px 14px; font-weight:600; font-size:13px }
+  .meta { margin-top:6px; display:flex; justify-content:space-between; font:11px var(--mono); color:var(--muted) }
+  .roster { background:#f4f4eb; border-left:1px solid var(--line); padding:22px 16px; overflow:auto }
+  .roster h2 { display:flex; align-items:center; gap:8px; font-size:15px; font-weight:650 }
+  .roster h2 span { font:12px var(--mono); color:var(--muted) }
+  .person { padding:5px 2px; font:14px var(--mono) }
+  .role { display:inline-block; text-align:center; width:23px; color:var(--green) }
+  .role-key { color:var(--muted); font:11px/1.6 var(--mono); border-top:1px solid var(--line); padding-top:10px; margin-top:14px }
+  .archive-note { margin-left:auto; font:11px var(--mono); color:#bfd0c1 }
+  .side-row[aria-current=true] .archive-note { color:inherit }
+  .send:disabled { background:#67736b; cursor:default }
+  .foot { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:6px 16px; border-top:1px solid var(--line); background:#e9eddf; color:#3b5145; font:11px var(--mono) }
+  .dot { width:7px; height:7px; background:#357453; border-radius:50% }
+  .foot-end { margin-left:auto }
+  .mobile-nav,.close-drawer,.scrim { display:none }
+  dialog { max-width:min(430px,92vw); border:1px solid var(--line); border-radius:8px; background:var(--paper); padding:22px; color:var(--ink) }
+  dialog::backdrop { background:#152d2780 }
+  dialog h2 { font-size:18px; margin-bottom:10px }
+  dialog p { margin-bottom:15px; color:var(--muted) }
+  @media(max-width:1000px) { .app {grid-template-columns:205px minmax(0,1fr)} .main {grid-template-columns:minmax(0,1fr) 146px} .row {grid-template-columns:39px 55px minmax(0,1fr);gap:8px} }
+  @media(max-width:760px) {
+    .app {display:flex} .workspace {flex:1} .main {display:flex} .chat {flex:1}
+    .sidebar,.roster {display:none; position:fixed; top:0; bottom:0; z-index:3; width:min(280px,84vw)}
+    .sidebar {left:0} .roster {right:0} .sidebar.open {display:flex} .roster.open {display:block}
+    .mobile-nav,.close-drawer {display:inline-block} .close-drawer {margin-left:auto; color:inherit; font-size:18px}
+    .scrim.open {display:block; position:fixed; inset:0; background:#10241e66; z-index:2; width:100%; height:100%}
+    header {min-height:65px; gap:8px; flex-wrap:wrap} .tool {padding:6px 8px} .row {grid-template-columns:37px minmax(0,1fr); gap:2px 8px; padding:6px}
+    .row .nick {text-align:left} .row span:last-child {grid-column:2} .foot {padding:6px 12px} .context {padding:8px 14px}
+  }
+  @media(max-width:380px) { header {padding:8px} .head-actions {gap:3px} }
+</style>
+<div class="app">
+  <aside class="sidebar" id="nav" aria-label="Conversations">
+    <div class="brand"><span class="mark" aria-hidden="true">&gt;_</span>SudaGureum<button class="close-drawer" aria-label="Close conversations">×</button></div>
+    <nav class="side-scroll"><div class="server"><span class="eyebrow">IRC network</span><strong>Libera.Chat</strong></div>
+      <h2 class="eyebrow group">Channels</h2>
+      <button class="side-row" data-target="observatory"><span class="glyph">#</span>observatory</button>
+      <button class="side-row" data-target="workbench"><span class="glyph">#</span>workbench<span class="count" aria-label="3 unread">3</span></button>
+      <button class="side-row" data-target="field-log"><span class="glyph">#</span>field-log <span class="archive-note">Left</span></button>
+      <h2 class="eyebrow group">Private conversations</h2>
+      <button class="side-row" data-target="jun"><span class="glyph">↗</span>jun</button>
+    </nav>
+    <div class="identity"><span class="avatar">m</span><div><strong>mira</strong><small>Your nickname</small></div></div>
+  </aside>
+  <button class="scrim" tabindex="-1" aria-label="Close panel"></button>
+  <main class="workspace">
+    <header><button class="tool mobile-nav" id="nav-toggle" aria-label="Conversations" aria-controls="nav">☰</button>
+      <div><div class="path">Libera.Chat</div><h1 id="title"></h1></div>
+      <div class="head-actions"><button class="tool" id="members-toggle" aria-controls="members">Members</button><button class="tool" id="info" aria-label="Conversation details">Details</button></div>
+    </header>
+    <div class="main"><section class="chat" aria-label="Conversation">
+      <p class="context"><b id="context-label"></b><span id="context-text"></span></p>
+      <div class="history" tabindex="0" aria-label="Conversation history"><div class="date-line">Wed, 02 Dec 2026 · UTC</div><div id="log"></div></div>
+      <form class="composer"><div class="compose"><span class="prompt" aria-hidden="true">›</span><input id="draft" aria-label="Message" autocomplete="off" required><button class="send">Send ↵</button></div>
+        <div class="meta"><span id="destination"></span><span>Enter to send</span></div>
+      </form>
+    </section>
+    <aside class="roster" id="members" aria-label="Channel members"><h2>Members <span id="member-count"></span><button class="close-drawer" aria-label="Close members">×</button></h2><div id="member-list"></div><p class="role-key">@ operator<br>+ voiced</p></aside></div>
+    <footer class="foot"><span class="dot"></span>IRC connected<span aria-hidden="true">·</span><span id="membership"></span><span class="foot-end">Design preview · 0.10</span></footer>
+  </main>
+</div>
+<dialog aria-labelledby="details-title"><h2 id="details-title"></h2><p id="details-copy"></p><form method="dialog"><button class="tool">Close</button></form></dialog>
+<script>
+  const rooms = {
+    observatory: {topic:"Tonight’s skywatch · field notes and telescope setup", members:["@ sol","+ jun","mira","orin","vega"], rows:[
+      ["20:41","sol","Clear sky over the east ridge. How is the new mount tracking?"],
+      ["20:42","jun","First ten minutes look good. I’m keeping an eye on the drift."],
+      ["20:43","orin","The finder scope was a little off after the drive up."],
+      ["20:44","mira","I’ve got the calibration frames from last night."],
+      ["20:45","jun","mira, could you bring up the one with the longer exposure?","mention"],
+      ["20:46","mira","On it. The stars near the edge are the easiest to compare."],
+      ["20:47","sol","adjusts the focus and takes another reading.","action"],
+      ["20:49","orin","That did it. The pair is cleanly separated now."],
+      ["20:51","jun","I’ll put the alignment notes in #workbench."],
+      ["20:52","vega","Clouds are holding off here too. We have another hour."]]},
+    workbench: {topic:"Equipment, repairs and alignment notes", members:["@ jun","mira","orin"], rows:[
+      ["20:48","orin","I tightened the two screws on the finder bracket."],["20:50","mira","The mount is tracking smoothly now."],["20:51","jun","Alignment notes from the east ridge are ready."]]},
+    "field-log": {left:true, rows:[["17:12","mira","Last readings are in the notebook."],["17:14","sol","Thanks. See you on the ridge tonight."]]},
+    jun: {rows:[["20:39","jun","Are you taking the spare eyepiece up to the ridge?"],["20:40","mira","Yes, it’s in the blue case."],["20:41","jun","Thanks. I’ll meet you by the telescope."]]}
+  };
+  const $ = selector => document.querySelector(selector);
+  const small = matchMedia("(max-width:760px)");
+  const drafts = {};
+  let current, drawer, opener, showMembers = true;
+  function element(tag, value, cls) {
+    const el = document.createElement(tag);
+    el.textContent = value;
+    if (cls) el.className = cls;
+    return el;
+  }
+  function addRow([time,nick,message,kind]) {
+    const row = element("div","","row" + (kind ? " " + kind : ""));
+    row.dataset.nick = nick;
+    row.append(element("time",time),element("span",kind === "action" ? "* " + nick : nick,"nick"),element("span",message));
+    $("#log").append(row);
+  }
+  function panels() {
+    const hasRoster = Boolean(rooms[current].members);
+    $("#members-toggle").hidden = !hasRoster;
+    $("#members-toggle").setAttribute("aria-expanded",String(hasRoster && (small.matches ? drawer === $("#members") : showMembers)));
+    $("#nav-toggle").setAttribute("aria-expanded",String(drawer === $("#nav")));
+    $("#members").hidden = !hasRoster || (!small.matches && !showMembers);
+    $(".main").classList.toggle("no-members",$("#members").hidden);
+  }
+  function closeDrawer() {
+    drawer?.classList.remove("open");
+    $(".scrim").classList.remove("open");
+    $(".workspace").inert = false;
+    $(".chat").inert = false;
+    $("header").inert = false;
+    drawer = null;
+    opener?.focus();
+    opener = null;
+    if (current) panels();
+  }
+  function openDrawer(el,button) {
+    closeDrawer();
+    drawer = el;
+    opener = button;
+    el.classList.add("open");
+    $(".scrim").classList.add("open");
+    if (el === $("#nav")) $(".workspace").inert = true;
+    else { $(".chat").inert = true; $("header").inert = true; }
+    panels(); el.querySelector(".close-drawer").focus();
+  }
+  function selectRoom(name) {
+    if (current) drafts[current] = $("#draft").value;
+    closeDrawer();
+    current = name;
+    const room = rooms[name], channel = Boolean(room.members || room.left), target = (channel ? "#" : "") + name;
+    $("#title").replaceChildren(element("span",channel ? "#" : "↗","title-symbol"),document.createTextNode(name));
+    $("#context-label").textContent = room.left ? "HISTORY" : channel ? "TOPIC" : "PRIVATE";
+    $("#context-text").textContent = room.left ? "You left this channel. Messages sent during your absence may be missing." : room.topic || "Replies are addressed to jun on Libera.Chat.";
+    $("#membership").textContent = room.left ? "Left " + target : channel ? "Joined " + target : "Private conversation";
+    $("#draft").disabled = $(".send").disabled = Boolean(room.left);
+    $(".meta span:last-child").textContent = room.left ? "History only" : "Enter to send";
+    $("#draft").placeholder = room.left ? "Rejoin the channel to send messages" : "Message " + target;
+    $("#draft").value = drafts[name] || "";
+    $("#destination").textContent = "mira → " + target;
+    $("#log").replaceChildren(); room.rows.forEach(addRow);
+    $("#member-list").replaceChildren();
+    for (const member of room.members || []) {
+      const [prefix,nick] = member.includes(" ") ? member.split(" ") : ["",member];
+      const person = element("div","","person");
+      person.append(element("span",prefix,"role"),document.createTextNode(nick));
+      $("#member-list").append(person);
+    }
+    $("#member-count").textContent = room.members?.length || "";
+    for (const btn of document.querySelectorAll("[data-target]")) btn.setAttribute("aria-current",String(btn.dataset.target === name));
+    document.querySelector('[data-target="'+name+'"] .count')?.remove();
+    panels(); $(".history").scrollTop = $(".history").scrollHeight;
+  }
+  document.querySelectorAll("[data-target]").forEach(btn=>btn.onclick=()=>selectRoom(btn.dataset.target));
+  $("#nav-toggle").onclick = e => openDrawer($("#nav"),e.currentTarget);
+  $("#members-toggle").onclick = e => {
+    if (small.matches) openDrawer($("#members"),e.currentTarget);
+    else { showMembers = !showMembers; panels(); }
+  };
+  document.querySelectorAll(".close-drawer,.scrim").forEach(el=>el.onclick=closeDrawer);
+  document.addEventListener("keydown",e=>{
+    if (!drawer) return;
+    if (e.key === "Escape") closeDrawer();
+    if (e.key !== "Tab") return;
+    const buttons = drawer.querySelectorAll("button");
+    const first = buttons[0], last = buttons[buttons.length - 1];
+    const boundary = e.shiftKey ? first : last;
+    if (document.activeElement === boundary) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+    }
+  });
+  small.addEventListener("change",closeDrawer);
+  $(".composer").onsubmit = e => {
+    e.preventDefault();
+    const value = $("#draft").value.trim();
+    if (!value || rooms[current].left) return;
+    const entry = [new Date().toISOString().slice(11,16),"mira",value];
+    rooms[current].rows.push(entry); addRow(entry);
+    $("#draft").value = ""; $(".history").scrollTop = $(".history").scrollHeight; $("#draft").focus();
+  };
+  $("#info").onclick = () => {
+    const room = rooms[current], channel = Boolean(room.members || room.left);
+    $("#details-title").textContent = channel ? "#" + current : "Private conversation with jun";
+    $("#details-copy").textContent = room.left ? "You left this channel at 17:18 UTC. History collection stopped at that time." : channel ? "Joined on Libera.Chat. Channel history collection is active. Times are shown in UTC." : "Messages are addressed to jun on Libera.Chat. Times are shown in UTC.";
+    $("dialog").showModal();
+  };
+  selectRoom("observatory");
+</script>
+</html>
