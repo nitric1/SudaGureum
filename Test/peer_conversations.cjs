@@ -1,3 +1,4 @@
+const {openDetails} = require('./history_view.cjs');
 'use strict';
 // Controlled browser support; importing exports helpers without launching Playwright.
 const assert = require('node:assert/strict');
@@ -88,6 +89,7 @@ async function queryCase(ctx) {
   await atHistory(ctx, ctx.channel);
   const before = await fixture('checkpoint');
   const held = await ctx.holdSocketFrame(page, 'peer.ensure');
+  await openDetails(page);
   await page.locator('#peer-query input[name="nickname"]').fill('BrowserQuery');
   await page.getByRole('button', {name: 'Open private conversation', exact: true}).click();
   await held.ready();

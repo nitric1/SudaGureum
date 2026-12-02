@@ -68,7 +68,8 @@ async function run() {
             await expect(join.getByRole('button', {name: 'Join', exact: true})).toBeFocused();
             await page.keyboard.press('Enter');
             await expect(page).toHaveURL(/\/history\?conversation=\d+$/);
-            await expect(page.getByRole('heading', {name: 'Native <network> / #keyboard', exact: true})).toBeVisible();
+            await expect(page.locator('.workspace-title')).toHaveText('#keyboard');
+            await expect(page.locator('.workspace-context')).toContainText('Native <network>');
             await page.goto(origin + '/channels');
             if (javaScriptEnabled) {
                 await expect(page.locator('#notification-toggle')).toBeEnabled();

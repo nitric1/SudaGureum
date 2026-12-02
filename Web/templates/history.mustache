@@ -1,21 +1,24 @@
 {{> page_open}}
+<link rel="stylesheet" href="/history.css">
 <div id="history-workspace">
   <aside id="workspace-navigation" aria-label="Conversations">
-    <h2 class="workspace-brand">Conversations</h2>
+    <h2 class="visually-hidden">Conversations</h2>
     <div id="workspace-catalog"></div>
     {{> channel_list}}
-    <div class="workspace-identity">Account <strong>{{user_id}}</strong></div>
+    <details id="workspace-preferences"><summary>Notifications</summary></details>
+    <div class="workspace-identity"><span>Account <strong>{{user_id}}</strong></span><form id="sign-out" method="post" action="/logout"><button type="submit">Sign out</button></form></div>
   </aside>
   <section id="workspace-main" aria-label="Conversation workspace">
 {{#conversation}}
-  <p>Signed in as {{user_id}}</p>
-  <h2>{{> server_label}} / {{conversation_target}}</h2>
-  {{#is_peer}}<p>Private conversation. Replies are addressed to {{conversation_target}}.</p>{{/is_peer}}
-  <p><a href="{{latest_url}}">Refresh to latest</a></p>
-  <form id="sign-out" method="post" action="/logout"><button type="submit">Sign out</button></form>
-{{/conversation}}
-
-{{#conversation}}
+    <header class="workspace-header">
+      <h2 class="workspace-title" title="{{conversation_target}}">{{conversation_target}}</h2>
+      <p class="workspace-context">{{> server_label}}{{#is_peer}} · Private conversation{{/is_peer}}{{#is_channel}} · <span id="workspace-topic" title="{{topic_status}}">{{#has_topic}}{{topic_text}}{{/has_topic}}{{^has_topic}}{{topic_status}}{{/has_topic}}</span>{{/is_channel}}</p>
+      <details id="workspace-details">
+        <summary>Details</summary>
+        <div class="details-content">
+          <h3>{{> server_label}} / {{conversation_target}}</h3>
+          {{#is_peer}}<p>Private conversation. Replies are addressed to {{conversation_target}} on {{> server_label}}.</p>{{/is_peer}}
+          <p><a href="{{latest_url}}">Refresh to latest</a></p>
   {{#is_channel}}
   <p id="membership-status" role="status">{{membership_status}}</p>
   <section id="channel-topic" aria-label="Channel topic" data-state="{{topic_state}}" data-revision="{{topic_revision}}">
@@ -31,28 +34,10 @@
     </form>
     <p id="topic-feedback" role="status"></p>
   </section>
-  <section id="channel-members" aria-label="Channel members" data-state="unavailable" data-membership="0" data-revision="0">
-    <h3>Members <span id="members-count"></span></h3>
-    <p id="members-status" role="status">Waiting for live members.</p>
-    <ul id="members-list" aria-label="Member list"></ul>
-    <section id="member-whois" aria-label="Member details" hidden>
-      <h4>Member details</h4>
-      <p id="whois-status" role="status"></p>
-      <dl id="whois-details"></dl>
-    </section>
-  </section>
   <form id="channel-invite">
     <p><label>Invite nickname <input id="invite-nickname" autocomplete="off" required></label>
       <button id="invite-send" type="submit" disabled>Invite</button></p>
   </form>
-  <p id="channel-control-status" role="status"></p>
-  <dialog id="kick-confirm" aria-label="Confirm kick">
-    <h3>Confirm kick</h3>
-    <p id="kick-target"></p>
-    <p><label>Reason (optional) <input id="kick-reason" autocomplete="off"></label></p>
-    <button id="kick-submit" type="button">Kick</button>
-    <button id="kick-cancel" type="button">Cancel</button>
-  </dialog>
   <form id="leave-channel" method="post" action="/part"{{^can_leave}} hidden{{/can_leave}}>
     <input type="hidden" name="channel" value="{{conversation_id}}">
     <input type="hidden" name="csrf" value="{{csrf}}">
@@ -81,35 +66,12 @@
       <p id="peer-query-status" role="status"></p>
     </form>
   </section>
-  <section aria-label="Send a message">
-    <h3>Send to {{conversation_target}} on {{> server_label}}</h3>
-    <form id="composer" method="post" action="/send" data-server="{{server_key}}" data-account="{{user_id}}" data-kind="{{conversation_kind}}" data-target="{{conversation_target}}" data-latest="{{latest_url}}">
-      <input type="hidden" name="conversation" value="{{conversation_id}}">
-      <input type="hidden" name="csrf" value="{{csrf}}">
-      <div class="draft-completion">
-        <p><label>Message <input id="draft" name="text" autocomplete="off"{{#is_channel}} role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="nickname-options" aria-describedby="nickname-completion-help"{{/is_channel}} required></label></p>
-        {{#is_channel}}<div id="nickname-completion" hidden>
-          <ul id="nickname-options" role="listbox" aria-label="Nickname matches"></ul>
-        </div>{{/is_channel}}
-      </div>
-      {{#is_channel}}<p id="nickname-completion-help" class="visually-hidden">Tab completes a nickname. For multiple matches, use Up and Down to choose and Enter to confirm. Escape dismisses; Tab leaves the choices.</p>
-      <p id="nickname-completion-status" role="status" class="visually-hidden"></p>{{/is_channel}}
-      <p>Commands: /query Nick opens private history; /msg Nick text sends private text; /nick NewNick; /away [reason] sets or clears away; /me text sends an action{{#is_channel}}; /topic [text] shows or sets the topic; /mode +o nick (or -o, +v, -v) changes a role; /invite nick invites; /kick nick [reason] asks for confirmation{{/is_channel}}. Start with // to send a literal slash.</p>
-      <button id="send" type="submit" disabled>Send</button>
-      <p id="send-availability" role="status">Checking conversation availability…</p>
-      <p id="channel-feedback" role="status"></p>
-      <p id="send-status" role="status" aria-live="polite"></p>
-    </form>
-    <p><a id="pending-destination" hidden>Open the private conversation for this send</a></p>
-    <button id="recover-attempt" type="button" hidden>Restore submitted text for editing</button>
-    <button id="check-submission" type="button" hidden>Check saved send result</button>
-    <div id="updated-attempts" aria-live="polite"></div>
-    <noscript><p>Enable JavaScript to send a message.</p></noscript>
-  </section>
-  <script src="/history.js" defer></script>
-  <link rel="stylesheet" href="/history.css">
-  <button id="new-messages" type="button" hidden>New messages (0)</button>
-  <p id="live-status" role="status">Connecting to live history…</p>
+        </div>
+      </details>
+    </header>
+    <div class="workspace-content">
+      <section class="workspace-chat" aria-label="Conversation">
+        <div id="history-log" role="region" tabindex="0" aria-label="Conversation history (UTC)">
 {{#empty}}
   <p id="history-empty">{{empty_text}}</p>
 {{/empty}}
@@ -127,7 +89,63 @@
     <thead><tr><th>Received (UTC)</th><th>Nickname</th><th>Message</th></tr></thead>
     <tbody>{{#messages}}{{> history_row}}{{/messages}}</tbody>
   </table>
+        </div>
+        <div class="workspace-composer">
+          <button id="new-messages" type="button" hidden>New messages (0)</button>
+          <p id="live-status" role="status">Connecting to live history.</p>
+  <section aria-label="Send a message">
+    <h3 class="visually-hidden">Send to {{conversation_target}} on {{> server_label}}</h3>
+{{#is_channel}}
+  <p id="channel-control-status" role="status"></p>
+  <dialog id="kick-confirm" aria-label="Confirm kick">
+    <h3>Confirm kick</h3>
+    <p id="kick-target"></p>
+    <p><label>Reason (optional) <input id="kick-reason" autocomplete="off"></label></p>
+    <button id="kick-submit" type="button">Kick</button>
+    <button id="kick-cancel" type="button">Cancel</button>
+  </dialog>
+{{/is_channel}}
+    <div id="composer-notices" role="status" aria-live="polite" hidden></div>
+    <form id="composer" method="post" action="/send" data-server="{{server_key}}" data-account="{{user_id}}" data-kind="{{conversation_kind}}" data-target="{{conversation_target}}" data-latest="{{latest_url}}">
+      <input type="hidden" name="conversation" value="{{conversation_id}}">
+      <input type="hidden" name="csrf" value="{{csrf}}">
+      <div class="compose-line"><span class="composer-prompt" aria-hidden="true">&gt;</span><div class="draft-completion">
+        <p><label><span class="visually-hidden">Message</span><input id="draft" name="text" placeholder="Message {{conversation_target}}" autocomplete="off"{{#is_channel}} role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="nickname-options" aria-describedby="nickname-completion-help"{{/is_channel}} required></label></p>
+        {{#is_channel}}<div id="nickname-completion" hidden>
+          <ul id="nickname-options" role="listbox" aria-label="Nickname matches"></ul>
+        </div>{{/is_channel}}
+      </div>
+      <button id="send" type="submit" disabled>Send</button></div>
+      {{#is_channel}}<p id="nickname-completion-help" class="visually-hidden">Tab completes a nickname. For multiple matches, use Up and Down to choose and Enter to confirm. Escape dismisses; Tab leaves the choices.</p>
+      <p id="nickname-completion-status" role="status" class="visually-hidden"></p>{{/is_channel}}
+      <details class="command-help"><summary>Commands</summary><p>Commands: /query Nick opens private history; /msg Nick text sends private text; /nick NewNick; /away [reason] sets or clears away; /me text sends an action{{#is_channel}}; /topic [text] shows or sets the topic; /mode +o nick (or -o, +v, -v) changes a role; /invite nick invites; /kick nick [reason] asks for confirmation{{/is_channel}}. Start with // to send a literal slash.</p></details>
+      <p id="send-availability" role="status">Checking conversation availability…</p>
+      <p id="channel-feedback" role="status"></p>
+      <p id="send-status" role="status" aria-live="polite"></p>
+    </form>
+    <p><a id="pending-destination" hidden>Open the private conversation for this send</a></p>
+    <button id="recover-attempt" type="button" hidden>Restore submitted text for editing</button>
+    <button id="check-submission" type="button" hidden>Check saved send result</button>
+    <div id="updated-attempts" aria-live="polite"></div>
+    <noscript><p>Enable JavaScript to send a message.</p></noscript>
+  </section>
+        </div>
+      </section>
+      {{#is_channel}}<aside id="workspace-roster" aria-label="Channel members">
+  <section id="channel-members" aria-label="Channel members" data-state="unavailable" data-membership="0" data-revision="0">
+    <h3>Members <span id="members-count"></span></h3>
+    <p id="members-status" role="status">Waiting for live members.</p>
+    <ul id="members-list" aria-label="Member list"></ul>
+    <section id="member-whois" aria-label="Member details" hidden>
+      <h4>Member details</h4>
+      <p id="whois-status" role="status"></p>
+      <dl id="whois-details"></dl>
+    </section>
+  </section>
+      </aside>{{/is_channel}}
+    </div>
 {{/conversation}}
+    <script src="/history.js" defer></script>
   </section>
 </div>
 {{> page_close}}

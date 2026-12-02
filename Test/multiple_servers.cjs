@@ -144,7 +144,8 @@ async function run() {
         assert.ok(await pendingJoin.locator('form').evaluate(form => form === window.savedJoinForm));
         await expect(page.locator('[aria-current="page"]')).toHaveAttribute('href', '/history?conversation=' + first);
         await page.goto(bookmark);
-        await expect(page.getByRole('heading', {name: 'Renamed B / #dev', exact: true})).toBeVisible();
+        await expect(page.locator('.workspace-title')).toHaveText('#dev');
+        await expect(page.locator('.workspace-context')).toContainText('Renamed B');
         await expect(page.locator('tbody')).toContainText('browser send on B');
         await expect(page.locator('tbody')).not.toContainText('only on A');
         expect(await outcome()).toMatchObject({state: 'sent', archive_id: archiveId});

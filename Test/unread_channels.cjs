@@ -46,7 +46,7 @@ async function liveChanges(list, row, first, second) {
     const oldSnapshot = await lastFrame(list, 'account.open');
     try {
         await reader.goto(origin + '/history?conversation=' + second);
-        await reader.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+        await reader.evaluate(() => document.getElementById('history-log').scrollTo(0, document.getElementById('history-log').scrollHeight));
         await expect(row(second)).toHaveCount(0);
         await watchRows(list, second);
     } finally {
@@ -71,7 +71,7 @@ async function liveChanges(list, row, first, second) {
     }
     await expect(row(second)).toHaveCount(0);
     await reader.goto(origin + '/history?conversation=' + first);
-    await reader.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await reader.evaluate(() => document.getElementById('history-log').scrollTo(0, document.getElementById('history-log').scrollHeight));
     await expect(list.locator('#unread-list li')).toHaveCount(0);
     await expect(list.locator('#unread-empty')).toBeVisible();
     console.error('PASS: two tabs, returning unread channels, delayed account snapshot and delayed acknowledgement');
@@ -109,7 +109,7 @@ async function run() {
         await expect(row(second).locator('[data-count]')).toHaveAttribute('data-count', '3');
         await row(second).getByRole('link').click();
         await expect(page.locator('tbody')).toContainText('third on B');
-        await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+        await page.evaluate(() => document.getElementById('history-log').scrollTo(0, document.getElementById('history-log').scrollHeight));
         await expect(page.locator('[data-unread-channel="' + second + '"]')).toHaveAttribute('data-count', '0', {timeout: 12000});
         await page.getByRole('link', {name: 'Unread channels', exact: true}).click();
         await expect(row(second)).toHaveCount(0);

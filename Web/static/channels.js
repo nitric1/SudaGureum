@@ -129,7 +129,6 @@
   };
   const updateCatalog = () => {
     if (!state || stopped) return;
-    const before = history?.getBoundingClientRect().top;
     const counts = new Map(state.unread.conversations.map(row => [row.conversation, row.count]));
     const order = [], peerOrder = [];
     let needSettings = false;
@@ -214,8 +213,6 @@
     for (const text of document.querySelectorAll('[data-server-label]')) {
       const server = profiles.get(text.dataset.serverLabel); if (server && text.textContent !== server.label) text.textContent = server.label;
     }
-    // Preserve the reading position in the legacy window-scrolling history view.
-    if (history && before < window.innerHeight) { const shift = history.getBoundingClientRect().top - before; if (shift) window.scrollBy(0, shift); }
     if (needSettings) {
       const key = JSON.stringify(state.servers.map(server => [server.key, server.edit_revision]));
       if (key !== settingsKey) {

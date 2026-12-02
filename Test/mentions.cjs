@@ -1,3 +1,4 @@
+const {openDetails} = require('./history_view.cjs');
 const assert = require('node:assert/strict');
 const {chromium} = require('playwright');
 const {expect} = require('playwright/test');
@@ -55,8 +56,9 @@ async function run() {
         await expect(olderPage.locator('#older-mentions')).toBeVisible();
         const clearedOlderPage = await holdSocketFrame(olderPage, 'account.batch');
         try {
+            await openDetails(reader);
             await reader.getByRole('link', {name: 'Refresh to latest'}).click();
-            await reader.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+            await reader.evaluate(() => document.getElementById('history-log').scrollTo(0, document.getElementById('history-log').scrollHeight));
             await expect(list.locator('[data-channel-id="' + first + '"]')).toHaveCount(0);
             await clearedOlderPage.ready();
             await expect(olderPage.locator('#mention-list li')).toHaveCount(0);

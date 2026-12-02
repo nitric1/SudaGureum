@@ -129,7 +129,8 @@ def mention_case(executable, directory, browser_channel):
             for cid, key in ((first, original), (second, other)):
                 label = f'<span data-server-label="{key}">{labels[cid]}</span>'
                 history = re.sub(r"\s+", " ", page(cookie, "/history?conversation=" + cid))
-                check(f"<h2>{label} / #dev" in history and f"Send to #dev on {label}" in history,
+                check('<h2 class="workspace-title" title="#dev">#dev</h2>' in history and
+                      f'<p class="workspace-context">{label}' in history and f"Send to #dev on {label}" in history,
                       "History or composer lost the profile identity")
             same_endpoint = dict(csrf=token, server=other, host=values["irc_host"], port=str(a.port), nickname="OtherNick")
             check(request("POST", "/server/edit", same_endpoint, cookie)[0] == 303, "Could not share an endpoint")

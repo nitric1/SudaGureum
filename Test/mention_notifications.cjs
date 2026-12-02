@@ -45,6 +45,14 @@ async function run() {
             return page;
         };
         const ready = async page => {
+            const preferences = page.locator('#workspace-preferences');
+            if (await preferences.count()) {
+                await preferences.locator('summary').focus();
+                await page.keyboard.press('Enter');
+                await expect(preferences).toHaveAttribute('open', '');
+                await expect(preferences.locator('#mention-notifications')).toHaveCount(1);
+                await expect(page.locator('#notification-toggle')).toBeVisible();
+            }
             await readySocket(page, 'account.open');
             await expect(page.locator('#notification-toggle')).toBeEnabled();
         };

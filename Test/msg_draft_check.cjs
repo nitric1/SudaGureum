@@ -9,21 +9,23 @@ const markup = fs.readFileSync(path.join(web, 'templates/history.mustache'), 'ut
 const first = source.slice(0, source.indexOf('// Shared live roster contract')).replace(/\}\)\(\);\s*$/, `globalThis.test = {parseComposer, validNick, validSend, recoverText, draftKey, bindDestination: typeof bindDestination === 'undefined' ? null : bindDestination, ensurePeer: typeof ensurePeer === 'undefined' ? null : ensurePeer, settle, lookupPending, applyConversation,
 get pending() {return pending;}, get revision() {return revision;}};})();`);
 class Element {
- constructor() {this.dataset={}; this.children=[]; this.events={}; this.value=''; this.hidden=false; this.textContent=''; this.isConnected=true;}
+ constructor() {this.scrollTop=0; this.scrollHeight=20; this.clientHeight=20; this.dataset={}; this.children=[]; this.events={}; this.value=''; this.hidden=false; this.textContent=''; this.isConnected=true;}
  addEventListener(name, fn) {(this.events[name] ||= []).push(fn);}
  async fire(name) {for (const fn of this.events[name] || []) await fn({preventDefault(){}});}
+ closest() {return null;}
+ get cells() {return this.children;}
  querySelectorAll() {return [];}
  querySelector() {return new Element();}
  append(...items) {this.children.push(...items);}
  prepend(...items) {this.children.unshift(...items);}
  replaceChildren(...items) {this.children=items;}
  setAttribute() {} removeAttribute() {} focus() {}
- getBoundingClientRect() {return {top:0,bottom:20};}
+ getBoundingClientRect() {return {top:0,bottom:20,left:0,right:1000};}
  get lastElementChild() {return this.children.at(-1);}
 }
 function fixture({kind='peer', id='42', storage=new Map(), request=async()=>{}, account='owner', server='net'}={}) {
  const nodes = new Map(), events={}, windows={}, calls=[], navigations=[];
- for(const name of ['composer','draft','send','send-status','send-availability','channel-feedback','history-messages','live-status','new-messages','check-submission','sign-out','channel-list','updated-attempts','recover-attempt','pending-destination','peer-query','peer-open','peer-query-status']) nodes.set(name,new Element());
+ for(const name of ['composer','draft','send','send-status','send-availability','channel-feedback','history-messages','history-log','live-status','new-messages','check-submission','sign-out','channel-list','updated-attempts','recover-attempt','pending-destination','peer-query','peer-open','peer-query-status']) nodes.set(name,new Element());
  for (const id of ['pending-destination','peer-query','peer-open','peer-query-status']) if (!markup.includes('id="' + id + '"')) nodes.delete(id);
  if(kind==='channel') for(const name of ['collection','channel-topic','collection-gaps','collection-status','membership-status','topic-status','topic-text','collection-interruptions']) nodes.set(name,new Element());
  const form=nodes.get('composer'); form.dataset={account,server,kind,target:kind==='peer'?'Peer':'#room',latest:'/history?conversation='+id}; form.elements={conversation:{value:id}};

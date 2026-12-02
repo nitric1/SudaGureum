@@ -63,6 +63,19 @@ async function checkExchange(page) {
 }
 
 async function snapshotRaces(page) {
+    // Layout must be ready before the first live-end measurement, including a cold stylesheet.
+    await page.route('**/history.css', async route => {
+        await fixture('messages', 'arrived during cold stylesheet');
+        await new Promise(resolve => setTimeout(resolve, 500));
+        await route.continue();
+    }, {times: 1});
+    await page.goto(home);
+    await expect(text(page, 'arrived during cold stylesheet')).toHaveCount(1);
+    const coldConversation = await page.locator('#composer input[name="conversation"]').inputValue();
+    await expect.poll(async () => {
+        const response = await page.request.get(new URL('/unread', page.url()).href);
+        return (await response.json()).conversations.find(row => row.conversation === coldConversation).unread;
+    }).toBe('0');
     // The document has its HTTPS snapshot, but its deferred client has not opened the socket yet.
     await page.route('**/live.js', async route => {
         await fixture('messages', 'arrived during page load');
@@ -70,6 +83,11 @@ async function snapshotRaces(page) {
     }, {times: 1});
     await page.goto(home);
     await expect(text(page, 'arrived during page load')).toHaveCount(1);
+    const conversation = await page.locator('#composer input[name="conversation"]').inputValue();
+    await expect.poll(async () => {
+        const response = await page.request.get(new URL('/unread', page.url()).href);
+        return (await response.json()).conversations.find(row => row.conversation === conversation).unread;
+    }).toBe('0');
 
     await readySocket(page);
     await readySocket(page, 'account.open');
@@ -93,7 +111,7 @@ async function failures(page) {
     await draft.fill('held through rejoin');
     await fixture('disconnect');
     await expect(send).toBeDisabled();
-    await expect(page.getByRole('region', {name: 'Collection status', exact: true})).toContainText(/stopped|waiting/i);
+    await expect(page.locator('#collection-status')).toContainText(/stopped|waiting/i);
     await expect(draft).toHaveValue('held through rejoin');
     await expect(text(page, peerReply)).toHaveCount(1);
     await fixture('rejoin');
@@ -214,7 +232,7 @@ async function catchUp(page) {
     await expect(page.locator('tbody pre').filter({hasText: 'offline peer'})).toHaveCount(0);
     // Establish follow mode before reconnecting can deliver the backlog.
     await page.evaluate(async () => {
-        window.scrollTo(0, document.documentElement.scrollHeight);
+        document.getElementById('history-log').scrollTo(0, document.getElementById('history-log').scrollHeight);
         await new Promise(requestAnimationFrame);
     });
     await restoreWeb(page);
@@ -280,6 +298,12 @@ async function rosterChecks(page) {
     await expect(panel).toHaveAttribute('data-state', 'loading');
     await names(['Alice', 'New', 'Bob', '<img>']);
     await expect(count).toHaveText('(5)');
+    await fixture('messages', 'read with collapsed member actions');
+    const selectedConversation = await page.locator('#composer input[name="conversation"]').inputValue();
+    await expect.poll(async () => {
+        const response = await page.request.get(new URL('/unread', page.url()).href);
+        return (await response.json()).conversations.find(row => row.conversation === selectedConversation).unread;
+    }).toBe('0');
     assert.deepEqual(new Set(await members.allTextContents()), new Set(['Collector', 'Alice', 'New', 'Bob', '<img>']));
     assert.equal(await panel.locator('img').count(), 0, 'Nickname interpreted as HTML');
     await irc(':Bob!u@h NICK Bobby', ':op!u@h KICK #send Alice :bye', ':New!u@h QUIT :bye');
@@ -403,6 +427,7 @@ async function rosterChecks(page) {
     await page.reload();
     await expect(count).toHaveText('(3)');
     await rolePrefixes(page);
+    await page.locator('#workspace-details > summary').click();
     await page.locator('#leave-channel button').click();
     await expect(page.locator('#members-count')).toHaveText('');
     await expect(page.locator('#members-list li')).toHaveCount(0);
@@ -478,8 +503,10 @@ async function main() {
         } else {
             if (mode === 'empty') await expect(rows(page)).toHaveCount(0);
             else {
+                await page.locator('#workspace-details > summary').click();
                 await page.getByRole('link', {name: 'Messages before this interruption'}).first().click();
                 await expect(rows(page).last().locator('pre')).toHaveText('prior 014');
+                await page.locator('#workspace-details > summary').click();
                 await page.getByRole('link', {name: 'Refresh to latest'}).click();
                 await expect(rows(page).last().locator('pre')).toHaveText('prior 224');
             }

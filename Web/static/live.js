@@ -134,7 +134,8 @@
   const panel = document.createElement('p'), button = document.createElement('button'), status = document.createElement('span');
   panel.id = 'mention-notifications'; button.id = 'notification-toggle'; button.type = 'button'; button.disabled = true;
   button.textContent = 'Enable mention notifications'; status.id = 'notification-status'; status.setAttribute('role', 'status');
-  panel.append(button, ' ', status); document.body.append(panel);
+  panel.append(button, ' ', status);
+  (document.getElementById('workspace-preferences') || document.getElementById('main-content') || document.body).append(panel);
   let database = null, scope = null, bus = null, initialized = false, online = false, disposed = false, running = false;
   let desired = false, latest = '0', releaseActivity = null, focusLease = null, lifecycle = 0, initialization = 0, rerun = false;
   const shown = new Set();

@@ -3,12 +3,14 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
 const webRoot=path.resolve(__dirname,'../Web');
 const baselineWeb=process.env.SUDA_RECONNECT_BASELINE_WEB;
 class Element {
- constructor(){this.dataset={};this.children=[];this.events={};this.value='';this.textContent='';this.hidden=false;this.disabled=false;}
+ constructor(){this.scrollTop=0;this.scrollHeight=20;this.clientHeight=20;this.dataset={};this.children=[];this.events={};this.value='';this.textContent='';this.hidden=false;this.disabled=false;}
  addEventListener(name,fn){(this.events[name]||=[]).push(fn);}
  fire(name){for(const fn of this.events[name]||[])fn({preventDefault(){}});}
+ closest() {return null;}
+ get cells() {return this.children;}
  querySelectorAll(){return [];} querySelector(){return new Element();}
  append(...nodes){this.children.push(...nodes);}prepend(...nodes){this.children.unshift(...nodes);}replaceChildren(...nodes){this.children=nodes;}
- get lastElementChild(){return this.children.at(-1);}getBoundingClientRect(){return {top:0,bottom:20};}
+ get lastElementChild(){return this.children.at(-1);}getBoundingClientRect(){return {top:0,bottom:20,left:0,right:1000};}
  setAttribute(){}removeAttribute(){}focus(){}
 }
 const tick=async()=>{for(let i=0;i<8;++i)await Promise.resolve();};
@@ -18,7 +20,7 @@ function fixture({source='source',kind='channel',draftText,operation='submission
  const original=draftText??(kind==='channel'?'/msg Peer private body':operation==='submission.action'?'/me waves':body);
  const attempt={server:'net',conversation:'77',kind:'peer',target:'Peer',id:'a'.repeat(32),text:original,payload:body,operation,revision:2};
  const storage=new Map([['SudaGureumDraft:0.9:'+JSON.stringify(['owner','net',kind,current]),JSON.stringify({draft:original,pending:attempt,lastAttempt:null,revision:2})]]);
- for(const id of ['composer','draft','send','send-status','send-availability','channel-feedback','history-messages','live-status','new-messages','check-submission','sign-out','channel-list','updated-attempts','recover-attempt','pending-destination','peer-query','peer-open','peer-query-status'])nodes.set(id,new Element());
+ for(const id of ['composer','draft','send','send-status','send-availability','channel-feedback','history-messages','history-log','live-status','new-messages','check-submission','sign-out','channel-list','updated-attempts','recover-attempt','pending-destination','peer-query','peer-open','peer-query-status'])nodes.set(id,new Element());
  if(kind==='channel')for(const id of ['collection','channel-topic','collection-gaps','collection-status','membership-status','topic-status','topic-text','collection-interruptions'])nodes.set(id,new Element());
  const form=nodes.get('composer');form.dataset={account:'owner',server:'net',kind,target:kind==='channel'?'#send':'Peer',latest:'/history?conversation='+current};form.elements={conversation:{value:current}};
  nodes.get('history-messages').dataset={cursor:'0',revision:'0',earlier:'false'};nodes.get('history-messages').tBodies=[new Element()];nodes.get('channel-list').dataset.unreadScope='account';nodes.get('peer-query').elements={nickname:{value:'Peer'}};

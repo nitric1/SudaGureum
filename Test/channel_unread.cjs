@@ -118,8 +118,8 @@ async function run() {
             await acknowledged.release();
             await expect.poll(() => fixture('progress')).toBe(sixth);
 
-            await help.evaluate(() => window.scrollTo(0, 0));
-            await expect.poll(() => help.evaluate(() => window.scrollY)).toBe(0);
+            await help.evaluate(() => document.getElementById('history-log').scrollTo(0, 0));
+            await expect.poll(() => help.evaluate(() => document.getElementById('history-log').scrollTop)).toBe(0);
             const seventh = await fixture('messages', 'while reading above the live edge');
             await expect(help.locator('#new-messages')).toBeVisible();
             assert.equal(await fixture('progress'), sixth);
@@ -139,8 +139,8 @@ async function run() {
             try {
                 await fixture('messages', 'eighth, displayed before scroll');
                 await oldAck.ready();
-                await help.evaluate(() => window.scrollTo(0, 0));
-                await expect.poll(() => help.evaluate(() => window.scrollY)).toBe(0);
+                await help.evaluate(() => document.getElementById('history-log').scrollTo(0, 0));
+                await expect.poll(() => help.evaluate(() => document.getElementById('history-log').scrollTop)).toBe(0);
                 ninth = await fixture('messages', 'ninth, after the saved acknowledgement');
                 await expect(unread(help)).toHaveAttribute('data-count', '1');
                 await expect(help.locator('#new-messages')).toBeVisible();

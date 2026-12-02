@@ -1,3 +1,4 @@
+const {openDetails} = require('./history_view.cjs');
 const {chromium} = require('playwright');
 const {expect} = require('playwright/test');
 
@@ -21,9 +22,10 @@ async function run() {
         await servers.getByRole('button', {name: 'Save name'}).click();
         await expect(servers.getByRole('heading', {name: newName, exact: true})).toBeVisible();
         await page.bringToFront();
-        await expect(page.getByRole('heading', {name: newName + ' / #send', exact: true})).toBeVisible();
-        await expect(page.getByRole('heading', {name: 'Send to #send on ' + newName, exact: true})).toBeVisible();
-        await expect(channel('#send')).toHaveText(newName + ' / #send');
+        await expect(page.locator('.workspace-title')).toHaveText('#send');
+        await expect(page.locator('.workspace-context')).toContainText(newName);
+        await expect(page.locator('.workspace-composer > section > h3')).toHaveText('Send to #send on ' + newName);
+        await expect(channel('#send')).toHaveAttribute('aria-label', newName + ' / #send');
         await expect(page.locator('#draft')).toHaveValue('draft in first channel');
         await servers.close();
         await page.goto(bookmark);
@@ -37,9 +39,12 @@ async function run() {
         await page.getByRole('link', {name: 'Earlier messages', exact: true}).click();
         await expect(page.locator('tbody')).toContainText('history #other');
         await expect(page.locator('tbody')).not.toContainText('history #send');
+        await openDetails(page);
         await page.getByRole('link', {name: 'Refresh to latest'}).click();
+        await openDetails(page);
         await page.getByRole('link', {name: 'Messages before this interruption'}).first().click();
         await expect(page.locator('tbody tr').last()).toContainText('history #other');
+        await openDetails(page);
         await page.getByRole('link', {name: 'Refresh to latest'}).click();
         await expect(new URL(page.url()).searchParams.get('conversation')).toBe(id);
 

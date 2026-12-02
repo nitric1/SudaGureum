@@ -17,33 +17,54 @@
   const arrivals = document.getElementById('new-messages');
   const earlier = table.dataset.earlier === 'true';
   let following = !earlier, unread = 0;
-  const atLiveEnd = () => document.documentElement.scrollHeight - window.scrollY - window.innerHeight <= 64;
+  const log = document.getElementById('history-log');
+  const visibleLog = () => {
+    const bounds = log.getBoundingClientRect();
+    return {top: Math.max(0, bounds.top), bottom: Math.min(window.innerHeight, bounds.bottom),
+      left: Math.max(0, bounds.left), right: Math.min(window.innerWidth, bounds.right)};
+  };
+  const atLiveEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight <= 8;
   const showArrivals = () => {
     arrivals.textContent = 'New messages (' + unread + ')';
     arrivals.hidden = unread === 0;
   };
   const capturePosition = () => {
-    for (const y of [window.innerHeight / 2, 24, window.innerHeight - 24]) {
-      for (const x of [16, window.innerWidth / 2]) {
-        const element = document.elementFromPoint(x, y);
-        const row = element?.closest('[data-archive-id]');
-        if (row) return {element: row, top: row.getBoundingClientRect().top};
-      }
+    const bounds = visibleLog();
+    for (const element of table.tBodies[0].children) {
+      const row = element.getBoundingClientRect();
+      if (row.bottom > bounds.top && row.top < bounds.bottom)
+        return {id: element.dataset.archiveId, top: row.top, scrollTop: log.scrollTop};
     }
-    return null;
+    return {scrollTop: log.scrollTop};
   };
-  window.addEventListener('scroll', () => {
+  const restorePosition = position => {
+    if (!position) return;
+    const row = position.id && document.getElementById('message-' + position.id);
+    if (row) log.scrollTop += row.getBoundingClientRect().top - position.top;
+    else log.scrollTop = position.scrollTop;
+  };
+  const scrollToEnd = () => { log.scrollTop = log.scrollHeight; };
+  log.addEventListener('scroll', () => {
     if (earlier) return;
     following = atLiveEnd();
     if (following) { unread = 0; showArrivals(); queueRead(); }
   }, {passive: true});
   arrivals.addEventListener('click', () => {
     if (earlier) { window.location.assign(latestUrl); return; }
-    following = true; unread = 0; showArrivals();
-    window.scrollTo(0, document.documentElement.scrollHeight);
-    queueRead();
+    following = true; unread = 0; showArrivals(); scrollToEnd(); queueRead();
   });
-  if (following) window.scrollTo(0, document.documentElement.scrollHeight);
+  const exactTarget = () => {
+    const id = window.location.hash.slice(1);
+    if (!/^message-[1-9][0-9]*$/.test(id)) return;
+    const row = document.getElementById(id);
+    if (row && table.contains(row)) {
+      const bounds = log.getBoundingClientRect();
+      log.scrollTop += row.getBoundingClientRect().top - bounds.top - 8;
+    }
+  };
+  window.addEventListener('hashchange', exactTarget);
+  if (earlier) requestAnimationFrame(exactTarget);
+  else scrollToEnd();
   const draftKey = (server, kind, id) => 'SudaGureumDraft:0.9:' + JSON.stringify([form.dataset.account, server, kind, id]);
   const storageKey = draftKey(form.dataset.server, kind, conversation);
   let pending = null, lastAttempt = null, revision = 0, stopped = false, available = false, posting = false;
@@ -181,14 +202,23 @@
   document.getElementById('leave-channel')?.addEventListener('submit', () => {
     save(); stop(); availability.textContent = 'Leaving the channel. Your draft remains editable.';
   });
+  const overlaps = (a, b) => a.top < b.bottom && a.bottom > b.top && a.left < b.right && a.right > b.left;
+  const logCovered = () => {
+    if (document.body.dataset.historyCovered === 'true' || log.closest('[inert]')) return true;
+    const bounds = visibleLog();
+    return Array.from(document.querySelectorAll('dialog[open], #workspace-details[open] .details-content, .member-menu[open] [role="menu"]'))
+      .some(panel => !panel.hidden && overlaps(panel.getBoundingClientRect(), bounds));
+  };
   const displayedBoundary = () => {
     if (stopped || readRejected || earlier || !liveCaughtUp || document.visibilityState !== 'visible' ||
-        !following || !atLiveEnd()) return null;
-    // The live cursor also advances on older pages. Only actual rendered conversation rows can be acknowledged.
+        !following || !atLiveEnd() || logCovered()) return null;
+    // Only acknowledge an actual row displayed inside the log and the visible viewport.
     const last = table.tBodies[0].lastElementChild;
     if (!last?.dataset.archiveId) return null;
-    const bounds = last.getBoundingClientRect();
-    return bounds.bottom > 0 && bounds.bottom <= window.innerHeight + 1 ? last.dataset.archiveId : null;
+    const bounds = last.getBoundingClientRect(), viewport = visibleLog();
+    return viewport.bottom > viewport.top && viewport.right > viewport.left &&
+      bounds.bottom > viewport.top && bounds.top < viewport.bottom && bounds.bottom <= viewport.bottom + 1 &&
+      bounds.right > viewport.left && bounds.left < viewport.right ? last.dataset.archiveId : null;
   };
   const queueRead = (delay = 0) => {
     if (stopped || readRejected || reading) return;
@@ -543,6 +573,19 @@
   });
   const node = (tag, text) => { const result = document.createElement(tag); if (text !== undefined) result.textContent = text; return result; };
   const utc = stamp => new Date(Number(stamp)).toISOString().replace('T', ' ').slice(0, 19);
+  const decorateRow = row => {
+    const cell = row.cells[0];
+    if (!cell || cell.querySelector('time')) return;
+    const full = cell.textContent, time = node('time');
+    row.dataset.utcDate = full.slice(0, 10);
+    row.classList.toggle('date-start', (row.previousElementSibling || (!row.isConnected ? table.tBodies[0].lastElementChild : null))?.dataset.utcDate !== row.dataset.utcDate);
+    time.dateTime = full.replace(' ', 'T') + 'Z'; time.title = full + ' UTC';
+    time.setAttribute('aria-label', full + ' UTC');
+    time.append(node('span', full.slice(0, 10) + ' \u00b7 UTC'), document.createTextNode(full.slice(11, 16)));
+    time.firstElementChild.className = 'message-date'; cell.replaceChildren(time);
+  };
+  for (const row of table.tBodies[0].children) decorateRow(row);
+  if (following) scrollToEnd();
   const renderMessage = message => {
     const row = node('tr'); row.id = 'message-' + message.id; row.dataset.archiveId = message.id;
     const textCell = node('td'), pre = node('pre');
@@ -557,7 +600,7 @@
         feedback_pending: message.outcome === 'awaiting_feedback', detail: message.error};
       outcome.textContent = outcomeText(value); outcome.hidden = !outcome.textContent; textCell.append(outcome);
     }
-    row.append(node('td', utc(message.timestamp)), node('td', message.sender), textCell); registerOutcomes(row); return row;
+    row.append(node('td', utc(message.timestamp)), node('td', message.sender), textCell); decorateRow(row); registerOutcomes(row); return row;
   };
   const renderGap = gap => {
     let text = gap.reason === 'planned_absence' ? 'Planned absence began: ' + utc(gap.stopped_at) + ' UTC. ' :
@@ -585,7 +628,7 @@
     if (stopped || result.conversation !== conversation || result.kind !== kind || result.server !== form.dataset.server) return;
     const selected = selection !== result.generation;
     selection = result.generation;
-    const followAtApply = following && atLiveEnd(), position = followAtApply ? null : capturePosition();
+    const followAtApply = following && atLiveEnd() && !logCovered(), position = followAtApply ? null : capturePosition();
     const state = result.state;
     channelControlJoin = state.controls?.available && typeof state.controls.join === 'string' ? state.controls.join : null;
     knownTopic = kind === 'channel' ? state.topic.text : null;
@@ -601,6 +644,11 @@
         state.topic.state === 'last_known' ? 'Last known topic.' : 'Waiting for topic from IRC.';
       const topicText = document.getElementById('topic-text'); topicText.hidden = state.topic.text === null;
       topicText.textContent = state.topic.text === null ? '' : state.topic.text || 'No topic is set.';
+      const context = document.getElementById('workspace-topic');
+      if (context) {
+        context.textContent = topicText.hidden ? document.getElementById('topic-status').textContent : topicText.textContent;
+        context.title = document.getElementById('topic-status').textContent + ' ' + context.textContent;
+      }
     }
     let arrived = 0;
     for (const message of result.entries) {
@@ -638,10 +686,10 @@
       settle({...attempt, server: form.dataset.server, conversation, state: attempt.state === 'awaiting_feedback' ? 'sent' : attempt.state,
         feedback_pending: attempt.state === 'awaiting_feedback', detail: attempt.error});
     cursor = result.position.message; table.dataset.cursor = cursor; liveCaughtUp = !result.more;
-    if (followAtApply) { following = true; unread = 0; window.scrollTo(0, document.documentElement.scrollHeight); }
+    if (followAtApply) { following = true; unread = 0; scrollToEnd(); }
     else {
       unread += arrived;
-      if (position?.element.isConnected) window.scrollBy(0, position.element.getBoundingClientRect().top - position.top);
+      restorePosition(position);
     }
     showArrivals(); queueRead(); updateSend();
     if (selected) lookupPending();
@@ -664,10 +712,17 @@
   window.SudaLive.subscribe('conversation', {server: form.dataset.server, conversation}, applyConversation,
     {server: form.dataset.server, conversation, epoch: 'https', message: cursor, submission: sendRevision, gap: collectionCursor, send: '0'});
   window.addEventListener('online', () => queueRead());
-  window.addEventListener('resize', () => queueRead());
+  window.addEventListener('resize', () => { if (following && !earlier && !logCovered()) scrollToEnd(); queueRead(); });
   document.addEventListener('visibilitychange', () => queueRead());
-  const readLayout = new ResizeObserver(() => queueRead());
-  readLayout.observe(document.body);
+  const readLayout = new ResizeObserver(() => { if (following && !earlier && !logCovered()) scrollToEnd(); queueRead(); });
+  readLayout.observe(log);
+  readLayout.observe(table);
+  document.addEventListener('sudagureum:visibility', () => {
+    following = !earlier && atLiveEnd();
+    if (following) { unread = 0; showArrivals(); }
+    queueRead();
+  });
+  document.addEventListener('toggle', () => queueRead(), true);
   queueRead();
   if (pending && pending.conversation !== conversation) showDestination(pending);
   if (pending) show(unknown + '. Checking the saved result…');
