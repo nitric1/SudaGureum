@@ -1146,6 +1146,18 @@
   const panel = document.getElementById('member-whois'), list = document.getElementById('members-list');
   if (!panel || !list) return;
   const status = document.getElementById('whois-status'), details = document.getElementById('whois-details');
+  // Keep one bounded output at the roster's visible edge, without taking focus from Actions.
+  const reveal = (member = selected?.member) => {
+    const scroller = document.getElementById('workspace-roster');
+    if (!scroller || panel.hidden || !scroller.getClientRects().length || !panel.getClientRects().length) return;
+    const row = Array.from(list.children).find(row => row.dataset.member === member);
+    if (!row) return;
+    const viewport = scroller.getBoundingClientRect(), output = panel.getBoundingClientRect();
+    const bounds = row.getBoundingClientRect();
+    const top = Math.max(0, viewport.top, output.bottom) + 4, bottom = Math.min(window.innerHeight, viewport.bottom);
+    if (bounds.top < top) scroller.scrollTop -= top - bounds.top;
+    else if (bounds.bottom > bottom) scroller.scrollTop += bounds.bottom - bottom;
+  };
   const keys = ['server', 'channel', 'generation', 'membership', 'mapping_generation', 'availability_generation'];
   let serial = 0, selected = null, pending = false, deadline = null, deferred = null;
   const clear = () => {
@@ -1172,7 +1184,7 @@
     // A complete older snapshot may remain visible while S1 fetches a newer one.
     // Keep the selection/details, but never apply a new private reply until that
     // refresh confirms the same token in the same scope.
-    if (!window.SudaRoster.current || !deferred) return;
+    if (!window.SudaRoster.current || !deferred) { if (window.SudaRoster.current) reveal(); return; }
     if (deferred.error) status.textContent = messages[deferred.error] || 'The lookup could not be completed.';
     else {
       const identity = deferred.data.whois;
@@ -1186,7 +1198,7 @@
       }
       details.replaceChildren(fragment);
     }
-    deferred = null; pending = false; clearTimeout(deadline); deadline = null;
+    deferred = null; pending = false; clearTimeout(deadline); deadline = null; reveal();
   };
   list.addEventListener('click', async event => {
     const button = event.target.closest('.member-whois');
@@ -1196,23 +1208,23 @@
     // previous action before refusing to issue a replacement network request.
     if (!window.SudaRoster?.current || !roster) {
       if (selected && row.dataset.member !== selected.member) {
-        clear(); panel.hidden = false; status.textContent = 'Members are updating. Select the member again when ready.';
+        clear(); panel.hidden = false; status.textContent = 'Members are updating. Select the member again when ready.'; reveal(row.dataset.member);
       }
       return;
     }
     const member = roster.members.find(member => member.member === row.dataset.member);
     if (!member) { clear(); return; }
     if (pending) {
-      if (selected?.member !== member.member) { clear(); panel.hidden = false; status.textContent = messages.whois_busy; }
+      if (selected?.member !== member.member) { clear(); panel.hidden = false; status.textContent = messages.whois_busy; reveal(row.dataset.member); }
       return;
     }
     clear();
     const action = serial, binding = Object.fromEntries(keys.map(key => [key, roster[key]]));
     binding.member = member.member; binding.nickname = member.nickname;
-    selected = binding; pending = true; panel.hidden = false; status.textContent = 'Looking up ' + member.nickname + '…';
+    selected = binding; pending = true; panel.hidden = false; status.textContent = 'Looking up ' + member.nickname + '…'; reveal();
     deadline = setTimeout(() => {
       if (action !== serial) return;
-      ++serial; pending = false; deferred = null; details.replaceChildren(); status.textContent = messages.whois_timeout;
+      ++serial; pending = false; deferred = null; details.replaceChildren(); status.textContent = messages.whois_timeout; reveal();
     }, 8000);
     try {
       const result = await window.SudaLive.request('members.whois', {
@@ -1228,6 +1240,9 @@
       deferred = {error: error.code || 'unavailable'}; apply();
     }
   });
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => reveal()).observe(panel);
+  window.addEventListener('resize', () => reveal());
+  document.addEventListener('sudagureum:visibility', () => reveal());
   document.addEventListener('sudagureum:roster', () => {
     if (selected) apply();
   });

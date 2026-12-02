@@ -26,7 +26,7 @@ async function fixture(command, ...args) {
       await expect(page.locator('.member-menu details')).toHaveCount(0);
     }
     assert.equal(await fixture('count'), 0);
-    const action = (page, nick) => page.locator('.member-row').filter({has: page.locator('.member-nickname', {hasText: new RegExp('^' + nick + '$')})}).getByRole('menuitem', {name: 'Look up ' + nick, exact: true});
+    const action = (page, nick) => page.locator('.member-row').filter({has: page.locator('.member-nickname', {hasText: new RegExp('^' + nick + '$')})}).getByRole('menuitem', {name: 'Look up ' + nick, exact: true, includeHidden: true});
     const provisional = await holdSocketFrame(first, 'members.open');
     await openMemberActions(first, 'Peer');
     await action(first, 'Peer').click();
@@ -79,7 +79,7 @@ async function fixture(command, ...args) {
     await request.release();
     await first.waitForTimeout(100);
     assert.equal(await fixture('count'), 2);
-    // A visible different row is still a selection while the snapshot is provisional.
+    // Retained rows still reject stale selections while the workspace hides its stale roster.
     await first.waitForTimeout(1100);
     const churn = await holdSocketFrame(first, 'members.open');
     await openMemberActions(first, 'Peer');
@@ -88,8 +88,11 @@ async function fixture(command, ...args) {
     const retiredId = await first.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'members.whois').at(-1).id);
     await fixture('irc', ':Churn!u@h JOIN #send');
     await churn.ready();
-    await openMemberActions(first, 'Other');
-    await action(first, 'Other').click();
+    assert.equal(await first.evaluate(() => window.SudaRoster.current), false);
+    await expect(first.locator('#workspace-roster')).toBeHidden();
+    // Deliberately exercise the defensive handler; a real click cannot reach a hidden roster.
+    await action(first, 'Other').evaluate(button => button.click());
+    assert.equal(await first.evaluate(() => window.SudaRoster.current), false);
     await fixture('reply', 2);
     await first.waitForFunction(id => window.socketProbe.latest['members.whois']?.id === id, retiredId);
     await churn.release();

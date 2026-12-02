@@ -97,7 +97,7 @@ tr:target { outline:2px solid #aa7419; outline-offset:-2px; background:#f3eacb; 
 .member-prefix { flex:none; min-width:1ch; white-space:pre; color:var(--green); }
 .member-actions { flex:none; margin-left:auto; }
 .member-whois,.member-message { font-size:11px; padding:1px 4px; }
-#member-whois { border-top:1px solid var(--line); margin-top:8px; padding-top:8px; font-size:12px; }
+#member-whois { position:sticky; top:0; z-index:1; max-height:min(18rem,35dvh); overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; border:1px solid var(--line); margin:8px 0; padding:8px; background:var(--paper); font-size:12px; }
 #whois-details { overflow-wrap:anywhere; }
 #whois-details dt { font-weight:bold; }
 #whois-details dd { margin-left:10px; white-space:pre-wrap; }
@@ -183,4 +183,9 @@ tr:target { outline:2px solid #aa7419; outline-offset:-2px; background:#f3eacb; 
   body[data-workspace-enhanced] .workspace-drawer-close,
   body[data-workspace-enhanced] #workspace-navigation a { min-height:34px; }
   body[data-workspace-enhanced] .workspace-drawer-open .member-menu [role=menu] { position:static; min-width:0; width:100%; }
+}
+
+@media(max-width:760px) {
+  body[data-workspace-enhanced] #workspace-roster:has(#member-whois:not([hidden])) > .workspace-drawer-close { position:sticky; top:0; z-index:2; background:var(--paper); }
+  body[data-workspace-enhanced] #workspace-roster.workspace-drawer-open #member-whois { top:40px; }
 }
