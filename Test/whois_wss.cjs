@@ -79,25 +79,30 @@ async function fixture(command, ...args) {
     await request.release();
     await first.waitForTimeout(100);
     assert.equal(await fixture('count'), 2);
-    // Retained rows still reject stale selections while the workspace hides its stale roster.
+    // A retained roster stays inspectable, but disabled actions cannot replace the current explicit selection.
     await first.waitForTimeout(1100);
     const churn = await holdSocketFrame(first, 'members.open');
     await openMemberActions(first, 'Peer');
     await action(first, 'Peer').click();
     await expect.poll(() => fixture('count')).toBe(3);
-    const retiredId = await first.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'members.whois').at(-1).id);
+    const retainedId = await first.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'members.whois').at(-1).id);
     await fixture('irc', ':Churn!u@h JOIN #send');
     await churn.ready();
     assert.equal(await first.evaluate(() => window.SudaRoster.current), false);
-    await expect(first.locator('#workspace-roster')).toBeHidden();
-    // Deliberately exercise the defensive handler; a real click cannot reach a hidden roster.
-    await action(first, 'Other').evaluate(button => button.click());
+    await expect(first.locator('#workspace-roster')).toBeVisible();
+    await expect(action(first, 'Other')).toBeDisabled();
+    await expect(action(first, 'Peer')).toBeDisabled();
+    await action(first, 'Other').evaluate(button => button.click()); // A disabled native action is not a new selection.
     assert.equal(await first.evaluate(() => window.SudaRoster.current), false);
+    assert.equal(await fixture('count'), 3);
     await fixture('reply', 2);
-    await first.waitForFunction(id => window.socketProbe.latest['members.whois']?.id === id, retiredId);
+    await first.waitForFunction(id => window.socketProbe.latest['members.whois']?.id === id, retainedId);
+    await expect(first.locator('#whois-details')).toBeEmpty(); // Still deferred while the retained snapshot is provisional.
     await churn.release();
     await first.waitForFunction(() => window.SudaRoster?.current);
-    await expect(first.locator('#whois-details')).toBeEmpty();
+    await expect(first.locator('#whois-status')).toHaveText('IRC details for Peer');
+    await expect(first.locator('#whois-details')).toContainText('lookup-private-account');
+    await expect(action(first, 'Other')).toBeEnabled();
     assert.equal(await fixture('count'), 3);
     // Reconnect clears private results and never retries a lookup.
     const connections = await first.evaluate(() => window.socketProbe.connections.length);

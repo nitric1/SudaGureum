@@ -863,6 +863,7 @@
   window.SudaRoster = Object.freeze({get snapshot() { return snapshot; }, get current() { return current; }});
   const stale = () => {
     current = false; status.className = ''; status.textContent = 'Updating channel members.';
+    for (const button of list.querySelectorAll('.member-whois')) button.disabled = true;
     document.dispatchEvent(new CustomEvent('sudagureum:roster-stale', {detail: {...scope, revision: pending}}));
   };
   const clear = (state = 'unavailable') => {
@@ -965,6 +966,7 @@
       status.className = first.state === 'ready' && members.length && fresh ? 'visually-hidden' : '';
       handled = first.revision; failures = 0;
       current = first.state === 'ready' && compare(pending, handled) <= 0;
+      for (const button of list.querySelectorAll('.member-whois')) button.disabled = !current;
       publish(Object.freeze({...first, cursor: null, members: Object.freeze(members.map(Object.freeze))}));
     } catch (error) {
       if (currentVersion === version) {
@@ -1563,16 +1565,48 @@
   let drawer = null, opener = null, position = null, desktopMembers = true;
   const isolation = new Map();
   const originalRoles = new Map(panels.map(panel => [panel, panel.getAttribute('role')]));
-  const visible = node => node?.isConnected && !node.closest('[inert], [hidden]') &&
-    node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
+  const visible = node => {
+    if (!node?.isConnected || node.closest('[inert], [hidden]') || !node.getClientRects().length ||
+        getComputedStyle(node).visibility === 'hidden') return false;
+    for (let parent = node.parentElement; parent; parent = parent.parentElement)
+      if (parent.tagName === 'DETAILS' && !parent.open && !parent.querySelector('summary')?.contains(node)) return false;
+    return true;
+  };
   const focusable = panel => [...panel.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')]
     .filter(node => !node.disabled && node.tabIndex >= 0 && visible(node));
-  const focus = node => { if (visible(node) && !node.disabled) { node.focus({preventScroll: true}); return document.activeElement === node; } return false; };
+  const revealFocus = (node, container = drawer) => {
+    if (!container?.contains(node)) return;
+    // Reveal only within the active panel, never by scrolling its background.
+    for (let parent = node.parentElement; parent && container.contains(parent); parent = parent.parentElement) {
+      const style = getComputedStyle(parent);
+      if (parent !== container && !/(auto|scroll)/.test(style.overflowX + style.overflowY)) continue;
+      const bounds = parent.getBoundingClientRect();
+      let top = bounds.top + parent.clientTop;
+      const left = bounds.left + parent.clientLeft, bottom = top + parent.clientHeight, right = left + parent.clientWidth;
+      const whois = document.getElementById('member-whois');
+      if (parent === roster && document.getElementById('members-list')?.contains(node) && whois && !whois.hidden &&
+          getComputedStyle(whois).position === 'sticky') {
+        const panel = whois.getBoundingClientRect();
+        if (panel.top < bottom && panel.bottom > top) top = Math.max(top, panel.bottom);
+      }
+      const target = node.getBoundingClientRect();
+      if (target.bottom > bottom) parent.scrollTop += target.bottom - bottom;
+      else if (target.top < top) parent.scrollTop += target.top - top;
+      if (target.right > right) parent.scrollLeft += target.right - right;
+      else if (target.left < left) parent.scrollLeft += target.left - left;
+    }
+  };
+  const focus = node => {
+    if (!visible(node) || node.disabled) return false;
+    node.focus({preventScroll: true}); revealFocus(node);
+    return document.activeElement === node;
+  };
   const fallbackFocus = () => focus(navToggle) || focus(membersToggle) || focus(log);
   const notify = () => document.dispatchEvent(new CustomEvent('sudagureum:visibility'));
   const eligible = () => {
-    const source = window.SudaRoster, snapshot = source?.snapshot;
-    return Boolean(roster && source?.current && snapshot?.state === 'ready' && form.dataset.kind === 'channel' &&
+    const snapshot = window.SudaRoster?.snapshot;
+    // A retained ready snapshot remains inspectable while actions wait for its next revision.
+    return Boolean(roster && snapshot?.state === 'ready' && form.dataset.kind === 'channel' &&
       snapshot.server === form.dataset.server && snapshot.channel === form.elements.conversation.value);
   };
   const capture = () => {
@@ -1644,6 +1678,15 @@
   backdrop.addEventListener('click', () => closeDrawer());
   document.addEventListener('keydown', event => {
     if (document.querySelector('dialog:modal')) return;
+    if (event.key === 'Escape') {
+      if (event.target === document.getElementById('draft') &&
+          document.getElementById('nickname-completion')?.hidden === false) return;
+      const nested = event.target instanceof Element ? event.target.closest('details[open]') : null;
+      if (nested && (drawer ? drawer.contains(nested) : details?.contains(nested))) {
+        event.preventDefault(); event.stopPropagation(); nested.open = false;
+        focus(nested.querySelector('summary')); notify(); return;
+      }
+    }
     if (!drawer) {
       if (event.key === 'Escape' && details?.open) {
         event.preventDefault(); details.open = false; focus(details.querySelector('summary')); notify();
@@ -1652,12 +1695,13 @@
     }
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeDrawer(); }
     else if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
-      const items = focusable(drawer), first = items[0], last = items.at(-1);
-      if (!items.length) { event.preventDefault(); focus(drawer); }
-      else if (event.shiftKey && (document.activeElement === first || !drawer.contains(document.activeElement))) {
-        event.preventDefault(); focus(last);
-      } else if (!event.shiftKey && (document.activeElement === last || !drawer.contains(document.activeElement))) {
-        event.preventDefault(); focus(first);
+      const items = focusable(drawer), index = items.indexOf(document.activeElement);
+      event.preventDefault();
+      if (!items.length) focus(drawer);
+      else {
+        const next = index < 0 ? event.shiftKey ? items.length - 1 : 0 :
+          (index + (event.shiftKey ? -1 : 1) + items.length) % items.length;
+        focus(items[next]);
       }
     }
   }, true);
@@ -1667,7 +1711,9 @@
     }
   });
   document.addEventListener('focusin', event => {
-    if (drawer && !drawer.contains(event.target) && !document.querySelector('dialog:modal')) focus(focusable(drawer)[0]) || focus(drawer);
+    if (!drawer || document.querySelector('dialog:modal')) return;
+    if (drawer.contains(event.target)) revealFocus(event.target);
+    else focus(focusable(drawer)[0]) || focus(drawer);
   });
   for (const panel of panels) {
     panel.tabIndex = -1;
@@ -1679,7 +1725,10 @@
     if (drawer === roster && !eligible()) closeDrawer();
     layout();
     if (active && !visible(active) && (active === membersToggle || roster?.contains(active))) fallbackFocus();
+    if (drawer && !drawer.contains(document.activeElement) && !document.querySelector('dialog:modal'))
+      focus(focusable(drawer)[0]) || focus(drawer);
     notify();
+    revealFocus(document.activeElement, drawer || (!small.matches && !roster?.hidden ? roster : null));
   };
   for (const name of ['roster', 'roster-stale', 'conversation-scope', 'disconnected', 'resume', 'transport'])
     document.addEventListener('sudagureum:' + name, refresh);
@@ -1692,6 +1741,7 @@
   const resized = () => {
     // Visual viewport changes (including the keyboard) retain the current drawer and focus.
     if (drawer && !visible(document.activeElement)) focus(focusable(drawer)[0]) || focus(drawer);
+    else if (drawer) revealFocus(document.activeElement);
     notify();
   };
   window.addEventListener('resize', resized);
