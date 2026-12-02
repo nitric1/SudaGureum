@@ -24,9 +24,22 @@
   let following = !earlier, unread = 0;
   const log = document.getElementById('history-log');
   const visibleLog = () => {
-    const bounds = log.getBoundingClientRect();
-    return {top: Math.max(0, bounds.top), bottom: Math.min(window.innerHeight, bounds.bottom),
-      left: Math.max(0, bounds.left), right: Math.min(window.innerWidth, bounds.right)};
+    const view = window.visualViewport;
+    const bounds = {top: Math.max(0, view?.offsetTop || 0), left: Math.max(0, view?.offsetLeft || 0),
+      bottom: Math.min(window.innerHeight, view ? view.offsetTop + view.height : window.innerHeight),
+      right: Math.min(window.innerWidth, view ? view.offsetLeft + view.width : window.innerWidth)};
+    // Overflow clips at the client box, including when a containing scroller moves the log.
+    for (let node = log; node; node = node.parentElement) {
+      const style = getComputedStyle(node), rect = node.getBoundingClientRect();
+      const top = rect.top + node.clientTop, left = rect.left + node.clientLeft;
+      if (node === log || /^(auto|scroll|hidden|clip|overlay)$/.test(style.overflowY)) {
+        bounds.top = Math.max(bounds.top, top); bounds.bottom = Math.min(bounds.bottom, top + node.clientHeight);
+      }
+      if (node === log || /^(auto|scroll|hidden|clip|overlay)$/.test(style.overflowX)) {
+        bounds.left = Math.max(bounds.left, left); bounds.right = Math.min(bounds.right, left + node.clientWidth);
+      }
+    }
+    return bounds;
   };
   const atLiveEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight <= 8;
   const showArrivals = () => {
@@ -52,11 +65,14 @@
   log.addEventListener('scroll', () => {
     if (earlier) return;
     following = atLiveEnd();
-    if (following) { unread = 0; showArrivals(); queueRead(); }
+    if (displayedBoundary()) { unread = 0; showArrivals(); }
+    queueRead();
   }, {passive: true});
   arrivals.addEventListener('click', () => {
     if (earlier) { window.location.assign(latestUrl); return; }
-    following = true; unread = 0; showArrivals(); scrollToEnd(); queueRead();
+    following = true; scrollToEnd();
+    if (displayedBoundary()) { unread = 0; showArrivals(); }
+    queueRead();
   });
   const exactTarget = () => {
     const id = window.location.hash.slice(1);
@@ -282,7 +298,7 @@
   const logCovered = () => {
     if (document.body.dataset.historyCovered === 'true' || log.closest('[inert]')) return true;
     const bounds = visibleLog();
-    return Array.from(document.querySelectorAll('dialog[open], #workspace-details[open] .details-content, .member-menu[open] [role="menu"]'))
+    return Array.from(document.querySelectorAll('dialog[open], #workspace-details[open] .details-content, .member-menu[open] [role="menu"], #nickname-completion:not([hidden])'))
       .some(panel => !panel.hidden && overlaps(panel.getBoundingClientRect(), bounds));
   };
   const displayedBoundary = () => {
@@ -797,9 +813,15 @@
   readLayout.observe(table);
   document.addEventListener('sudagureum:visibility', () => {
     following = !earlier && atLiveEnd();
-    if (following) { unread = 0; showArrivals(); }
+    if (displayedBoundary()) { unread = 0; showArrivals(); }
     queueRead();
   });
+  // Scroll does not bubble. Capture movement of the viewport and containing scrollers.
+  document.addEventListener('scroll', event => {
+    if (event.target === document || event.target instanceof Element && event.target.contains(log)) queueRead();
+  }, {capture: true, passive: true});
+  window.visualViewport?.addEventListener('scroll', () => queueRead(), {passive: true});
+  window.visualViewport?.addEventListener('resize', () => queueRead(), {passive: true});
   document.addEventListener('toggle', () => queueRead(), true);
   queueRead();
   if (pending && pending.conversation !== conversation) showDestination(pending);
@@ -984,8 +1006,10 @@
   const status = document.getElementById('nickname-completion-status');
   let choice = null, confirmation = null, enterHeld = false, composing = false;
   const close = () => {
+    const wasOpen = !chooser.hidden;
     choice = confirmation = null; chooser.hidden = true; list.replaceChildren(); status.textContent = '';
     draft.setAttribute('aria-expanded', 'false'); draft.removeAttribute('aria-activedescendant');
+    if (wasOpen) document.dispatchEvent(new CustomEvent('sudagureum:visibility'));
   };
   const roster = () => {
     const source = window.SudaRoster, snapshot = source?.snapshot;
@@ -1041,6 +1065,7 @@
     draft.setAttribute('aria-activedescendant', 'nickname-option-' + choice.active);
     list.querySelector('[aria-selected="true"]').scrollIntoView({block: 'nearest'});
     status.textContent = choice.matches.length + ' nickname matches.';
+    document.dispatchEvent(new CustomEvent('sudagureum:visibility'));
   };
   draft.addEventListener('keydown', event => {
     if (event.defaultPrevented || composing || event.isComposing || event.keyCode === 229) return;
