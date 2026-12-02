@@ -136,6 +136,7 @@ To exercise the signed-in page in a real browser, make the Node.js `playwright` 
 
 ```text
 python -B Test/stage3_browser.py <executable>
+python -B Test/composer_state.py <executable> --browser-channel chrome
 python -B Test/native_pages.py <executable> --browser-channel chrome
 python -B Test/stage3_browser.py <executable> --channel-actions-only
 python -B Test/stage3_browser.py <executable> --channel-actions-only --action-labels

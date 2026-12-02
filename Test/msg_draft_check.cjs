@@ -33,7 +33,7 @@ function fixture({kind='peer', id='42', storage=new Map(), request=async()=>{}, 
  nodes.get('channel-list').dataset.unreadScope='scope'; if (nodes.has('peer-query')) nodes.get('peer-query').elements={nickname:{value:'Peer'}};
  const document={getElementById:id=>nodes.get(id)||null,querySelectorAll:()=>[],visibilityState:'visible',documentElement:{scrollHeight:0},body:new Element(),elementFromPoint:()=>null,
  addEventListener:(name,fn)=>(events[name]||=[]).push(fn),dispatchEvent:event=>{for(const fn of events[event.type]||[])fn(event);},createElement:()=>new Element(),createTextNode:text=>({textContent:text})};
- const window={innerHeight:800,innerWidth:1000,scrollY:0,scrollTo(){},scrollBy(){},addEventListener:(name,fn)=>(windows[name]||=[]).push(fn),location:{assign:url=>navigations.push(url)},
+ const window={innerHeight:800,innerWidth:1000,scrollY:0,scrollTo(){},scrollBy(){},addEventListener:(name,fn)=>(windows[name]||=[]).push(fn),location:{hash:'',assign:url=>navigations.push(url)},
  SudaLive:{epoch:'epoch',subscribe(type,params,apply,position){calls.push({op:type+'.open',params,position});},request:async(op,params)=>{calls.push({op,params}); return request(op,params);}}};
  const timers=[];
  const context={window,document,sessionStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)},console,TextEncoder,URLSearchParams,crypto:require('node:crypto').webcrypto,ResizeObserver:class {observe(){}},
@@ -42,8 +42,9 @@ function fixture({kind='peer', id='42', storage=new Map(), request=async()=>{}, 
  const emit=(name,detail)=>document.dispatchEvent({type:'sudagureum:'+name,detail});
  const state={send:{available:true,feedback:''},submissions:{changes:[]}};
  if(kind==='channel') Object.assign(state,{topic:{text:null,state:'unknown',revision:'0'},collection:{state:'collecting',gaps:[]},membership:{state:'joined',reason:''}});
- context.test.applyConversation({server,conversation:id,kind,generation:'view',entries:[],state,position:{message:'0'},more:false});
- emit('account',{state:{servers:[{key:server,connection:{state:'connected'}}]}});
+ emit('conversation-scope',{server,conversation:id,generation:'view'});
+ context.test.applyConversation({server,conversation:id,kind,generation:'view',entries:[],state,position:{epoch:'epoch',message:'0'},more:false});
+ emit('account',{epoch:'epoch',state:{servers:[{key:server,connection:{state:'connected'}}]}});
  return {context,test:context.test,nodes,storage,calls,navigations,emit,windows,timers,async input(text){nodes.get('draft').value=text;await nodes.get('draft').fire('input');},submit:()=>form.fire('submit')};
 }
 
@@ -142,9 +143,10 @@ const cases = {
    const {f,attempt}=await reserve();let rejectLookup;
    const identity=viewIdentity(view);
    const recovered=fixture({...identity,storage:f.storage,request:async()=>await new Promise((resolve,reject)=>rejectLookup=reject)});
+   recovered.emit('conversation-scope',{server:'net',conversation:identity.id,generation:'new-selection'});
    recovered.test.applyConversation({server:'net',conversation:identity.id,kind:identity.kind,generation:'new-selection',
     entries:[],state:{send:{available:true,feedback:''},submissions:{changes:[]},topic:{text:null,state:'unknown',revision:'0'},
-     collection:{state:'collecting',gaps:[]},membership:{state:'joined',reason:''}},position:{message:'0'},more:false});
+     collection:{state:'collecting',gaps:[]},membership:{state:'joined',reason:''}},position:{epoch:'epoch',message:'0'},more:false});
    rejectLookup(Object.assign(new Error('absent on old selection'),{code:'submission_not_found'}));await tick();
    equal(recovered.test.pending.id,attempt.id);equal(saved(f).pending.id,attempt.id);
    equal(saved(f,'channel','4').pending.id,attempt.id);

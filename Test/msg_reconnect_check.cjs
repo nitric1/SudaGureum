@@ -34,7 +34,7 @@ function fixture({source='source',kind='channel',draftText,operation='submission
   reply(envelope){this.onmessage({data:JSON.stringify(envelope)});}
   close(){this.readyState=3;if(this.onclose)this.onclose();}
  }
- const window={innerHeight:800,innerWidth:1000,scrollY:0,location:{host:'fixture.invalid'},scrollTo(){},scrollBy(){},addEventListener:(name,fn)=>(windowEvents[name]||=[]).push(fn)};
+ const window={innerHeight:800,innerWidth:1000,scrollY:0,location:{host:'fixture.invalid',hash:''},scrollTo(){},scrollBy(){},addEventListener:(name,fn)=>(windowEvents[name]||=[]).push(fn)};
  context={window,document,WebSocket:Socket,console,TextEncoder,URLSearchParams,crypto:require('node:crypto').webcrypto,AbortController,fetch:async()=>({status:204}),ResizeObserver:class{observe(){}},sessionStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)},
  CustomEvent:class{constructor(type,params){this.type=type;this.detail=params?.detail;}},setTimeout:(fn,delay=0)=>{const id=++timerId;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id),requestAnimationFrame:()=>0,cancelAnimationFrame(){}};
  const live=fs.readFileSync(root+'live.js','utf8'),first=live.indexOf('\n(() => {');

@@ -1,0 +1,130 @@
+// Exercise the actual composer through its DOM and existing delivery events without a service.
+// DOM/transport doubles are test-only; runtime acceptance remains in composer_state.py.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const {webcrypto} = require('node:crypto');
+class Element {
+  constructor() { this.scrollHeight = 600; this.scrollTop = 0; this.clientHeight = 600; this.dataset = {}; this.children = []; this.handlers = new Map(); this.value = ''; this.textContent = ''; this.hidden = false; this.disabled = false; }
+  addEventListener(name, callback) { if (!this.handlers.has(name)) this.handlers.set(name, []); this.handlers.get(name).push(callback); }
+  dispatchEvent(event) { for (const callback of this.handlers.get(event.type) || []) callback(event); return true; }
+  async fire(type, detail) { for (const callback of this.handlers.get(type) || []) await callback({type, detail, preventDefault() {}}); }
+  append(...children) { this.children.push(...children); }
+  prepend(...children) { this.children.unshift(...children); }
+  closest() { return null; }
+  getBoundingClientRect() { return {top: 0, bottom: 600, left: 0, right: 900}; }
+  get cells() { return this.children; }
+  querySelectorAll() { return []; }
+  querySelector() { return null; }
+  replaceChildren(...children) { this.children = children; }
+  focus() { this.focused = true; }
+  setAttribute() {}
+}
+function fixture(kind = 'channel', saved = null) {
+  const ids = new Map(), add = id => { const node = new Element(); ids.set(id, node); return node; };
+  for (const id of ['history-log', 'composer', 'draft', 'send', 'send-status', 'send-availability', 'composer-notices', 'channel-feedback',
+    'history-messages', 'live-status', 'new-messages', 'check-submission', 'recover-attempt', 'pending-destination', 'updated-attempts',
+    'sign-out', 'peer-open', 'rejoin-channel']) add(id);
+  const form = ids.get('composer');
+  form.dataset = {account: 'owner', server: 'server-1', kind, target: kind === 'channel' ? '#room' : 'Peer', latest: '/history?conversation=9007199254740999'};
+  form.elements = {conversation: {value: '9007199254740999'}};
+  const table = ids.get('history-messages'); table.dataset = {earlier: 'false', cursor: '0', revision: '0'}; table.tBodies = [new Element()];
+  ids.get('send').disabled = true;
+  const details = new Element(), key = new Element();
+  const rejoin = ids.get('rejoin-channel'); rejoin.closest = () => details; rejoin.querySelector = () => key;
+  const document = new Element(); document.createElement = () => new Element(); document.getElementById = id => ids.get(id) || null;
+  document.documentElement = {scrollHeight: 600}; document.body = new Element(); document.visibilityState = 'visible';
+  const window = new Element(); window.innerHeight = 600; window.innerWidth = 900; window.scrollY = 0;
+  window.scrollTo = window.scrollBy = () => {}; window.location = {hash: '', assign() {}};
+  const storage = new Map(), storageKey = 'SudaGureumDraft:0.9:' + JSON.stringify(['owner', 'server-1', kind, form.elements.conversation.value]);
+  if (saved) storage.set(storageKey, JSON.stringify(saved));
+  const requests = [];
+  let apply;
+  window.SudaLive = {subscribe(name, params, callback) { apply = callback; }, request(op, params) {
+    requests.push({op, params});
+    return Promise.resolve({...params, state: 'unknown', text: 'held text', detail: 'Fixture unknown outcome'});
+  }};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../Web/static/history.js'), 'utf8'), {
+    window, document, console, CustomEvent, TextEncoder, URLSearchParams, crypto: webcrypto,
+    sessionStorage: {getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value)},
+    setTimeout() { return 1; }, clearTimeout() {}, requestAnimationFrame() { return 1; }, cancelAnimationFrame() {},
+    ResizeObserver: class {observe() {}}
+  });
+  const event = (name, detail) => document.fire('sudagureum:' + name, detail);
+  const account = (state = 'connected', diagnostic = '', epoch = 'epoch-1', key = 'server-1') => event('account', {
+    epoch, state: {servers: [{key, label: 'Network [one]', connection: {state, diagnostic}}]}
+  });
+  const scope = (generation = 'view-1') => event('conversation-scope', {server: form.dataset.server, conversation: form.elements.conversation.value, generation});
+  const delivery = (membership = 'joined', available = true, generation = 'view-1', epoch = 'epoch-1', controls = true) => apply({
+    server: form.dataset.server, conversation: form.elements.conversation.value, kind, generation,
+    history: 'continued', more: false, entries: [], position: {epoch, message: '0'},
+    state: {membership: {state: membership, reason: membership === 'refused' ? 'Bad key <private>' : ''},
+      topic: {text: null}, send: {available, feedback: 'Specific send feedback'}, controls: {available: controls, join: 'join-1'},
+      submissions: {changes: []}}
+  });
+  const draft = async text => { ids.get('draft').value = text; await ids.get('draft').fire('input'); };
+  return {ids, details, key, account, scope, delivery, event, draft, requests, storage, storageKey,
+    warning: () => ids.get('composer-notices').children[0].textContent, window};
+}
+(async () => {
+  const f = fixture();
+  await f.draft('kept draft'); await f.scope(); f.delivery();
+  assert.equal(f.ids.get('send').disabled, true, 'Conversation availability cannot replace account readiness');
+  await f.account(); assert.equal(f.ids.get('send').disabled, false); assert.equal(f.ids.get('composer-notices').hidden, true);
+  assert.equal(f.ids.get('send-availability').hidden, true, 'Healthy composer has no readiness notice');
+  assert.equal(f.ids.get('live-status').className, 'visually-hidden', 'Idle synchronization status has no visual row');
+  await f.event('transport', 'Live updates paused. Reconnecting…');
+  assert.equal(f.ids.get('live-status').className, '', 'Meaningful web connection feedback stays visible');
+  f.delivery('joined', false);
+  assert.equal(f.warning(), '', 'Unavailable sending is not departure or disconnection');
+  for (const command of ['/nick Other', '/away gone', '/query Peer', '/msg Peer hello', '/topic']) {
+    await f.draft(command); assert.equal(f.ids.get('send').disabled, false, command);
+  }
+  for (const command of ['/topic edited', '/invite Peer', '/mode +o Peer', '/kick Peer']) {
+    await f.draft(command); assert.equal(f.ids.get('send').disabled, false, command);
+    f.delivery('joined', false, 'view-1', 'epoch-1', false); assert.equal(f.ids.get('send').disabled, true, command + ' needs channel controls');
+    f.delivery('joined', false);
+  }
+  for (const text of ['ordinary', '/me action', '//literal']) { await f.draft(text); assert.equal(f.ids.get('send').disabled, true); }
+  await f.account('connecting', 'Registration pending'); f.delivery('archived', false);
+  assert.match(f.warning(), /Connecting to Network \[one\]\. Connection state: connecting\. Registration pending You left #room\./);
+  assert.equal(f.ids.get('draft').disabled, false);
+  await f.ids.get('composer-notices').children[2].fire('click'); assert.equal(f.details.open, true); assert.equal(f.key.focused, true);
+  for (const state of ['stopped', 'waiting_to_retry', 'needs_attention']) {
+    await f.account(state, 'Specific <diagnostic>'); f.delivery('archived', true);
+    assert.match(f.warning(), /Disconnected from Network \[one\]\./); assert.ok(f.warning().includes(state));
+    assert.ok(f.warning().includes('Specific <diagnostic>')); assert.ok(f.warning().includes('You left #room.'));
+    assert.equal(f.ids.get('send').disabled, true);
+    const before = f.requests.length; await f.ids.get('composer').fire('submit'); assert.equal(f.requests.length, before, 'Form dispatch is gated too');
+  }
+  await f.account();
+  for (const state of ['joining', 'refused', 'leaving', 'stopped']) {
+    f.delivery(state, false); assert.doesNotMatch(f.warning(), /You left|Disconnected/);
+    if (state === 'refused') assert.ok(f.warning().includes('Bad key <private>'));
+  }
+  f.delivery(); await f.draft('web-only draft'); await f.event('disconnected');
+  assert.equal(f.ids.get('send').disabled, true); assert.equal(f.warning(), ''); assert.equal(f.ids.get('draft').value, 'web-only draft');
+  assert.match(f.ids.get('send-availability').textContent, /Live updates/);
+  await f.scope('view-2'); f.delivery('joined', true, 'view-1'); await f.account();
+  assert.equal(f.ids.get('send').disabled, true, 'Stale conversation generation cannot restore readiness');
+  f.delivery('joined', true, 'view-2'); assert.equal(f.ids.get('send').disabled, false);
+  assert.equal(f.requests.filter(r => r.op === 'submission.send').length, 0, 'Reconnect never replays a send');
+  await f.account('connected', '', 'new-epoch'); assert.equal(f.ids.get('send').disabled, true);
+  f.delivery('joined', true, 'view-2', 'new-epoch'); assert.equal(f.ids.get('send').disabled, false);
+  await f.account('connected', '', 'new-epoch', 'other-server'); assert.equal(f.ids.get('send').disabled, true);
+  assert.equal(f.warning(), '', 'Another server cannot establish current IRC state');
+  await f.event('transport', 'Session expired. Sign in again to continue.'); await f.account();
+  assert.equal(f.ids.get('send').disabled, true); assert.equal(f.ids.get('draft').value, 'web-only draft');
+  const peer = fixture('peer'); await peer.scope(); await peer.account(); peer.delivery('archived');
+  assert.equal(peer.warning(), '', 'Peer has no membership'); assert.equal(peer.ids.get('send').disabled, false);
+  await peer.draft('/topic'); assert.equal(peer.ids.get('send').disabled, true);
+  const pending = fixture('channel', {draft: 'newer edit', revision: 2, pending: {id: 'pending-id', text: 'held text', revision: 1, server: 'server-1', conversation: '9007199254740999'}});
+  await pending.scope(); await pending.account(); pending.delivery();
+  assert.equal(pending.ids.get('send').disabled, true, 'Pending result preserves duplicate-send gate');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pending.ids.get('draft').value, 'newer edit');
+  assert.ok(pending.requests.every(r => r.op === 'submission.get'), 'Recovery only looks up saved results');
+  console.log('PASS: account/conversation agreement, state notices, command gates, generation/epoch retirement, WSS-only outage, draft/pending recovery, DM and rejoin focus');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+

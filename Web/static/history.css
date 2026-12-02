@@ -136,3 +136,7 @@ tr:target { outline:2px solid #aa7419; outline-offset:-2px; background:#f3eacb; 
 #workspace-navigation button { color:var(--ink); }
 #workspace-catalog > section > h3 { min-height:39px; padding:11px 7px; border-bottom:1px solid #3a554b; }
 .composer-prompt { color:var(--green); margin-left:6px; font:bold 18px var(--mono); }
+
+#composer-notices { margin-bottom:4px; padding-left:7px; border-left:2px solid #a56619; color:#774715; font-size:12px; overflow-wrap:anywhere; }
+#composer-notices p { margin:0; }
+#composer-notices a, #composer-notices button { margin-right:8px; }

@@ -66,6 +66,7 @@
       <p id="peer-query-status" role="status"></p>
     </form>
   </section>
+      <section class="command-help" aria-label="Composer commands"><h3>Commands</h3><p>Commands: /query Nick opens private history; /msg Nick text sends private text; /nick NewNick; /away [reason] sets or clears away; /me text sends an action{{#is_channel}}; /topic [text] shows or sets the topic; /mode +o nick (or -o, +v, -v) changes a role; /invite nick invites; /kick nick [reason] asks for confirmation{{/is_channel}}. Start with // to send a literal slash.</p></section>
         </div>
       </details>
     </header>
@@ -118,7 +119,7 @@
       <button id="send" type="submit" disabled>Send</button></div>
       {{#is_channel}}<p id="nickname-completion-help" class="visually-hidden">Tab completes a nickname. For multiple matches, use Up and Down to choose and Enter to confirm. Escape dismisses; Tab leaves the choices.</p>
       <p id="nickname-completion-status" role="status" class="visually-hidden"></p>{{/is_channel}}
-      <details class="command-help"><summary>Commands</summary><p>Commands: /query Nick opens private history; /msg Nick text sends private text; /nick NewNick; /away [reason] sets or clears away; /me text sends an action{{#is_channel}}; /topic [text] shows or sets the topic; /mode +o nick (or -o, +v, -v) changes a role; /invite nick invites; /kick nick [reason] asks for confirmation{{/is_channel}}. Start with // to send a literal slash.</p></details>
+
       <p id="send-availability" role="status">Checking conversation availability…</p>
       <p id="channel-feedback" role="status"></p>
       <p id="send-status" role="status" aria-live="polite"></p>

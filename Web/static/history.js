@@ -9,11 +9,16 @@
   const send = document.getElementById('send');
   const feedback = document.getElementById('send-status');
   const availability = document.getElementById('send-availability');
+  const notices = document.getElementById('composer-notices');
   const channelFeedback = document.getElementById('channel-feedback');
   const table = document.getElementById('history-messages');
   const collection = document.getElementById('collection');
   const topic = document.getElementById('channel-topic');
   const liveStatus = document.getElementById('live-status');
+  const showLive = text => {
+    liveStatus.textContent = text;
+    liveStatus.className = text === 'History is up to date.' ? 'visually-hidden' : '';
+  };
   const arrivals = document.getElementById('new-messages');
   const earlier = table.dataset.earlier === 'true';
   let following = !earlier, unread = 0;
@@ -70,6 +75,66 @@
   let pending = null, lastAttempt = null, revision = 0, stopped = false, available = false, posting = false;
   let selection = null, serverReady = false, controlPosting = false;
   let channelControlJoin = null, knownTopic = null;
+  let selectedServer = null, membershipState = null, expectedSelection = null;
+  let accountEpoch = null, conversationEpoch = null, transportLost = false, stoppedReason = null;
+  // A conversation can arrive before its account snapshot, or outlive an IRC disconnect.
+  // Only fresh, matching views of both streams permit dispatch.
+  const selectedReady = () => !!selection && serverReady && accountEpoch === conversationEpoch;
+  const messageReady = () => selectedReady() && available;
+  const channelReady = () => selectedReady() && channelControlJoin;
+  const warningText = document.createElement('p'), serverAction = document.createElement('a');
+  const rejoinAction = document.createElement('button'), retryJoin = document.createElement('a');
+  serverAction.href = '/servers'; serverAction.textContent = 'Manage server connection';
+  rejoinAction.type = 'button'; rejoinAction.textContent = 'Rejoin channel';
+  retryJoin.href = '/channels'; retryJoin.textContent = 'Review channel join';
+  notices?.append(warningText, serverAction, rejoinAction, retryJoin);
+  rejoinAction.addEventListener('click', () => {
+    const rejoin = document.getElementById('rejoin-channel');
+    if (!rejoin || rejoin.hidden) return;
+    const details = rejoin.closest('details');
+    if (details) details.open = true;
+    document.dispatchEvent(new CustomEvent('sudagureum:visibility'));
+    (rejoin.querySelector('input[name="key"]') || rejoin.querySelector('button')).focus();
+  });
+  const updateNotices = () => {
+    if (!notices) return;
+    const warnings = [], connection = selectedServer?.connection;
+    const server = selectedServer?.label || selectedServer?.name || form.dataset.server;
+    if (connection?.state === 'connecting') warnings.push('Connecting to ' + server + '.');
+    if (['stopped', 'waiting_to_retry', 'needs_attention'].includes(connection?.state))
+      warnings.push('Disconnected from ' + server + '.');
+    const serverWarning = warnings.length > 0;
+    if (serverWarning) {
+      warnings.push('Connection state: ' + connection.state + '.');
+      if (connection.diagnostic) warnings.push(connection.diagnostic);
+    }
+    if (membershipState?.state === 'archived')
+      warnings.push('You left ' + form.dataset.target + '. Rejoin to send messages.');
+    else if (membershipState?.state === 'refused')
+      warnings.push('Join refused' + (membershipState.reason ? ': ' + membershipState.reason : '.'));
+    else if (membershipState && membershipState.state !== 'joined') {
+      warnings.push(({joining: 'Joining ' + form.dataset.target + '.', leaving: 'Leaving ' + form.dataset.target + '.',
+        stopped: 'Channel membership stopped.'})[membershipState.state] || 'Checking channel membership.');
+      if (membershipState.reason) warnings.push(membershipState.reason);
+    }
+    const text = warnings.join(' ');
+    if (warningText.textContent !== text) warningText.textContent = text;
+    if ((document.activeElement === serverAction && !serverWarning) ||
+        (document.activeElement === rejoinAction && membershipState?.state !== 'archived') ||
+        (document.activeElement === retryJoin && membershipState?.state !== 'refused')) draft.focus();
+    serverAction.hidden = !serverWarning;
+    rejoinAction.hidden = membershipState?.state !== 'archived';
+    retryJoin.hidden = membershipState?.state !== 'refused';
+    notices.hidden = !text;
+  };
+  const updateAvailability = () => {
+    availability.textContent = stoppedReason || (stopped ? 'Sending is stopped. Your draft remains editable.' : !selection || !selectedServer || accountEpoch !== conversationEpoch ?
+      transportLost ? 'Live updates are unavailable. Your draft remains editable.' : 'Checking conversation availability. Your draft remains editable.' : messageReady() ? '' : !serverReady ?
+      'Waiting for the IRC connection. Your draft remains editable.' : kind === 'channel' ?
+      'Waiting for confirmed channel entry. Your draft remains editable.' :
+      'Private reply unavailable. The saved destination and history remain unchanged; your draft remains editable.');
+    availability.hidden = !availability.textContent;
+  };
   const parseComposer = text => {
     if (!text.startsWith('/')) return {operation: 'submission.send', payload: text};
     if (text.startsWith('//')) return {operation: 'submission.send', payload: text.slice(1)};
@@ -177,30 +242,41 @@
   const updateSend = () => {
     const control = /^\/(?:nick|away|query|msg)(?: |$)/i.test(draft.value);
     const localTopic = /^\/topic *$/i.test(draft.value), channelControl = /^\/(?:topic|mode|invite|kick)(?: |$)/i.test(draft.value);
-    send.disabled = stopped || controlPosting || !!pending || (localTopic ? kind !== 'channel' : channelControl ? !channelControlJoin || !selection :
-      control ? !serverReady || !selection : !available);
+    send.disabled = stopped || controlPosting || !!pending || (localTopic ? kind !== 'channel' : channelControl ? !channelReady() :
+      control ? !selectedReady() : !messageReady());
     const peerOpen = document.getElementById('peer-open');
-    if (peerOpen) peerOpen.disabled = stopped || controlPosting || !!pending || !serverReady || !selection;
+    if (peerOpen) peerOpen.disabled = stopped || controlPosting || !!pending || !selectedReady();
+    updateNotices(); updateAvailability();
     document.dispatchEvent(new CustomEvent('sudagureum:channel-controls'));
 
   };
   document.addEventListener('sudagureum:account', event => {
-    serverReady = event.detail.state.servers.some(server => server.key === form.dataset.server && server.connection.state === 'connected');
+    if (stopped) return;
+    selectedServer = event.detail.state.servers.find(server => server.key === form.dataset.server) || null;
+    accountEpoch = event.detail.epoch;
+    serverReady = selectedServer?.connection.state === 'connected';
     updateSend();
   });
-  document.addEventListener('sudagureum:conversation-scope', () => { selection = null; updateSend(); });
+  document.addEventListener('sudagureum:conversation-scope', event => {
+    if (event.detail.server !== form.dataset.server || event.detail.conversation !== conversation) return;
+    expectedSelection = event.detail.generation;
+    selection = null; available = false; channelControlJoin = null; membershipState = null; conversationEpoch = null;
+    liveCaughtUp = false; updateSend();
+  });
   const show = value => { feedback.textContent = value; };
   const unknown = 'Send outcome unknown';
   const stop = () => {
-    stopped = true; available = false; clearTimeout(readTimer); clearTimeout(lookupTimer);
+    stopped = true; available = false; serverReady = false; selectedServer = null; membershipState = null;
+    expectedSelection = selection = channelControlJoin = accountEpoch = conversationEpoch = null;
+    clearTimeout(readTimer); clearTimeout(lookupTimer);
     if (readFrame !== null) cancelAnimationFrame(readFrame);
     updateSend();
   };
   window.addEventListener('pagehide', () => { save(); stop(); });
-  document.addEventListener('sudagureum:resume', () => { stopped = false; beginRecovery(); });
+  document.addEventListener('sudagureum:resume', () => { stopped = false; stoppedReason = null; beginRecovery(); updateSend(); });
   document.getElementById('sign-out').addEventListener('submit', stop);
   document.getElementById('leave-channel')?.addEventListener('submit', () => {
-    save(); stop(); availability.textContent = 'Leaving the channel. Your draft remains editable.';
+    save(); stoppedReason = 'Leaving the channel. Your draft remains editable.'; stop();
   });
   const overlaps = (a, b) => a.top < b.bottom && a.bottom > b.top && a.left < b.right && a.right > b.left;
   const logCovered = () => {
@@ -377,7 +453,7 @@
   };
   checkSubmission.onclick = () => { lookupFailures = 0; lookupPending(); };
   const requestChannelControl = async (operation, arguments_) => {
-    if (kind !== 'channel' || stopped || controlPosting || pending || !selection || !channelControlJoin)
+    if (kind !== 'channel' || stopped || controlPosting || pending || !channelReady())
       throw new Error('This live channel is unavailable. Keep your text.');
     const generation = selection, join = channelControlJoin;
     controlPosting = true; updateSend();
@@ -390,7 +466,7 @@
     } finally { controlPosting = false; updateSend(); }
   };
   window.SudaChannelControls = Object.freeze({
-    get binding() { return kind === 'channel' && !stopped && selection && channelControlJoin ? {server: form.dataset.server, channel, generation: selection, join: channelControlJoin} : null; },
+    get binding() { return kind === 'channel' && !stopped && channelReady() ? {server: form.dataset.server, channel, generation: selection, join: channelControlJoin} : null; },
     get busy() { return controlPosting || !!pending; },
     get topic() { return knownTopic; },
     request: requestChannelControl
@@ -408,7 +484,7 @@
       roster.members.some(member => member.member === binding.member && member.nickname === binding.nickname);
   };
   const ensurePeer = async binding => {
-    if (stopped || controlPosting || pending || !serverReady || !selection)
+    if (stopped || controlPosting || pending || !selectedReady())
       throw new Error('The selected server is unavailable. Keep your text.');
     if (!binding.member && !validNick(binding.nickname)) throw new Error('Enter one valid destination nickname.');
     const generation = selection;
@@ -426,7 +502,7 @@
     } finally { controlPosting = false; updateSend(); }
   };
   window.SudaPeers = Object.freeze({
-    get busy() { return stopped || controlPosting || !!pending || !selection || !serverReady; },
+    get busy() { return stopped || controlPosting || !!pending || !selectedReady(); },
     async open(binding) {
       const peer = await ensurePeer(binding);
       if (save()) window.location.assign('/history?' + new URLSearchParams({conversation: peer.conversation}));
@@ -536,7 +612,7 @@
       return;
     }
     if (parsed.operation.startsWith('irc.')) {
-      if (!serverReady || !selection) return;
+      if (!selectedReady()) return;
       const attempt = {text: draft.value, revision}, generation = selection;
       controlPosting = true; updateSend(); show('Waiting for IRC confirmation…');
       try {
@@ -553,7 +629,7 @@
       } finally { controlPosting = false; save(); updateSend(); }
       return;
     }
-    if (!available) return;
+    if (!messageReady()) return;
     if (!validSend(parsed.payload, parsed.operation === 'submission.action')) {
       show('Enter one nonempty line within the IRC byte limit, without protocol or CTCP delimiters.'); return;
     }
@@ -625,11 +701,14 @@
   };
   let received = cursor;
   const applyConversation = result => {
-    if (stopped || result.conversation !== conversation || result.kind !== kind || result.server !== form.dataset.server) return;
+    if (stopped || result.conversation !== conversation || result.kind !== kind || result.server !== form.dataset.server ||
+        result.generation !== expectedSelection) return;
     const selected = selection !== result.generation;
     selection = result.generation;
     const followAtApply = following && atLiveEnd() && !logCovered(), position = followAtApply ? null : capturePosition();
     const state = result.state;
+    conversationEpoch = result.position.epoch; transportLost = false;
+    membershipState = kind === 'channel' ? state.membership : null;
     channelControlJoin = state.controls?.available && typeof state.controls.join === 'string' ? state.controls.join : null;
     knownTopic = kind === 'channel' ? state.topic.text : null;
     if (result.history === 'recent') {
@@ -679,9 +758,7 @@
     }
     available = state.send.available;
     channelFeedback.textContent = state.send.feedback;
-    availability.textContent = available ? 'Ready to send.' : kind === 'channel' ?
-      'Waiting for confirmed channel entry. Your draft remains editable.' :
-      'Private reply unavailable. The saved destination and history remain unchanged; your draft remains editable.';
+
     for (const attempt of state.submissions.changes)
       settle({...attempt, server: form.dataset.server, conversation, state: attempt.state === 'awaiting_feedback' ? 'sent' : attempt.state,
         feedback_pending: attempt.state === 'awaiting_feedback', detail: attempt.error});
@@ -694,18 +771,19 @@
     showArrivals(); queueRead(); updateSend();
     if (selected) lookupPending();
     if (recovering) { recoveredIncoming += arrived; recovering = result.more; }
-    liveStatus.textContent = result.more ? 'Catching up…' : recoveredIncoming ?
-      'Recovered ' + recoveredIncoming + ' incoming message' + (recoveredIncoming === 1 ? '.' : 's.') : 'History is up to date.';
+    showLive(result.more ? 'Catching up…' : recoveredIncoming ?
+      'Recovered ' + recoveredIncoming + ' incoming message' + (recoveredIncoming === 1 ? '.' : 's.') : 'History is up to date.');
   };
   document.addEventListener('sudagureum:transport', event => {
-    liveStatus.textContent = event.detail;
-    if (event.detail.startsWith('Session expired')) { stop(); availability.textContent = event.detail; }
+    showLive(event.detail);
+    if (event.detail.startsWith('Session expired')) { stoppedReason = event.detail; stop(); }
   });
   document.addEventListener('sudagureum:disconnected', () => {
-    beginRecovery();
+    beginRecovery(); transportLost = true;
     if (controlPosting) show('Command unconfirmed. Keep your draft; it will not be replayed.');
-    available = false; serverReady = false; selection = null; channelControlJoin = null; updateSend(); liveCaughtUp = false;
-    availability.textContent = 'Connection status unavailable. Your draft remains editable.';
+    available = false; serverReady = false; selectedServer = null; membershipState = null;
+    expectedSelection = selection = channelControlJoin = accountEpoch = conversationEpoch = null;
+    updateSend(); liveCaughtUp = false;
     if (pending && pending.conversation !== conversation) showDestination(pending);
   if (pending) show(unknown + '. The submitted text is retained.');
   });
@@ -855,6 +933,9 @@
     rosterScope = {membership: next.membership, mapping_generation: next.mapping_generation, availability_generation: next.availability_generation};
     pending = next.revision; failures = 0; stale();
     if (!fetching) schedule(25);
+  });
+  document.addEventListener('sudagureum:account', event => {
+    if (scope && !event.detail.state.servers.some(server => server.key === scope.server && server.connection.state === 'connected')) reset();
   });
   for (const name of ['disconnected', 'resume']) document.addEventListener('sudagureum:' + name, reset);
   document.addEventListener('sudagureum:transport', event => { if (event.detail.startsWith('Session expired')) reset(); });
