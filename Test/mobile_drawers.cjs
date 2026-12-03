@@ -23,19 +23,23 @@ async function drawerCases(page) {
     await expect(nav).toHaveAttribute('aria-modal', 'true'); await expect(navToggle).toHaveAttribute('aria-expanded', 'true');
     await expect(page.locator('#workspace-navigation-close')).toBeFocused();
     assert.equal(await page.evaluate(() => document.getElementById('workspace-main').inert), true);
-    // Test against browser-computed tabbables, including the sign-out form.
-    await nav.evaluate(panel => {
-        const nodes = [...panel.querySelectorAll('a[href],button,input,summary,[tabindex]')]
-            .filter(node => !node.disabled && node.tabIndex >= 0 && node.getClientRects().length);
-        nodes.at(-1).focus();
-    });
-    await page.keyboard.press('Tab'); await expect(page.locator('#workspace-navigation-close')).toBeFocused();
-    await page.keyboard.press('Shift+Tab');
-    assert.equal(await nav.evaluate(panel => {
-        const nodes = [...panel.querySelectorAll('a[href],button,input,summary,[tabindex]')]
-            .filter(node => !node.disabled && node.tabIndex >= 0 && node.getClientRects().length);
-        return document.activeElement === nodes.at(-1);
-    }), true);
+    const gear = nav.getByLabel('Account settings', {exact:true});
+    const account = nav.locator('#workspace-account');
+    const signOut = nav.locator('#sign-out button');
+    const close = page.locator('#workspace-navigation-close');
+    await expect(signOut).toBeHidden();
+    await page.keyboard.press('Shift+Tab'); await expect(gear).toBeFocused();
+    await page.keyboard.press('Tab'); await expect(close).toBeFocused();
+    await page.keyboard.press('Shift+Tab'); await gear.press('Enter');
+    await expect(account.locator('.workspace-account-popup > p')).toHaveText('Account: ' + process.env.SUDA_TEST_USER);
+    await page.keyboard.press('Tab'); await expect(signOut).toBeFocused();
+    await page.keyboard.press('Escape'); await expect(gear).toBeFocused();
+    await expect(signOut).toBeHidden();
+    await expect(nav).toHaveAttribute('aria-modal', 'true');
+    await gear.press('Space'); await expect(signOut).toBeVisible();
+    await page.keyboard.press('Tab'); await expect(signOut).toBeFocused();
+    await page.keyboard.press('Tab'); await expect(close).toBeFocused();
+    await expect(signOut).toBeHidden();
     await page.keyboard.press('Escape'); await expect(navToggle).toBeFocused(); await expect(nav).toBeHidden();
     assert.equal(await page.evaluate(() => document.getElementById('workspace-main').inert), false);
     await navToggle.click(); await page.locator('#workspace-navigation-close').click(); await expect(navToggle).toBeFocused();
@@ -46,8 +50,11 @@ async function drawerCases(page) {
     await page.locator('#workspace-details > summary').click();
     await log.click({position:{x:10,y:10}}); await expect(page.locator('#workspace-details')).not.toHaveAttribute('open', '');
     // The same eligible desktop roster can be collapsed without changing draft or log scroll.
-    await navToggle.click(); await page.setViewportSize({width:761, height:800});
+    await navToggle.click(); await gear.press('Enter');
+    await page.keyboard.press('Tab'); await expect(signOut).toBeFocused();
+    await page.setViewportSize({width:761, height:800});
     await expect(navToggle).toBeHidden(); await expect(nav).not.toHaveAttribute('aria-modal', 'true');
+    await expect(signOut).toBeHidden(); await expect(gear).toBeFocused();
     assert.equal(await page.evaluate(() => !!document.activeElement.closest('[hidden],[inert]')), false);
     assert.equal(await page.evaluate(() => document.body.dataset.historyCovered), undefined);
     await page.setViewportSize({width:390, height:720});
@@ -180,6 +187,12 @@ if (require.main === module) {
             await page.locator('#rejoin-channel button').click(); await ready();
             assert.equal(await page.evaluate(() => window.socketProbe.connections.filter(s => s.readyState === WebSocket.OPEN).length), 1);
             assert.equal(await page.evaluate(() => window.socketProbe.requests.some(r => /typing/i.test(r.op))), false);
+            await navToggle.click();
+            await page.getByLabel('Account settings', {exact:true}).press('Enter');
+            await page.keyboard.press('Tab');
+            await expect(page.locator('#sign-out button')).toBeFocused();
+            await page.keyboard.press('Enter');
+            await expect(page).toHaveURL('https://localhost:44444/login');
             assert.deepEqual(errors, []);
             process.stderr.write('PASS: real Chrome desktop/mobile controls, focus, stale roster, native links, completion and covered read boundaries\n');
         } finally { lines.close(); await browser.close(); }

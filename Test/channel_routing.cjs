@@ -12,6 +12,7 @@ async function run() {
         await page.getByLabel('Password').fill(process.env.SUDA_TEST_PASSWORD);
         await page.getByRole('button', {name: 'Sign in'}).click();
         const channel = name => page.locator(':is(#channel-list, #workspace-catalog) a').filter({hasText: name});
+        const messages = page.locator('#history-messages');
         await channel('#send').click();
         await page.locator('#draft').fill('draft in first channel');
         const bookmark = page.url();
@@ -37,29 +38,30 @@ async function run() {
         await expect(id).toBe('9007199254740993');
 
         await page.getByRole('link', {name: 'Earlier messages', exact: true}).click();
-        await expect(page.locator('tbody')).toContainText('history #other');
-        await expect(page.locator('tbody')).not.toContainText('history #send');
+        await expect(messages).toContainText('history #other');
+        await expect(messages).not.toContainText('history #send');
         await openDetails(page);
         await page.getByRole('link', {name: 'Refresh to latest'}).click();
         await openDetails(page);
         await page.getByRole('link', {name: 'Messages before this interruption'}).first().click();
-        await expect(page.locator('tbody tr').last()).toContainText('history #other');
+        await expect(messages.locator('tr[data-archive-id]').last()).toContainText('history #other');
         await openDetails(page);
         await page.getByRole('link', {name: 'Refresh to latest'}).click();
         await expect(new URL(page.url()).searchParams.get('conversation')).toBe(id);
 
         await page.locator('#draft').fill('from selected channel');
         await page.locator('#send').click();
-        await expect(page.getByText('from selected channel', {exact: true}).and(page.locator('tbody pre'))).toHaveCount(1);
+        await expect(page.getByText('from selected channel', {exact: true}).and(messages.locator('pre'))).toHaveCount(1);
         await channel('#send').click();
         await expect(page.locator('#draft')).toHaveValue('draft in first channel');
-        await expect(page.locator('tbody')).not.toContainText('from selected channel');
+        await expect(messages).not.toContainText('from selected channel');
         await channel('#left').click();
-        await expect(page.locator('tbody')).toContainText('history #left');
+        await expect(messages).toContainText('history #left');
         await expect(page.locator('#send')).toBeDisabled();
         await channel('#other').click();
         const secondTab = await context.newPage();
         await secondTab.goto(otherPage.href);
+        await secondTab.getByLabel('Account settings', {exact: true}).click();
         await secondTab.getByRole('button', {name: 'Sign out'}).click();
         await expect(page.locator('#send')).toBeDisabled({timeout: 15000});
         await page.goto('https://localhost:44444/channels');

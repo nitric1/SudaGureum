@@ -65,6 +65,7 @@ async function exchange(page) {
     assert.equal(await fixture('receipt', 'A from browser'), 1);
     await page.reload();
     await checkExchange(page);
+    await page.getByLabel('Account settings', {exact: true}).click();
     await page.getByRole('button', {name: 'Sign out'}).click();
     await signIn(page);
     await checkExchange(page);
@@ -490,6 +491,7 @@ async function restoreHistory(page) {
 async function privacy(page, context) {
     const second = await context.newPage();
     await second.goto(home);
+    await second.getByLabel('Account settings', {exact: true}).click();
     await second.getByRole('button', {name: 'Sign out'}).click();
     await fixture('messages', 'only after signing back in');
     await expect(page.locator('#send')).toBeDisabled();

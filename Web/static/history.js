@@ -1455,6 +1455,30 @@ function colorNickname(label) {
   document.querySelectorAll('form[action="/logout"]').forEach(form => form.addEventListener('submit', clear));
 })();
 
+// The account disclosure and its native form also work without JavaScript.
+(() => {
+  const account = document.getElementById('workspace-account');
+  if (!account) return;
+  const dismissOutside = event => {
+    if (account.open && !account.contains(event.target)) account.open = false;
+  };
+  account.addEventListener('toggle', () => {
+    if (account.open) document.dispatchEvent(new CustomEvent('sudagureum:popup-open', {detail: account}));
+  });
+  document.addEventListener('sudagureum:popup-open', event => {
+    if (event.detail !== account) account.open = false;
+  });
+  document.addEventListener('pointerdown', dismissOutside);
+  document.addEventListener('focusin', dismissOutside);
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || !account.open || !account.contains(event.target)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    account.open = false;
+    account.querySelector('summary').focus();
+  }, true);
+})();
+
 // Topic editing uses the same live-join dispatcher as composer channel commands.
 (() => {
   const edit = document.getElementById('topic-edit'), form = document.getElementById('topic-editor');
@@ -1739,6 +1763,7 @@ function colorNickname(label) {
   decorate(membersToggle, [['circle', {cx: '8', cy: '6', r: '2.8'}],
     ['path', {d: 'M2 16c.5-5.9 11.5-5.9 12 0M13 3.8a2.5 2.5 0 0 1 0 4.8m1.4 2.8q3.2.7 3.6 4.6'}]]);
   const details = document.getElementById('workspace-details');
+  const account = document.getElementById('workspace-account');
   header.prepend(navToggle);
   if (roster) header.insertBefore(membersToggle, details);
   const backdrop = button('workspace-backdrop', 'Close panel');
@@ -1846,6 +1871,7 @@ function colorNickname(label) {
     membersToggle.hidden = !hasRoster;
     membersToggle.setAttribute('aria-expanded', String(hasRoster && (small.matches ? drawer === roster : desktopMembers)));
     navigation.hidden = small.matches && drawer !== navigation;
+    if (navigation.hidden && account) account.open = false;
     if (roster) roster.hidden = !hasRoster || (small.matches ? drawer !== roster : !desktopMembers);
     root.classList.toggle('workspace-no-roster', !roster || roster.hidden || small.matches);
     if (membersStatus) {
@@ -1859,6 +1885,7 @@ function colorNickname(label) {
   function closeDrawer(returnFocus = true) {
     if (!drawer) return;
     const old = drawer, target = opener, saved = position;
+    if (old === navigation && account) account.open = false;
     drawer = opener = position = null;
     release();
     old.classList.remove('workspace-drawer-open'); old.removeAttribute('aria-modal');
@@ -1955,7 +1982,9 @@ function colorNickname(label) {
   small.addEventListener('change', () => {
     const active = document.activeElement;
     closeDrawer(); layout();
-    if (active && !visible(active)) fallbackFocus();
+    if (active && !visible(active)) {
+      if (!account?.contains(active) || !focus(account.querySelector('summary'))) fallbackFocus();
+    }
     notify();
   });
   const resized = () => {

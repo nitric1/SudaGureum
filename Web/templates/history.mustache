@@ -6,7 +6,13 @@
     <div id="workspace-catalog"></div>
     {{> channel_list}}
     <details id="workspace-preferences"><summary>Notifications</summary></details>
-    <div class="workspace-identity"><span>Account <strong>{{user_id}}</strong></span><form id="sign-out" method="post" action="/logout"><button type="submit">Sign out</button></form></div>
+    <details class="workspace-identity" id="workspace-account">
+      <summary aria-label="Account settings" title="Account settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 3-.7 2.6-1.6.9-2.6-.7-2 3.4L4 11v2l-1.9 1.8 2 3.4 2.6-.7 1.6.9.7 2.6h4l.7-2.6 1.6-.9 2.6.7 2-3.4L18 13v-2l1.9-1.8-2-3.4-2.6.7-1.6-.9L13 3Z" transform="translate(1)"/><circle cx="12" cy="12" r="3"/></svg></summary>
+      <div class="workspace-account-popup">
+        <p>Account: <strong>{{user_id}}</strong></p>
+        <form id="sign-out" method="post" action="/logout"><button type="submit">Sign out</button></form>
+      </div>
+    </details>
   </aside>
   <section id="workspace-main" aria-label="Conversation workspace">
 {{#conversation}}

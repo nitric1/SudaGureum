@@ -23,8 +23,14 @@
   .side-row[aria-current=true] { background:#c6e3a7; color:#173a2e; font-weight:650 }
   .glyph { display:inline-grid; place-items:center; width:18px; font:16px var(--mono) }
   .count { margin-left:auto; min-width:20px; padding:1px 5px; border-radius:4px; text-align:center; color:#244538; background:#c6d5ba; font:12px/18px var(--mono) }
-  .identity { margin-top:auto; padding:8px 13px; display:flex; align-items:center; gap:6px; border-top:1px solid #39534b; font:13px var(--mono) }
-  .identity small { color:#bbcebf; font-size:11px }
+  .identity { position:relative; flex:none; margin-top:auto; padding:5px 13px; border-top:1px solid #39534b }
+  .identity summary { display:grid; place-items:center; width:36px; height:36px; margin-left:auto; border:1px solid #829e89; border-radius:4px; list-style:none; cursor:pointer }
+  .identity summary::-webkit-details-marker { display:none }
+  .identity summary:hover, .identity[open] summary { background:#29493e }
+  .identity svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linejoin:round }
+  .account-popup { position:absolute; z-index:2; inset:auto 6px 100%; border:1px solid #c7cfc3; border-radius:4px; background:var(--paper); color:var(--ink); box-shadow:0 4px 16px #10241e44; font-size:13px }
+  .account-popup p { padding:7px 9px; border-bottom:1px solid var(--line) }
+  .account-popup button { width:100%; padding:6px 9px; text-align:start }
   .workspace { display:flex; flex-direction:column; min-width:0; min-height:0 }
   header { display:flex; align-items:center; gap:10px; min-height:39px; padding:4px 10px 4px 16px; background:#f4f4eb; border-bottom:1px solid var(--line) }
   h1 { flex:none; max-width:35%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:600 15px/1.2 var(--mono); letter-spacing:-.6px }
@@ -102,7 +108,10 @@
       <h2 class="eyebrow group">Private conversations</h2>
       <button class="side-row" data-target="jun"><span class="glyph">↗</span>jun</button>
     </nav>
-    <div class="identity"><small>Nick</small><strong>mira</strong></div>
+    <details class="identity" id="account-settings">
+      <summary aria-label="Account settings" title="Account settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 3-.7 2.6-1.6.9-2.6-.7-2 3.4L4 11v2l-1.9 1.8 2 3.4 2.6-.7 1.6.9.7 2.6h4l.7-2.6 1.6-.9 2.6.7 2-3.4L18 13v-2l1.9-1.8-2-3.4-2.6.7-1.6-.9L13 3Z" transform="translate(1)"/><circle cx="12" cy="12" r="3"/></svg></summary>
+      <div class="account-popup"><p>Account: <strong>mira-owner</strong></p><button type="button">Sign out</button></div>
+    </details>
   </aside>
   <button class="scrim" tabindex="-1" aria-label="Close panel"></button>
   <main class="workspace">
@@ -205,6 +214,7 @@
     updateTypingMarker();
   }
   function closeDrawer() {
+    $("#account-settings").open = false;
     drawer?.classList.remove("open");
     $(".scrim").classList.remove("open");
     $(".workspace").inert = false;
@@ -262,12 +272,22 @@
     else { showMembers = !showMembers; panels(); }
   };
   document.querySelectorAll(".close-drawer,.scrim").forEach(el=>el.onclick=closeDrawer);
+  const accountSettings = $("#account-settings");
+  for (const type of ["pointerdown","focusin"])
+    document.addEventListener(type,e=>{ if (!accountSettings.contains(e.target)) accountSettings.open = false; });
   document.addEventListener("keydown",e=>{
+    if (e.key === "Escape" && accountSettings.open && accountSettings.contains(e.target)) {
+      e.preventDefault();
+      accountSettings.open = false;
+      accountSettings.querySelector("summary").focus();
+      return;
+    }
     if (!drawer) return;
     if (e.key === "Escape") closeDrawer();
     if (e.key !== "Tab") return;
-    const buttons = drawer.querySelectorAll("button");
-    const first = buttons[0], last = buttons[buttons.length - 1];
+    const controls = [...drawer.querySelectorAll("button,summary")]
+      .filter(node=>node.tagName === "SUMMARY" || !node.closest("details:not([open])"));
+    const first = controls[0], last = controls.at(-1);
     const boundary = e.shiftKey ? first : last;
     if (document.activeElement === boundary) {
       e.preventDefault();

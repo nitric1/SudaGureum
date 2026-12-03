@@ -36,9 +36,24 @@ h1,h2,h3,h4,p { margin:0; }
 #workspace-navigation input { width:100%; color:var(--ink); }
 #workspace-navigation p:has(+ ul), #workspace-navigation #peers-empty { padding:3px 7px; }
 #workspace-catalog > section > p { padding:0 7px; color:#bbcebf; font-size:11px; }
-.workspace-identity { margin-top:auto; padding:9px 7px; display:flex; flex-wrap:wrap; gap:6px; border-top:1px solid #39534b; font:11px var(--mono); overflow-wrap:anywhere; }
-.workspace-identity strong { display:block; font-size:13px; }
-.workspace-identity button { font-size:11px; }
+.workspace-identity { position:relative; flex:none; margin-top:auto; padding:5px 7px; border-top:1px solid #39534b; }
+.workspace-identity > summary {
+  display:grid; place-items:center; width:36px; height:36px; margin-inline-start:auto;
+  list-style:none; border:1px solid #829e89; border-radius:4px;
+}
+.workspace-identity > summary::-webkit-details-marker { display:none; }
+.workspace-identity > summary:hover, .workspace-identity[open] > summary { background:#29493e; }
+.workspace-identity svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linejoin:round; }
+.workspace-account-popup {
+  position:absolute; z-index:2; inset:auto 0 100%; max-height:min(12rem,calc(var(--workspace-view-height,100dvh) * .45)); overflow:auto;
+  border:1px solid #c7cfc3; border-radius:4px; background:var(--paper); color:var(--ink);
+  box-shadow:0 4px 16px #10241e44; font-size:13px; overflow-wrap:anywhere;
+}
+.workspace-account-popup p { padding:7px 9px; border-bottom:1px solid var(--line); }
+.workspace-account-popup button {
+  width:100%; padding:6px 9px; border:0; border-radius:0; background:transparent; text-align:start; outline-offset:-3px;
+}
+.workspace-account-popup button:hover { background:#e9eddf; }
 #workspace-main { display:flex; flex-direction:column; min-width:0; min-height:0; }
 .workspace-header { display:flex; align-items:center; gap:10px; min-height:39px; padding:4px 10px 4px 16px; background:#f4f4eb; border-bottom:1px solid var(--line); }
 .workspace-title { flex:none; max-width:35%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:600 15px/1.4 var(--mono); letter-spacing:-.6px; }
