@@ -1,4 +1,4 @@
-<form method="post" action="/join"{{#channel_id}} data-join-channel="{{channel_id}}"{{^join_retry}} hidden{{/join_retry}}{{/channel_id}}>
+<form method="post" action="/join"{{#channel_id}} id="retry-join-{{channel_id}}" data-join-channel="{{channel_id}}"{{^join_retry}} hidden{{/join_retry}}{{/channel_id}}>
   <fieldset>
   <legend>{{#channel_id}}Retry {{channel_name}}{{/channel_id}}{{^channel_id}}Join a channel{{/channel_id}}</legend>
   <input type="hidden" name="csrf" value="{{csrf}}">

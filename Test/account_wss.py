@@ -69,12 +69,29 @@ def catalog_case(executable, directory):
                 other = add_profile(cookie, token, b.port, archive)
                 added = until_account(client, lambda d: any(s["key"] == other for s in d["state"]["servers"]))
                 check(server(added, other)["connection"]["state"] == "stopped", added)
+                check(server(added, other)["connection"]["channel_types"] is None, "Stopped server exposed a current prefix set")
                 checked_control(cookie, token, other, "connect")
                 b.wait_registered("OtherNick")
                 second = join_dev(cookie, token, other, "private-key-b")
                 state(cookie, second, "Joined")
                 joined = until_account(client, lambda d: any(c["kind"] == "channel" and c["id"] == second and c["membership"]["state"] == "joined"
                                                             for c in server(d, other)['conversations']))
+                a.send(a.connections[0], b":local 005 Collector CHANTYPES=#& :channel types\r\n")
+                b.send(b.connections[0], b":local 005 OtherNick CHANTYPES=#~ :channel types\r\n")
+                until_account(client, lambda d: server(d, original)["connection"]["channel_types"] == "#&" and
+                              server(d, other)["connection"]["channel_types"] == "#~")
+                b.send(b.connections[0], b":local 005 OtherNick CHANTYPES=#, :channel types\r\n")
+                ping(b, b.connections[0], "OtherNick", "unchanged-prefixes")
+                with closing(Client("https://127.0.0.1:44444", cookie, context)) as observer:
+                    current = account_open(observer, "prefix-check")
+                    check(server(current, other)["connection"]["channel_types"] == "#~" and
+                          server(current, original)["connection"]["channel_types"] == "#&", "Invalid prefixes changed the effective sets")
+                b.send(b.connections[0], b":local 005 OtherNick CHANTYPES= :channel types\r\n")
+                empty = until_account(client, lambda d: server(d, other)["connection"]["channel_types"] == "")
+                check(server(empty, original)["connection"]["channel_types"] == "#&", "Empty prefix set affected another server")
+                b.send(b.connections[0], b":local 005 OtherNick CHANTYPES=#~ :channel types\r\n")
+                until_account(client, lambda d: server(d, other)["connection"]["channel_types"] == "#~")
+                print("PASS: account channel prefixes stay representable and isolated through valid, invalid and empty advertisements")
                 opened(client, "conversation", other, second, "conversation")
                 check(rename(cookie, token, other, "Renamed B")[0] == 303, "Rename failed")
                 renamed = until_account(client, lambda d: server(d, other)["name"] == "Renamed B")
@@ -129,6 +146,10 @@ def unread(data, channel):
 
 def consistent(data):
     state = data["state"]
+    for profile in state["servers"]:
+        types = profile["connection"]["channel_types"]
+        check(types is None or all("!" <= prefix <= "~" and prefix not in ",:" for prefix in types),
+              "Account JSON contained unusable channel prefixes")
     check(state["unread"]["revision"] == state["mentions"]["revision"], "Mixed unread/mention revisions")
     positions = {c['conversation']: int(c["read_position"]) for c in state["unread"]['conversations']}
     check(all(int(m["message"]) > positions[m['conversation']] for m in state["mentions"]["entries"]),

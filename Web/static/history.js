@@ -160,6 +160,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   const storageKey = draftKey(form.dataset.server, kind, conversation);
   let pending = null, lastAttempt = null, revision = 0, stopped = false, available = false, posting = false;
   let selection = null, serverReady = false, controlPosting = false, conversationPosition = null;
+  let joinPosting = false;
   let channelControlJoin = null, lastChannelJoin = null, retiredChannelJoin = false, knownTopic = null;
   const retiredChannelJoins = new Set();
   let selectedServer = null, membershipState = null, expectedSelection = null;
@@ -169,11 +170,14 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   const selectedReady = () => !!selection && serverReady && accountEpoch === conversationEpoch && !retiredChannelJoin;
   const messageReady = () => selectedReady() && available;
   const channelReady = () => selectedReady() && channelControlJoin;
+  const joinTypes = () => serverReady ? selectedServer?.connection?.channel_types : null;
+  const isJoinCommand = text => /^\/join(?=[\x00-\x20\s\p{White_Space}]|$)/iu.test(text);
+  const persistentDraft = text => isJoinCommand(text) ? '' : text;
   const warningText = document.createElement('p'), serverAction = document.createElement('a');
   const rejoinAction = document.createElement('button'), retryJoin = document.createElement('a');
   serverAction.href = '/servers'; serverAction.textContent = 'Manage server connection';
   rejoinAction.type = 'button'; rejoinAction.textContent = 'Rejoin channel';
-  retryJoin.href = '/channels'; retryJoin.textContent = 'Review channel join';
+    retryJoin.href = '/channels#retry-join-' + conversation; retryJoin.textContent = 'Review channel join';
   notices?.append(warningText, serverAction, rejoinAction, retryJoin);
   rejoinAction.addEventListener('click', () => {
     const rejoin = document.getElementById('rejoin-channel');
@@ -215,7 +219,9 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     notices.hidden = !text;
   };
   const updateAvailability = () => {
-    availability.textContent = stoppedReason || (stopped ? 'Sending is stopped. Your draft remains editable.' : !selection || !selectedServer || accountEpoch !== conversationEpoch ?
+    availability.textContent = stoppedReason || (stopped ? 'Sending is stopped. Your draft remains editable.' : isJoinCommand(draft.value) ?
+      typeof joinTypes() === 'string' ? '' : 'Waiting for this IRC server’s channel types. Your draft remains editable.' :
+      !selection || !selectedServer || accountEpoch !== conversationEpoch ?
       transportLost ? 'Live updates are unavailable. Your draft remains editable.' : 'Checking conversation availability. Your draft remains editable.' : messageReady() ? '' : !serverReady ?
       'Waiting for the IRC connection. Your draft remains editable.' : kind === 'channel' ?
       'Waiting for confirmed channel entry. Your draft remains editable.' :
@@ -225,6 +231,18 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   const parseComposer = text => {
     if (!text.startsWith('/')) return {operation: 'submission.send', payload: text};
     if (text.startsWith('//')) return {operation: 'submission.send', payload: text.slice(1)};
+    if (isJoinCommand(text)) {
+      const names = text.slice(5).split(/[ \t]+/).filter(Boolean);
+      const name = names[0];
+      if (!/^\/join[ \t]/i.test(text) || names.length !== 1 || /[\x00-\x20\x7f,:\s\p{White_Space}]/u.test(name) ||
+          /[\uD800-\uDFFF]/u.test(name) ||
+          new TextEncoder().encode('JOIN :' + name + '\r\n').length > 512)
+        throw new Error('Use /join with one channel name. Enter keys in the protected join or retry form on Channels.');
+      const types = joinTypes();
+      if (typeof types !== 'string') throw new Error('Wait for this IRC server’s channel types before joining.');
+      if (name.length < 2 || !types.includes(name[0])) throw new Error('Enter one valid channel name for this IRC server.');
+      return {operation: 'channel.join', name};
+    }
     const match = /^\/([^ ]+)(?: ([\s\S]*))?$/.exec(text);
     if (!match) throw new Error('Enter a supported command or use // for a literal slash.');
     const command = match[1].replace(/[A-Z]/g, c => c.toLowerCase()), argument = match[2] || '';
@@ -306,21 +324,23 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   const rows = new Set(Array.from(table.querySelectorAll('[data-archive-id]'), row => row.dataset.archiveId));
   const submissionRows = new Map();
   const save = () => {
-    try { sessionStorage.setItem(storageKey, JSON.stringify({draft: draft.value, pending, lastAttempt, revision})); return true; }
+    try { sessionStorage.setItem(storageKey, JSON.stringify({draft: persistentDraft(draft.value), pending, lastAttempt, revision})); return true; }
     catch (_) { return false; }
   };
   try {
     const saved = JSON.parse(sessionStorage.getItem(storageKey));
     if (saved) {
-      draft.value = saved.draft || ''; pending = saved.pending || null;
+      draft.value = persistentDraft(saved.draft || ''); pending = saved.pending || null;
       lastAttempt = saved.lastAttempt || null; revision = saved.revision || 0;
+      if (isJoinCommand(saved.draft)) save();
     }
   } catch (_) {}
   const updateSend = () => {
     const control = /^\/(?:nick|away|query|msg)(?: |$)/i.test(draft.value);
     const localTopic = /^\/topic *$/i.test(draft.value), channelControl = /^\/(?:topic|mode|invite|kick)(?: |$)/i.test(draft.value);
-    send.disabled = stopped || controlPosting || !!pending || (localTopic ? kind !== 'channel' : channelControl ? !channelReady() :
-      control ? !selectedReady() : !messageReady());
+    const ready = isJoinCommand(draft.value) ? typeof joinTypes() === 'string' : !pending && (localTopic ? kind === 'channel' :
+      channelControl ? channelReady() : control ? selectedReady() : messageReady());
+    send.disabled = stopped || controlPosting || joinPosting || !ready;
     const peerOpen = document.getElementById('peer-open');
     if (peerOpen) peerOpen.disabled = stopped || controlPosting || !!pending || !selectedReady();
     updateNotices(); updateAvailability();
@@ -362,7 +382,9 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     updateSend();
   };
   window.addEventListener('pagehide', () => { save(); stop(); });
-  document.addEventListener('sudagureum:resume', () => { stopped = false; stoppedReason = null; beginRecovery(); updateSend(); });
+  document.addEventListener('sudagureum:resume', () => {
+    stopped = false; stoppedReason = null; joinPosting = false; beginRecovery(); updateSend();
+  });
   document.getElementById('sign-out').addEventListener('submit', stop);
   document.getElementById('leave-channel')?.addEventListener('submit', () => {
     save(); stoppedReason = 'Leaving the channel. Your draft remains editable.'; stop();
@@ -571,6 +593,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
         saved.lastAttempt = null;
       } else saved.lastAttempt = {...linked, outcome: result.state, detail: result.detail};
       saved.pending = null;
+      saved.draft = persistentDraft(saved.draft || '');
       sessionStorage.setItem(key, JSON.stringify(saved));
     }
   };
@@ -726,15 +749,30 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     const key = draftKey(peer.server, peer.kind, peer.conversation);
     const saved = JSON.parse(sessionStorage.getItem(key)) || {draft: '', revision: 0, lastAttempt: null};
     if (saved.pending) throw new Error('This private conversation already has an unresolved send. Open it to check the result.');
+    saved.draft = persistentDraft(saved.draft || '');
     saved.pending = {...attempt, text: recoverText(attempt.payload), revision: saved.revision, draftCreated: false};
     sessionStorage.setItem(key, JSON.stringify(saved));
   };
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (pending || stopped || controlPosting) return;
+    if (stopped || controlPosting || joinPosting || pending && !isJoinCommand(draft.value)) return;
     let parsed;
     try { parsed = parseComposer(draft.value); }
     catch (error) { show(error.message); return; }
+    if (parsed.operation === 'channel.join') {
+      const join = node('form');
+      join.method = 'post'; join.action = '/join'; join.hidden = true;
+      for (const [name, value] of Object.entries({server: form.dataset.server, name: parsed.name,
+        csrf: form.elements.csrf.value, mode: 'composer'})) {
+        const field = node('input');
+        field.type = 'hidden'; field.name = name; field.value = value;
+        join.append(field);
+      }
+      joinPosting = true; updateSend(); save();
+      document.body.append(join);
+      join.submit();
+      return;
+    }
     if (parsed.operation === 'peer.query') {
       const attempt = {text: draft.value, revision};
       try {
@@ -1074,6 +1112,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
       localOutcome(lastAttempt, lastAttempt.outcome || 'unknown', lastAttempt.detail);
     retainAttempt(lastAttempt);
   }
+  draft.readOnly = false;
 })();
 // Shared live roster contract for member actions and composer completion.
 (() => {

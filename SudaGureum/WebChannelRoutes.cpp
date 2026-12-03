@@ -53,7 +53,10 @@ namespace SudaGureum
             {
                 feedbackResponse(response, templates, 401, "Sign in to join a channel."); return true;
             }
-            if(!request.queries_.empty() || !onlyParameters(request.form_, {"server", "name", "key", "csrf"}) ||
+            const auto mode = request.form_.find("mode");
+            const bool composer = mode != request.form_.end();
+            if(!request.queries_.empty() || !onlyParameters(request.form_, {"server", "name", "key", "csrf", "mode"}) ||
+                (composer && (mode->second != "composer" || !request.form_.count("server") || request.form_.count("key"))) ||
                 request.form_.count("name") != 1 || request.form_.count("csrf") != 1)
             {
                 feedbackResponse(response, templates, 400, "Provide one channel name.", "/channels", "Channels"); return true;
@@ -80,8 +83,16 @@ namespace SudaGureum
                 }
                 else serverName = target->second;
                 const auto channel = user->joinServerChannel(serverName, request.form_.find("name")->second,
-                    key == request.form_.end() ? std::string{} : key->second);
+                    key == request.form_.end() ? std::string{} : key->second,
+                    composer ? User::JoinMode::Composer : User::JoinMode::ProtectedForm);
                 redirect(response, templates, historyUrl(channel.id_).c_str());
+            }
+            catch(const User::ChannelJoinRequiresForm &required)
+            {
+                const auto target = required.retry_ ? "/channels#retry-join-" + std::to_string(required.channelId_) :
+                    historyUrl(required.channelId_) + "#rejoin-channel";
+                feedbackResponse(response, templates, 409, "Use the protected channel form to retry or rejoin this channel.",
+                    target, required.retry_ ? "Open retry form" : "Open rejoin form");
             }
             catch(const std::out_of_range &)
             {
@@ -93,7 +104,10 @@ namespace SudaGureum
             }
             catch(const std::invalid_argument &)
             {
-                feedbackResponse(response, templates, 400, "Enter one valid UTF-8 channel name and optional key within the IRC byte limit, without spaces, commas, or protocol delimiters.", "/channels", "Channels");
+                feedbackResponse(response, templates, 400, composer ?
+                    "Enter one valid channel name within this server's IRC byte limit. Use the protected Join form to enter a key." :
+                    "Enter one valid UTF-8 channel name and optional key within the IRC byte limit, without spaces, commas, or protocol delimiters.",
+                    "/channels", "Channels");
             }
             catch(const std::exception &)
             {

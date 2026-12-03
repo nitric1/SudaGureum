@@ -39,6 +39,10 @@ def join(cookie, token, name):
     return request("POST", "/join", {"csrf": token, "name": name}, cookie)
 
 
+def composer_join(cookie, token, name, server, **extra):
+    return request("POST", "/join", dict(csrf=token, name=name, server=server, mode="composer", **extra), cookie)
+
+
 def joined_id(response):
     status, headers, _ = response
     location = headers.get("Location", "")
@@ -65,8 +69,19 @@ def ordinary_case(executable, directory, certs):
             token = csrf(cookie)
             first = joined_id(join(cookie, token, "#send"))
             baseline = irc.joins()
+            with closing(connect_archive(archive)) as db:
+                server, = db.execute("SELECT serverName FROM ServerProfile").fetchone()
             check(join(None, token, "#new")[0] == 401 and join(cookie, "0" * 64, "#new")[0] == 403,
                   "Join did not require the session and its CSRF token")
+            check(composer_join(None, token, "#new", server)[0] == 401 and
+                  composer_join(cookie, "0" * 64, "#new", server)[0] == 403, "Composer join bypassed authorization")
+            check(request("POST", "/join", dict(csrf=token, name="#new", mode="composer"), cookie)[0] == 400,
+                  "Composer join inferred a server")
+            for key in ("", uuid.uuid4().hex):
+                check(composer_join(cookie, token, "#new", server, key=key)[0] == 400,
+                      "Composer join accepted a key field")
+            for invalid in ("#", "~unsupported", "#one #two", "#one\u0000"):
+                check(composer_join(cookie, token, invalid, server)[0] == 400, "Composer join accepted an invalid target")
             for invalid in ("", "0", "nickname", "#a,#b", "#a #b", "#a\r\n", "#" + "구" * 171):
                 check(join(cookie, token, invalid)[0] == 400, "Accepted an invalid channel target")
             with closing(connect_archive(archive)) as db, db:

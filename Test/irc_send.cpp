@@ -469,6 +469,15 @@ namespace SudaGureum
 
         static int run()
         {
+            check(validChannelTypes("") && validChannelTypes("#&!+~"), "Accept usable channel prefixes and the explicit empty set");
+            check(!validChannelTypes("#,") && !validChannelTypes("#:") && !validChannelTypes("# ") &&
+                !validChannelTypes("#\x7f") && !validChannelTypes("#\xc3\xa9"), "Reject unusable channel prefixes");
+            for(unsigned int byte = 128; byte <= 255; ++byte)
+            {
+                const auto prefix = static_cast<char>(byte);
+                check(!validChannelTypes({&prefix, 1}), "Only ASCII prefix bytes may reach channel type serialization");
+            }
+            std::cout << "PASS: channel type validation accepts only representable IRC prefixes\n";
             IrcClientPool pool;
             stopDuringResolve(pool);
             queuedControl(pool);

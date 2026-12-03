@@ -103,6 +103,17 @@ namespace SudaGureum
             return line;
         }
 
+        constexpr bool validChannelNameByte(unsigned char byte)
+        {
+            return byte > 32 && byte != 127 && byte != ',' && byte != ':';
+        }
+
+        constexpr bool validChannelTypes(std::string_view types)
+        {
+            return std::ranges::all_of(types, [](unsigned char prefix)
+                { return prefix < 128 && validChannelNameByte(prefix); });
+        }
+
         // Include tree links and spare replay-vector capacity in the assembly budget.
         constexpr size_t RosterParticipantBytes =
             sizeof(IrcClient::ChannelParticipantSet::value_type) + 32 + 4 * sizeof(void *);
@@ -285,7 +296,10 @@ namespace SudaGureum
     IrcClient::ConnectionInfo IrcClient::connectionInfo() const
     {
         std::lock_guard<std::mutex> lock(connectionInfoLock_);
-        return connectionInfo_;
+        auto info = connectionInfo_;
+        if(info.state_ == ConnectionInfo::Connected && peerAvailability_.ready_ && peerAvailability_.attempt_ == info.attempt_)
+            info.channelTypes_ = peerAvailability_.channelTypes_;
+        return info;
     }
 
     IrcClient::PeerAvailability IrcClient::peerAvailability() const
@@ -673,7 +687,7 @@ namespace SudaGureum
         // A saved target was validated under an earlier connection's channel types. Registration may precede 005.
         const bool savedPrefix = restoring && !serverOptions_.contains("CHANTYPES");
         if(channel.size() < 2 || (!savedPrefix && types.find(channel.front()) == std::string_view::npos) ||
-            std::ranges::any_of(channel, [](unsigned char c) { return c <= 32 || c == 127 || c == ',' || c == ':'; })) return false;
+            !std::ranges::all_of(channel, validChannelNameByte)) return false;
         if(std::ranges::any_of(key, [](unsigned char c) { return c <= 32 || c == 127 || c == ','; })) return false;
         try { decodeUtf8(channel); decodeUtf8(key); } catch(const std::exception &) { return false; }
         const auto message = key.empty() ? IrcMessage("JOIN", {channel}) : IrcMessage("JOIN", {channel, key});
@@ -2667,6 +2681,9 @@ namespace SudaGureum
                 {
                     value.clear();
                 }
+                // Keep the effective prefixes for this connection when an advertisement is unusable.
+                // The empty set is valid when explicitly supplied with CHANTYPES=.
+                if(name == "CHANTYPES" && (equalPos == std::string::npos || !validChannelTypes(value))) continue;
                 serverOptions_.insert_or_assign(name, value);
 
                 if(name == "CHANTYPES")

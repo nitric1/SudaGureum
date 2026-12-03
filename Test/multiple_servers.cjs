@@ -89,13 +89,14 @@ async function run() {
         await expect(settings.locator('[name="tls"]')).not.toBeChecked();
         await page.goto(origin + '/history?conversation=' + first);
         const select = id => page.locator(':is(#channel-list, #workspace-catalog) a[href="/history?conversation=' + id + '"]').click();
+        const history = page.locator('#history-messages tbody:not(#history-attempts)');
         await expect(page.locator('[data-catalog-server]')).toHaveCount(3);
         await expect(page.locator('[aria-current="page"]')).toHaveAttribute('href', '/history?conversation=' + first);
         await page.locator('#draft').fill('draft for A');
         await select(second);
         const bookmark = page.url();
         await expect(page.locator('#draft')).toHaveValue('');
-        await expect(page.locator('tbody')).toContainText('only on B');
+        await expect(history).toContainText('only on B');
         await page.locator('#draft').fill('browser send on B');
         await readySocket(page);
         const heldSend = await holdSocketFrame(page, 'submission.send');
@@ -108,9 +109,9 @@ async function run() {
         } finally {
             await heldSend.release();
         }
-        await expect(page.locator('tbody')).not.toContainText('browser send on B');
+        await expect(page.locator('#history-log')).not.toContainText('browser send on B');
         await select(second);
-        await expect(page.locator('tbody')).toContainText('browser send on B');
+        await expect(history).toContainText('browser send on B');
         const outcome = async () => (await context.request.get(origin + '/submission?conversation=' + second + '&id=' + submission.id)).json();
         const readPosition = async () => {
             const response = await context.request.get(origin + '/unread');
@@ -146,8 +147,8 @@ async function run() {
         await page.goto(bookmark);
         await expect(page.locator('.workspace-title')).toHaveText('#dev');
         await expect(page.locator('.workspace-context')).toContainText('Renamed B');
-        await expect(page.locator('tbody')).toContainText('browser send on B');
-        await expect(page.locator('tbody')).not.toContainText('only on A');
+        await expect(history).toContainText('browser send on B');
+        await expect(history).not.toContainText('only on A');
         expect(await outcome()).toMatchObject({state: 'sent', archive_id: archiveId});
 
         const token = await page.locator('input[name="csrf"]').first().inputValue();

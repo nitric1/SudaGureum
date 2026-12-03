@@ -11,7 +11,7 @@ import tempfile
 import uuid
 
 from fixture_sql import connect_archive
-from channel_join import JoinIrc, available, joined_id, membership
+from channel_join import JoinIrc, available, composer_join, joined_id, membership
 from channel_routing import check_messages, response_json
 from stage1_integration import certificate, check
 from stage1_send import SendingIrc, csrf
@@ -79,6 +79,16 @@ def entry_case(executable, directory, certs, browser_channel):
             no_keys([membership(cookie, channel), request(path="/channels", cookie=cookie)[2],
                      request(path="/history?conversation=" + channel, cookie=cookie)[2],
                      str(response_json(cookie, "/send-availability?conversation=" + channel))], [wrong, correct])
+            with closing(connect_archive(Path(values["data_path"]) / "Archive.db")) as db:
+                server, = db.execute("SELECT serverName FROM ServerProfile").fetchone()
+                status, _, feedback = composer_join(cookie, token, "#PRIVATE", server)
+                check(status == 409 and f'/channels#retry-join-{channel}' in feedback, "Composer retry bypassed the protected form")
+                no_keys([feedback], [wrong, correct])
+                ping(irc, conn, "Collector", "protected-retry")
+                check(irc.attempts == [("#private", wrong)] and "key" in membership(cookie, channel).lower(),
+                      "Rejected composer retry changed the IRC attempt or refusal")
+                check(db.execute("SELECT key FROM ChannelKey WHERE conversationId=?", (channel,)).fetchone() == (wrong,),
+                      "Composer retry removed the saved key")
             check(joined_id(post_key(cookie, token, "#private", correct)) == channel, "Correcting the key changed the ID")
             joined_id(post_key(cookie, token, "#private", correct))
             ping(irc, conn, "Collector", "waiting")

@@ -103,7 +103,14 @@ namespace SudaGureum
             State state_ = Joining;
             std::string reason_;
         };
-        ChannelRecord joinServerChannel(const std::string &serverName, const std::string &channel, const std::string &key = {});
+        enum class JoinMode { ProtectedForm, Composer };
+        struct ChannelJoinRequiresForm
+        {
+            int64_t channelId_;
+            bool retry_;
+        };
+        ChannelRecord joinServerChannel(const std::string &serverName, const std::string &channel,
+            const std::string &key = {}, JoinMode mode = JoinMode::ProtectedForm);
         ChannelRecord rejoinChannel(const std::string &serverName, int64_t channelId, const std::string &key = {});
         ChannelRecord partChannel(const std::string &serverName, int64_t channelId);
         MembershipInfo membershipInfo(const std::string &serverName, const std::string &channel);
@@ -175,7 +182,7 @@ namespace SudaGureum
 
     private:
         ChannelRecord requestChannelJoin(const std::string &serverName, std::optional<int64_t> channelId,
-            const std::string &channel, const std::string &key);
+            const std::string &channel, const std::string &key, JoinMode mode);
         std::optional<ChannelRecord> membershipRecord(const Server &server, const IrcClient &client, const std::string &target);
         void onIrcClientCreate(IrcClient &ircClient);
         IrcClient::PeerAvailability peerAvailability(const std::string &serverName) const;

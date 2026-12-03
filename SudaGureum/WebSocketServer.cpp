@@ -1183,7 +1183,10 @@ namespace SudaGureum
             json.Key("state"); json.String(stateName(server.connectionInfo_.state_, connections));
             json.Key("diagnostic"); json.String(server.connectionInfo_.diagnostic_);
             json.Key("retry_eligible"); json.Bool(server.desiredConnection_ && !server.connectionInfo_.retryToken_.empty());
-            json.Key("retry_token"); json.String(server.connectionInfo_.retryToken_); json.EndObject();
+            json.Key("retry_token"); json.String(server.connectionInfo_.retryToken_);
+            json.Key("channel_types");
+            if(server.connectionInfo_.channelTypes_) json.String(*server.connectionInfo_.channelTypes_); else json.Null();
+            json.EndObject();
             json.Key("conversations"); json.StartArray();
             for(const auto &record : unread.catalog_)
             {

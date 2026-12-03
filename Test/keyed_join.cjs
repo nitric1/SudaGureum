@@ -10,10 +10,14 @@ async function run() {
         await page.getByLabel('Password').fill(process.env.SUDA_TEST_PASSWORD);
         await page.getByRole('button', {name: 'Sign in'}).click();
         const form = page.locator('form[action="/join"]').filter({has: page.locator('input[name="name"]:not([type="hidden"])')});
+        const disclosure = form.locator('xpath=ancestor::details[1]');
+        if (await disclosure.count() && await disclosure.getAttribute('open') === null)
+            await disclosure.locator(':scope > summary').click();
         await form.locator('[name="name"]').fill('#browser-key');
         await form.locator('input[type="password"]').fill(process.env.SUDA_WRONG_KEY);
         await form.getByRole('button').click();
         await expect(page.locator('#membership-status')).toContainText(/key/i, {timeout: 12000});
+        await page.getByRole('link', {name: 'Review channel join'}).click();
         const retry = page.locator('form[data-join-channel]:visible').filter({has: page.locator('[name="name"][value="#browser-key"]')});
         await retry.locator('input[type="password"]').fill(process.env.SUDA_CORRECT_KEY);
         await retry.getByRole('button').click();

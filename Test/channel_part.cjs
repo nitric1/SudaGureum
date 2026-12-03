@@ -12,9 +12,10 @@ async function run() {
         await page.getByRole('button', {name: 'Sign in'}).click();
         await page.locator(':is(#channel-list, #workspace-catalog) a').filter({hasText: '#private'}).click();
         const original = page.url();
+        const history = page.locator('#history-messages tbody:not(#history-attempts)');
         await page.locator('#draft').fill('before departure');
         await page.locator('#send').click();
-        await expect(page.locator('tbody')).toContainText('before departure');
+        await expect(history).toContainText('before departure');
         await openDetails(page);
         await page.getByRole('button', {name: /^Leave( channel)?$/i}).click();
         await expect(page.locator('#membership-status')).toContainText('Leaving');
@@ -23,7 +24,7 @@ async function run() {
         const warningRejoin = page.locator('#composer-notices').getByRole('button', {name: 'Rejoin channel', exact: true});
         await expect(warningRejoin).toBeVisible({timeout: 10000});
         await warningRejoin.click();
-        await expect(page.locator('tbody')).toContainText('before departure');
+        await expect(history).toContainText('before departure');
         const form = page.locator('#rejoin-channel');
         const button = form.getByRole('button', {name: 'Rejoin', exact: true});
         await expect(form.locator('[name="key"]')).toHaveValue('');
@@ -36,8 +37,8 @@ async function run() {
         await expect(page).toHaveURL(original);
         await page.locator('#draft').fill('after return');
         await page.locator('#send').click();
-        await expect(page.locator('tbody')).toContainText('after return');
-        await expect(page.locator('tbody')).toContainText('before departure');
+        await expect(history).toContainText('after return');
+        await expect(history).toContainText('before departure');
     } finally {
         await browser.close();
     }

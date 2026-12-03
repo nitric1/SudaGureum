@@ -33,12 +33,12 @@ async function run() {
             await held.ready();
             await channel('#send').click();
             await expect(page.locator('#draft')).toHaveValue('keep this draft');
-            await expect(page.locator('tbody')).not.toContainText('message in new channel');
+            await expect(page.locator('#history-log')).not.toContainText('message in new channel');
         } finally {
             await held.release();
         }
         await channel('#browser').click();
-        await expect(page.locator('tbody pre').filter({hasText: 'message in new channel'})).toHaveCount(1);
+        await expect(page.locator('#history-messages tbody pre').filter({hasText: 'message in new channel'})).toHaveCount(1);
         await expect(page.locator('#draft')).toHaveValue('');
         console.log('PASS: web join, delayed send response, channel switching and independent drafts');
     } finally {

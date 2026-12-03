@@ -225,7 +225,8 @@ The result and `account.batch` event data share this shape:
           "state": "connected",
           "diagnostic": "",
           "retry_eligible": false,
-          "retry_token": ""
+          "retry_token": "",
+          "channel_types": "#&"
         },
         "conversations": [
           {
@@ -275,6 +276,8 @@ The result and `account.batch` event data share this shape:
 Replace the complete `state` after applying a batch, subject to the unread revision rule below. Match each `unread.conversations[].conversation` to `servers[].conversations[].id`. Preserve server keys and conversation IDs. `name` is the saved display name; `label` disambiguates duplicate names as on the Servers page. Channel membership uses the conversation state names. Connection state is `stopped`, `connecting`, `connected`, `waiting_to_retry` or `needs_attention`; `diagnostic` is public plain text. Retry eligibility and its opaque `retry_token` can populate the existing authenticated HTTPS `/server/retry` form, which still requires CSRF protection. They are not authorization. Automatic retry timing is not exposed by the existing Servers view.
 
 `edit_revision` changes when saved connection settings are accepted, even if connection status stays unchanged. It only invalidates a cached editor snapshot: fetch saved values through the signed-in HTTPS settings flow and preserve its concurrent-edit checks and unsaved form values. The token can change after a process restart. Passwords, channel keys, startup commands, saved endpoint/nickname editor values and credential revisions are excluded from the account stream. Duplicate-name labels may include the endpoint used for disambiguation, as on the existing Servers page.
+
+`connection.channel_types` gives the connected IRC attempt's effective channel prefixes for the server. A null or missing field means the client has no current value. The service uses `#&+!` until the server supplies a valid `CHANTYPES` value. Prefixes must be printable ASCII characters allowed in a channel name. An invalid advertisement leaves that server's previous effective value in use. Explicit `CHANTYPES=` sets an empty string and accepts no channel prefixes. Changes to the effective value refresh the account snapshot. The membership service validates each submitted name against the current attempt.
 
 Discard a mismatched generation. Within one subscription and epoch, ignore revisions no greater than the last applied revision. Revisions order complete deliveries, not individual profile edits, and restart at `1` on each successful open. Use a new generation for every open/reconnect. Account state is resnapshotted on changes, so coalescing may omit intermediate states while retaining current state. Registration, worker failures, retries, stops, joins, profile additions and edits wake the subscription without chat traffic. Unchanged state produces no periodic events. Account and conversation delivery share one bounded transport and take turns during conversation recovery. Closing or revoking the socket detaches both subscriptions.
 

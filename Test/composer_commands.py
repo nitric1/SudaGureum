@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 import uuid
 
+from channel_join import membership
+from keyed_join import check_logs
 from stage1_integration import check, certificate
 from stage1_send import SendingIrc, Peer, csrf, submit, completed
 from stage2_integration import eventually, ping, rows
@@ -30,6 +32,8 @@ class CommandIrc(SendingIrc):
         self.away = {}
         self.silent_away = set()
         self.message_labels = {}
+        self.held_joins = set()
+        self.held_parts = set()
         super().__init__(echo=True)
 
     def confirm(self, conn, channel):
@@ -108,8 +112,10 @@ class CommandIrc(SendingIrc):
                             numeric = "306" if reason else "305"
                             self.send(conn, f"{tag}:local {numeric} {nick} :Away status changed\r\n".encode())
                     if command == "JOIN":
-                        self.confirm(conn, value.lstrip(":"))
-                    elif command == "PART":
+                        target = value.split(" ", 1)[0].lstrip(":")
+                        if target not in self.held_joins:
+                            self.confirm(conn, target)
+                    elif command == "PART" and value.split(" ", 1)[0] not in self.held_parts:
                         self.send(conn, f":{nick}!test@localhost PART {value}\r\n".encode())
                     elif command == "TOPIC":
                         self.send(conn, f":local 331 {nick} {value.lstrip(':')} :No topic\r\n".encode())
@@ -200,6 +206,11 @@ def api_case(executable, directory, labels):
                 _, _, plain = submit(cookie, token, "/away HTTP literal")
                 completed(cookie, plain)
                 irc.wait("Held", "PRIVMSG #send :/away HTTP literal")
+                _, _, plain = submit(cookie, token, "/join #http-literal")
+                completed(cookie, plain)
+                irc.wait("Held", "PRIVMSG #send :/join #http-literal")
+                check(not any(line.startswith("JOIN ") and "#http-literal" in line for _, line in irc.frames),
+                      "Plain HTTP send was parsed as a join")
             with closing(Client(BASE, cookie, CONTEXT)) as client:
                 client.socket.settimeout(12)
                 server, channel = open_view(client, "timeout")
@@ -260,10 +271,15 @@ def away_case(executable, directory, labels):
 
 
 def browser_case(executable, directory, channel):
-    with closing(CommandIrc()) as irc:
+    with closing(CommandIrc()) as irc, closing(CommandIrc()) as other:
+        marker, wrong_key, correct_key = (uuid.uuid4().hex for _ in range(3))
+        irc.held_joins.update(("#race", "#new-key"))
+        irc.held_parts.add("#Shared")
         values = prepare(executable, directory, irc, directory, "#send")
+        archive = Path(values["data_path"]) / "Archive.db"
         with web_server(executable, directory, irc, values) as conn:
-            env = dict(os.environ, SUDA_TEST_USER=values["user_id"], SUDA_TEST_PASSWORD=PASSWORD)
+            env = dict(os.environ, SUDA_TEST_USER=values["user_id"], SUDA_TEST_PASSWORD=PASSWORD,
+                       SUDA_JOIN_MARKER=marker, SUDA_WRONG_KEY=wrong_key, SUDA_CORRECT_KEY=correct_key)
             with subprocess.Popen(["node", str(Path(__file__).with_suffix(".cjs")), channel], env=env,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8") as process:
                 try:
@@ -289,6 +305,52 @@ def browser_case(executable, directory, channel):
                             eventually(lambda: bool(irc.held), "Browser control not on wire")
                             irc.rename_reply(*irc.held.pop(0))
                             result = None
+                        elif command == "join-setup":
+                            cookie = login(values)
+                            token = csrf(cookie)
+                            server = add_profile(cookie, token, other.port, archive)
+                            checked_control(cookie, token, server, "connect")
+                            eventually(lambda: bool(other.connections), "Second server did not connect")
+                            connection = other.connections[-1]
+                            eventually(lambda: other.names.get(connection) == "OtherNick", "Second server did not register")
+                            ping(other, connection, "OtherNick", "registered")
+                            other.send(connection, b":local 005 OtherNick CHANTYPES=#~ :channel types\r\n"
+                                                   b":OtherPeer!test@localhost PRIVMSG OtherNick :second server peer\r\n")
+                            ping(other, connection, "OtherNick", "second-peer")
+                            with closing(sqlite3.connect(archive)) as db:
+                                peer, = db.execute("SELECT idx FROM Conversation WHERE serverName=? AND kind='peer'", (server,)).fetchone()
+                            result = {"server": server, "peer": str(peer)}
+                        elif command == "join-types":
+                            types, = args
+                            active = other.connections[-1]
+                            other.send(active, f":local 005 OtherNick CHANTYPES={types} :channel types\r\n".encode())
+                            ping(other, active, "OtherNick", "updated-channel-types")
+                            result = None
+                        elif command == "join-frames":
+                            result = [[line for _, line in local.frames if line.startswith(("JOIN ", "PART "))]
+                                      for local in (irc, other)]
+                        elif command == "join-refuse":
+                            target, conversation = args
+                            active = irc.connections[-1]
+                            nick = irc.names[active]
+                            irc.wait(nick, f"JOIN {target} :{wrong_key}" if target == "#race" else f"JOIN :{target}")
+                            irc.send(active, f":local 475 {nick} {target} :Wrong channel key\r\n".encode())
+                            cookie = login(values)
+                            eventually(lambda: "key" in membership(cookie, conversation).lower(), "Key refusal not processed")
+                            result = None
+                        elif command == "join-confirm":
+                            target, conversation = args
+                            active = irc.connections[-1]
+                            irc.wait(irc.names[active], f"JOIN {target} :{correct_key}")
+                            irc.held_joins.remove(target)
+                            irc.confirm(active, target)
+                            cookie = login(values)
+                            eventually(lambda: membership(cookie, conversation) == "Joined", "Protected retry did not join")
+                            result = None
+                        elif command == "join-stored-key":
+                            with closing(sqlite3.connect(archive)) as db:
+                                stored = db.execute("SELECT key FROM ChannelKey WHERE conversationId=?", (args[0],)).fetchone()
+                            result = stored == (wrong_key,)
                         else:
                             raise AssertionError(command)
                         process.stdin.write(json.dumps(result) + "\n")
@@ -298,6 +360,9 @@ def browser_case(executable, directory, channel):
                     if process.poll() is None:
                         process.kill()
                         process.wait()
+            with closing(sqlite3.connect(archive)) as db:
+                check(not any(marker in line for line in db.iterdump()), "Composer join argument reached private storage")
+        check_logs(directory, [marker, wrong_key, correct_key])
     print("PASS: normal composer nickname, local rejection, slash escaping and newer-draft preservation")
 
 

@@ -189,7 +189,7 @@ async function fixture(command, ...args) {
     await page.goto('https://localhost:44444/history?conversation=' + refused);
     await expect(notices).toContainText('Join refused'); await expect(notices).toContainText('The channel key is missing or incorrect.');
     await expect(send).toBeDisabled(); await expect(draft).toBeEditable();
-    await expect(notices.getByRole('link', {name: 'Review channel join'})).toHaveAttribute('href', '/channels');
+    await expect(notices.getByRole('link', {name: 'Review channel join'})).toHaveAttribute('href', '/channels#retry-join-' + refused);
     // Peer conversations have no join token, but must retire old send readiness too.
     await draft.fill('/query RecoveryPeer'); await expect(send).toBeEnabled(); await send.click();
     await expect(composer).toHaveAttribute('data-kind', 'peer'); await expect(send).toBeEnabled();

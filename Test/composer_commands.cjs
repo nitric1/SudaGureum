@@ -11,10 +11,182 @@ const fixture = async (command, ...args) => {
   process.stdout.write(JSON.stringify([command, ...args]) + '\n');
   const next = await input.next(); assert.ok(!next.done); return JSON.parse(next.value);
 };
+const base = 'https://localhost:44444';
+const submitJoin = (page, submit) => Promise.all([
+  page.waitForResponse(response => new URL(response.url()).pathname === '/join' && response.request().method() === 'POST'),
+  submit()
+]).then(([response]) => response);
+
+async function joins(browser, page) {
+  const marker = process.env.SUDA_JOIN_MARKER;
+  const draft = page.locator('#draft'), send = page.locator('#send'), status = page.locator('#send-status');
+  const membership = page.locator('#membership-status');
+  const source = page.url(), mainServer = await page.locator('#composer').getAttribute('data-server');
+  const stored = () => page.evaluate(() => {
+    const form = document.getElementById('composer'), {account, server, kind} = form.dataset;
+    return JSON.parse(sessionStorage.getItem('SudaGureumDraft:0.9:' +
+      JSON.stringify([account, server, kind, form.elements.conversation.value])));
+  });
+  const requests = [];
+  page.on('request', request => requests.push(request.url() + ' ' + (request.postData() || '')));
+  const type = async (command, trigger = 'button') => {
+    await draft.fill(command);
+    await expect(send).toBeEnabled();
+    return submitJoin(page, () => trigger === 'Enter' ? draft.press('Enter') : send.click());
+  };
+  const exactJoin = async (response, server, name, expected = 303) => {
+    assert.equal(response.status(), expected);
+    const data = Object.fromEntries(new URLSearchParams(response.request().postData()));
+    assert.match(data.csrf, /^[a-f0-9]{64}$/);
+    assert.deepEqual(data, {server, name, mode: 'composer', csrf: data.csrf});
+    if (expected === 303) await expect(page).toHaveURL(base + response.headers().location);
+  };
+
+  const held = await holdSocketRequest(page, 'submission.send');
+  await draft.fill('ordinary chat awaiting dispatch'); await send.click(); await held.ready();
+  const pending = (await stored()).pending;
+  assert.ok(pending);
+  const before = await fixture('join-frames');
+  const posts = () => requests.filter(request => request.includes('/join ')).length;
+  const count = posts();
+  await draft.pressSequentially('/JOIN #room ' + marker);
+  assert.equal((await stored()).draft, '');
+  assert.deepEqual((await stored()).pending, pending);
+  await draft.press('Enter');
+  await expect(status).toContainText('protected join or retry form');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.evaluate(text => navigator.clipboard.writeText(text), '/jOiN #room ' + marker);
+  await draft.clear(); await draft.press('Control+v');
+  await expect(draft).toHaveValue('/jOiN #room ' + marker);
+  assert.equal((await stored()).draft, '');
+  assert.deepEqual((await stored()).pending, pending);
+  await send.click();
+  await expect(status).toContainText('protected join or retry form');
+  await draft.fill('/JOIN\u00a0#room ' + marker);
+  assert.equal((await stored()).draft, '');
+  assert.deepEqual((await stored()).pending, pending);
+  await draft.press('Enter');
+  await expect(status).toContainText('protected join or retry form');
+  assert.equal(posts(), count);
+  assert.deepEqual(await fixture('join-frames'), before);
+  assert.ok(!(await page.locator('#history-log').textContent()).includes(marker));
+  assert.ok(!(await page.evaluate(() => JSON.stringify(window.socketProbe.requests))).includes(marker));
+  await held.release();
+  await expect.poll(async () => (await stored()).pending).toBeNull();
+  await page.reload(); await expect(draft).toHaveValue('');
+  assert.equal((await stored()).draft, '');
+  await page.evaluate(text => window.addEventListener('pagehide', () => {
+    const form = document.getElementById('composer'), {account, server, kind} = form.dataset;
+    const key = 'SudaGureumDraft:0.9:' + JSON.stringify([account, server, kind, form.elements.conversation.value]);
+    const saved = JSON.parse(sessionStorage.getItem(key));
+    saved.draft = text;
+    sessionStorage.setItem(key, JSON.stringify(saved));
+  }, {once: true}), '/JOIN\u00a0#room ' + marker);
+  await page.reload(); await expect(draft).toHaveValue('');
+  assert.equal((await stored()).draft, '');
+  assert.ok(requests.every(request => !request.includes(marker)));
+  await draft.fill('//join #literal'); await send.click();
+  await expect(page.locator('#history-messages')).toContainText('/join #literal');
+  await expect.poll(() => fixture('frames')).toContain('PRIVMSG #send :/join #literal');
+
+  await page.locator('#workspace-details > summary').click();
+  await expect(page.getByRole('region', {name: 'Composer commands'})).toContainText('/join #channel');
+  await exactJoin(await type('/join #Shared', 'Enter'), mainServer, '#Shared');
+  await expect(membership).toHaveText('Joined');
+  const first = page.url();
+  await exactJoin(await type('/JOIN #sHARED'), mainServer, '#sHARED');
+  await expect(page).toHaveURL(first);
+  await expect(membership).toHaveText('Joined');
+
+  const other = await fixture('join-setup');
+  const peer = base + '/history?conversation=' + other.peer;
+  await page.goto(peer);
+  await exactJoin(await type('/join #Shared'), other.server, '#Shared');
+  await expect(membership).toHaveText('Joined');
+  assert.notEqual(page.url(), first);
+  await page.goto(peer);
+  await exactJoin(await type('/join ~crew'), other.server, '~crew');
+  await expect(membership).toHaveText('Joined');
+  const localRejection = async (command, trigger) => {
+    const url = page.url(), before = posts();
+    await draft.fill(command);
+    await expect(send).toBeEnabled();
+    await status.evaluate(node => { node.textContent = ''; });
+    if (trigger === 'Enter') await draft.press('Enter'); else await send.click();
+    await expect(status).toHaveText('Enter one valid channel name for this IRC server.');
+    assert.equal(posts(), before);
+    await expect(page).toHaveURL(url);
+  };
+  await localRejection('/join #', 'Enter');
+  await localRejection('/join &unsupported', 'button');
+  await fixture('join-types', '#&');
+  await page.waitForFunction(server => window.SudaLive.accountSnapshot.state.servers
+    .find(entry => entry.key === server)?.connection.channel_types === '#&', other.server);
+  await localRejection('/join ~retired-prefix', 'Enter');
+  await exactJoin(await type('/join &crew'), other.server, '&crew');
+  await expect(membership).toHaveText('Joined');
+
+  await page.goto(source);
+  await exactJoin(await type('/join #new-key'), mainServer, '#new-key');
+  await expect(membership).toContainText('Joining');
+  await fixture('join-refuse', '#new-key', new URL(page.url()).searchParams.get('conversation'));
+  await expect(membership).toContainText(/key/i);
+  await expect(page.getByRole('link', {name: 'Review channel join'})).toHaveAttribute('href', /\/channels#retry-join-\d+$/);
+  // The current channel cannot send chat while refused, but the server still accepts JOIN.
+  await draft.fill('/join #race');
+  await expect(send).toBeEnabled();
+  const secondTab = await page.context().newPage();
+  await secondTab.goto(base + '/channels');
+  const nativeJoin = secondTab.locator('[data-server-join]').filter({has: secondTab.locator('input[name="server"][value="' + mainServer + '"]')});
+  await nativeJoin.locator('input[name="name"]').fill('#race');
+  await nativeJoin.locator('input[type="password"]').fill(process.env.SUDA_WRONG_KEY);
+  await nativeJoin.getByRole('button', {name: 'Join', exact: true}).click();
+  await expect(secondTab.locator('#membership-status')).toContainText('Joining');
+  const race = secondTab.url(), id = new URL(race).searchParams.get('conversation');
+  await fixture('join-refuse', '#race', id);
+  await expect(secondTab.locator('#membership-status')).toContainText(/key/i);
+  await exactJoin(await type('/JOIN #RACE'), mainServer, '#RACE', 409);
+  const retry = page.getByRole('link', {name: 'Open retry form'});
+  await expect(retry).toHaveAttribute('href', '/channels#retry-join-' + id);
+  assert.ok(await fixture('join-stored-key', id));
+  const native = await browser.newContext({javaScriptEnabled: false, ignoreHTTPSErrors: true,
+    storageState: await page.context().storageState()});
+  try {
+    const nativePage = await native.newPage();
+    await nativePage.goto(race);
+    await expect(nativePage.locator('#send')).toBeDisabled();
+    await expect(nativePage.locator('#draft')).toHaveJSProperty('readOnly', true);
+    await nativePage.goto(base + await retry.getAttribute('href'));
+    const form = nativePage.locator('#retry-join-' + id);
+    await form.locator('input[type="password"]').fill(process.env.SUDA_CORRECT_KEY);
+    await form.getByRole('button', {name: 'Retry join'}).click();
+    await fixture('join-confirm', '#race', id);
+    await nativePage.reload();
+    await expect(nativePage).toHaveURL(race);
+    await expect(nativePage.locator('#membership-status')).toHaveText('Joined');
+  } finally { await native.close(); await secondTab.close(); }
+
+  await page.goto(first);
+  await page.locator('#workspace-details > summary').click();
+  await page.locator('#leave-channel button').click();
+  await expect(membership).toContainText('Leaving');
+  await page.goto(source);
+  await exactJoin(await type('/join #shared'), mainServer, '#shared', 409);
+  await expect(page.getByRole('main')).toContainText('previous departure');
+  const [primary, secondary] = await fixture('join-frames');
+  assert.deepEqual(primary.filter(line => /#Shared\b/i.test(line)), ['JOIN :#Shared', 'PART #Shared :Leaving']);
+  assert.deepEqual(secondary.filter(line => line.startsWith('JOIN ')), ['JOIN :#Shared', 'JOIN :~crew', 'JOIN :&crew']);
+  assert.deepEqual(primary.filter(line => /#race\b/i.test(line)), ['JOIN #race :' + process.env.SUDA_WRONG_KEY,
+    'JOIN #race :' + process.env.SUDA_CORRECT_KEY]);
+  assert.equal(primary.filter(line => line === 'JOIN :#new-key').length, 1);
+  process.stderr.write('PASS: composer JOIN scoping, draft privacy, live refusal race, native retry and pending departure\n');
+}
+
 (async () => {
   const browser = await chromium.launch({channel: process.argv[2] || 'chrome'});
   try {
-    const page = await browser.newPage({ignoreHTTPSErrors: true});
+    const context = await browser.newContext({ignoreHTTPSErrors: true});
+    const page = await context.newPage();
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await watchSocket(page);
     await page.goto('https://localhost:44444/history');
@@ -88,7 +260,7 @@ const fixture = async (command, ...args) => {
       return id;
     });
     const apiRecovery = page.locator('tr[data-submission-id="' + apiId + '"]');
-    await expect(apiRecovery).toBeVisible(); await apiRecovery.getByRole('button').click();
+    await expect(apiRecovery).toBeVisible(); await apiRecovery.getByRole('button', {name: 'Use text as draft'}).click();
     await expect(draft).toHaveValue('//nick APILiteral'); await send.click();
     await expect(row('/nick APILiteral').filter({has: page.locator('.submission-warning')})).toHaveCount(2);
     // Seed an older pending record after the live page saves its current draft on pagehide.
@@ -212,6 +384,7 @@ const fixture = async (command, ...args) => {
     const afterActions = await fixture('frames');
     for (const body of ['waves with echo', 'waves without echo', 'newer edit', 'lost reply'])
       assert.equal(afterActions.filter(line => line === 'PRIVMSG #send :\x01ACTION ' + body + '\x01').length, 1, 'ACTION replayed: ' + body);
+    await joins(browser, page);
     assert.deepEqual(errors, []);
     process.stderr.write('PASS: composer slash and nickname wire flows, refusal, newer edits and IRC-only recovery\n');
   } finally { await browser.close(); lines.close(); }

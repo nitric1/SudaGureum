@@ -351,18 +351,20 @@ namespace SudaGureum
         return result.get();
     }
 
-    ChannelRecord User::joinServerChannel(const std::string &serverName, const std::string &channel, const std::string &key)
+    ChannelRecord User::joinServerChannel(const std::string &serverName, const std::string &channel,
+        const std::string &key, JoinMode mode)
     {
-        return requestChannelJoin(serverName, std::nullopt, channel, key);
+        if(mode == JoinMode::Composer && !key.empty()) throw std::invalid_argument("Composer join requires a keyless target");
+        return requestChannelJoin(serverName, std::nullopt, channel, key, mode);
     }
 
     ChannelRecord User::rejoinChannel(const std::string &serverName, int64_t channelId, const std::string &key)
     {
-        return requestChannelJoin(serverName, channelId, {}, key);
+        return requestChannelJoin(serverName, channelId, {}, key, JoinMode::ProtectedForm);
     }
 
     ChannelRecord User::requestChannelJoin(const std::string &serverName, std::optional<int64_t> channelId,
-        const std::string &channel, const std::string &key)
+        const std::string &channel, const std::string &key, JoinMode mode)
     {
         const auto snapshot = servers();
         const auto server = snapshot.find(serverName);
@@ -372,7 +374,7 @@ namespace SudaGureum
         auto completed = std::make_shared<std::promise<ChannelRecord>>();
         auto phase = std::make_shared<std::atomic<int>>(0); // Queued, running, or canceled before execution.
         auto result = completed->get_future();
-        client->dispatch([self = shared_from_this(), serverName, channelId, channel, key, completed, phase](IrcClient &irc)
+        client->dispatch([self = shared_from_this(), serverName, channelId, channel, key, mode, completed, phase](IrcClient &irc)
         {
             int queued = 0;
             if(!phase->compare_exchange_strong(queued, 1)) return;
@@ -388,6 +390,10 @@ namespace SudaGureum
                     auto server = self->servers_.find(serverName);
                     if(server == self->servers_.end() || !server->desiredConnection_ || server->ircClient_.lock().get() != &irc)
                         throw std::runtime_error("IRC server is unavailable");
+                    const bool composer = mode == JoinMode::Composer;
+                    if(composer && irc.connectionInfo().state_ != IrcClient::ConnectionInfo::Connected)
+                        throw std::runtime_error("IRC server is unavailable");
+                    if(composer && !irc.validJoinTarget(channel, {})) throw std::invalid_argument("Invalid channel target");
                     const auto &records = server->catalog_.channels_;
                     auto existing = records.end();
                     if(channelId)
@@ -406,10 +412,24 @@ namespace SudaGureum
                         if(existing == records.end()) existing = std::ranges::find(records, channel, &ChannelRecord::channel_);
                         if(existing == records.end()) existing = std::ranges::find_if(records, [&irc, &channel](const auto &entry)
                             { return irc.sameChannel(entry.channel_, channel); });
-                        for(const auto &other : records)
-                            if(irc.sameChannel(other.channel_, channel) &&
-                                self->membershipInfo(serverName, other.channel_).state_ == MembershipInfo::Leaving)
+                        std::optional<ChannelJoinRequiresForm> protectedJoin;
+                        std::lock_guard<std::mutex> stateLock(self->collectionStateLock_);
+                        for(auto other = records.begin(); other != records.end(); ++other)
+                        {
+                            if(!irc.sameChannel(other->channel_, channel)) continue;
+                            const auto address = std::make_pair(serverName, other->channel_);
+                            const auto state = self->memberships_.find(address);
+                            if(state != self->memberships_.end() && state->second.state_ == MembershipInfo::Leaving)
                                 throw std::domain_error("The previous departure is still awaiting confirmation");
+                            if(!composer) continue;
+                            const bool refused = state != self->memberships_.end() && state->second.state_ == MembershipInfo::Refused;
+                            const auto savedKey = self->membershipKeys_.find(address);
+                            const bool replacesKey = other == existing && !other->desiredMembership_ &&
+                                savedKey != self->membershipKeys_.end() && !savedKey->second.empty();
+                            if((refused || replacesKey) && (!protectedJoin || other == existing))
+                                protectedJoin = ChannelJoinRequiresForm{other->id_, refused};
+                        }
+                        if(protectedJoin) throw *protectedJoin;
                     }
                     const auto &target = existing == records.end() ? channel : existing->channel_;
                     if(!irc.validJoinTarget(target, key)) throw std::invalid_argument("Invalid channel target or key");

@@ -93,7 +93,11 @@
     for (const [name, value] of Object.entries({csrf, server: server.key, ...(channel ? {name: channel.name} : {})})) {
       const input = node('input'); input.type = 'hidden'; input.name = name; input.value = value; group.append(input);
     }
-    if (channel) { form.dataset.joinChannel = channel.id; form.hidden = channel.membership.state !== 'refused'; }
+    if (channel) {
+      form.id = 'retry-join-' + channel.id;
+      form.dataset.joinChannel = channel.id;
+      form.hidden = channel.membership.state !== 'refused';
+    }
     else {
       const text = node('label', 'Channel '), input = node('input'); input.name = 'name'; input.required = true;
       input.autocomplete = 'off'; text.append(input); const paragraph = node('p'); paragraph.append(text); group.append(paragraph);

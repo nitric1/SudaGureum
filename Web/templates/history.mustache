@@ -72,7 +72,7 @@
       <p id="peer-query-status" role="status"></p>
     </form>
   </section>
-      <section class="command-help" aria-label="Composer commands"><h3>Commands</h3><p>Commands: /query Nick opens private history; /msg Nick text sends private text; /nick NewNick; /away [reason] sets or clears away; /me text sends an action{{#is_channel}}; /topic [text] shows or sets the topic; /mode +o nick (or -o, +v, -v) changes a role; /invite nick invites; /kick nick [reason] asks for confirmation{{/is_channel}}. Start with // to send a literal slash.</p></section>
+      <section class="command-help" aria-label="Composer commands"><h3>Commands</h3><p><code>/join #channel</code> selects a channel on the connected server for this conversation. Enter channel keys in the protected forms on <a href="/channels">Channels</a>.</p><p>Commands: /query Nick opens private history; /msg Nick text sends private text; /nick NewNick; /away [reason] sets or clears away; /me text sends an action{{#is_channel}}; /topic [text] shows or sets the topic; /mode +o nick (or -o, +v, -v) changes a role; /invite nick invites; /kick nick [reason] asks for confirmation{{/is_channel}}. Start with // to send a literal slash.</p></section>
         </div>
       </details>
     </header>
@@ -128,7 +128,7 @@
       <input type="hidden" name="conversation" value="{{conversation_id}}">
       <input type="hidden" name="csrf" value="{{csrf}}">
       <div class="compose-line"><span class="composer-prompt" aria-hidden="true">&gt;</span><div class="draft-completion">
-        <p><label><span class="visually-hidden">Message</span><input id="draft" name="text" placeholder="Message {{conversation_target}}" autocomplete="off"{{#is_channel}} role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="nickname-options" aria-describedby="nickname-completion-help"{{/is_channel}} required></label></p>
+        <p><label><span class="visually-hidden">Message</span><input id="draft" name="text" placeholder="Message {{conversation_target}}" autocomplete="off"{{#is_channel}} role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="nickname-options" aria-describedby="nickname-completion-help"{{/is_channel}} readonly required></label></p>
         {{#is_channel}}<div id="nickname-completion" hidden>
           <ul id="nickname-options" role="listbox" aria-label="Nickname matches"></ul>
         </div>{{/is_channel}}

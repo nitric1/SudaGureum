@@ -38,6 +38,7 @@ namespace SudaGureum
             std::string diagnostic_;
             std::string retryToken_;
             std::string attempt_; // Ready attempt identity for dispatch guards; never an authorization token.
+            std::optional<std::string> channelTypes_;
         };
         ConnectionInfo connectionInfo() const;
         struct PeerAvailability
