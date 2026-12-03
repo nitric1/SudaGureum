@@ -7,9 +7,9 @@ from html import escape
 from html.parser import HTMLParser
 from pathlib import Path
 import socket
-import sqlite3
 import tempfile
 import time
+from urllib.parse import parse_qs, urlsplit
 
 from fixture_sql import connect_archive, seed_log
 from stage1_integration import check, config_text, write_config
@@ -22,17 +22,22 @@ class MessageTable(HTMLParser):
     def __init__(self, body):
         super().__init__(convert_charrefs=True)
         self.rows = []
+        self.archive_ids = []
+        self.anchors = []
         self.row = None
         self.cell = None
         self.in_outcome = False
         self.feed(body)
 
     def handle_starttag(self, tag, attributes):
-        if tag == "tr" and "data-archive-id" in dict(attributes):
+        attrs = dict(attributes)
+        if tag == "tr" and "data-archive-id" in attrs:
+            self.archive_ids.append(attrs["data-archive-id"])
+            self.anchors.append(attrs.get("id"))
             self.row = []
         elif tag == "td" and self.row is not None:
             self.cell = ""
-        elif tag == "p" and "data-submission-id" in dict(attributes):
+        elif tag == "p" and "data-submission-id" in attrs:
             self.in_outcome = True
 
     def handle_data(self, data):
@@ -51,14 +56,27 @@ class MessageTable(HTMLParser):
             self.row = None
 
 
-def history(cookie, expected, path="/history"):
+def history(cookie, expected, path="/history", *, stored=None):
     status, headers, body = request(path=path, cookie=cookie)
     check(status == 200 and headers.get("Cache-Control") == "no-store", (status, headers, body))
     check(headers.get("Content-Type") == "text/html; charset=UTF-8", headers)
-    parsed = MessageTable(body).rows
+    table = MessageTable(body)
+    parsed = table.rows
     check([tuple(row[1:]) for row in parsed] == expected, (parsed, expected))
     check(all(len(row) == 3 and len(row[0]) == 19 for row in parsed), "Missing receipt timestamps")
-    check('href="/history"' in body and 'action="/logout"' in body, "Refresh/sign-out entry point is missing")
+    check(len(parsed) == len(set(table.archive_ids)) and
+          table.anchors == ["message-" + identifier for identifier in table.archive_ids],
+          "Missing or duplicated archive anchors")
+    if stored is not None:
+        check(table.archive_ids == [str(row[0]) for row in stored], "Displayed archive IDs changed")
+        receipts = [time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(row[4])) for row in stored]
+        check([row[0] for row in parsed] == receipts, "Displayed UTC receipt timestamps differ from the archive")
+    latest = "/history"
+    selected = parse_qs(urlsplit(path).query).get("conversation")
+    if selected:
+        latest += "?conversation=" + selected[0]
+    check(f'href="{latest}">Refresh to latest</a>' in body and 'action="/logout"' in body,
+          "Refresh/sign-out entry point is missing")
     for nickname, message in expected:
         escaped_body = body.replace("&apos;", "&#39;")
         check(escape(nickname, quote=True).replace("&#x27;", "&#39;") in escaped_body, "Nickname was not escaped")
@@ -70,7 +88,8 @@ def denied(cookie=None):
     for path in ("/history", "/history?user_id=other&server=elsewhere&conversation=%23private"):
         status, headers, body = request(path=path, cookie=cookie)
         check(status == 303 and headers.get("Location") == "/login", (status, headers, body))
-        check(headers.get("Cache-Control") == "no-store" and "<table>" not in body, "Anonymous history leaked/cached data")
+        check(headers.get("Cache-Control") == "no-store" and 'id="history-messages"' not in body,
+              "Anonymous history leaked/cached data")
 
 
 def prepare(executable, directory, irc, certificate_directory, channel):
@@ -97,37 +116,66 @@ def restart_history_case(executable, directory, certificates):
             denied()
             denied("__Host-SudaGureumSession=" + "0" * 64)
             cookie_a = login(values)
-            before, body = history(cookie_a, expected, "/")
+            before, body = history(cookie_a, expected, "/", stored=rows(archive))
             check("<script>" not in body and "#history&lt;&amp;&gt;" in body, "HTML was interpreted as markup")
             cookie_b = login(values)
             sign_out(cookie_a)
             denied(cookie_a)
             history(cookie_b, expected)
             sign_out(cookie_b)
-            # No browser is active while C is received.
+            # Both conversations collect while signed out.
+            private = [("Carol", "private message with <markup> & \"quotes\"")]
+            channel = values["irc_channel"]
             with sender(irc, "Carol") as send:
-                send(values["irc_channel"], "C: while signed out")
-                send(values["irc_nickname"], "private message must not appear")
+                send(channel, "C: while signed out")
+                send(values["irc_nickname"], private[0][1])
                 send("#elsewhere", "another channel must not appear")
-            eventually(lambda: len(rows(archive)) == 3, "C was not archived while signed out")
-            denied(cookie_b)
             expected.append(("Carol", "C: while signed out"))
+            eventually(lambda: len(rows(archive)) >= len(expected) + len(private),
+                       "Channel C or the private message was not archived while signed out")
+            ping(irc, conn, values["irc_nickname"], "after-signed-out-history")
+            snapshot = rows(archive)
+            owner, server = values["user_id"], values["irc_server_name"]
+            expected_messages = [(channel, nick, text) for nick, text in expected] + [
+                ("Carol", nick, text) for nick, text in private
+            ]
+            check([row[1:4] + row[5:] for row in snapshot] ==
+                  [(owner, server, target, nick, 5, text) for target, nick, text in expected_messages],
+                  "Collection lost, duplicated or crossed a channel/private message")
+            with closing(connect_archive(archive)) as db:
+                conversations = {(kind, target): identifier for kind, target, identifier in db.execute(
+                    "SELECT kind, target, idx FROM Conversation WHERE userId=? AND serverName=?", (owner, server))}
+            check(set(conversations) == {("channel", channel), ("peer", "Carol")}, conversations)
+            channel_rows, private_rows = snapshot[:len(expected)], snapshot[len(expected):]
+            denied(cookie_b)
             cookie_c = login(values)
-            complete, _ = history(cookie_c, expected)
+            complete, _ = history(cookie_c, expected, stored=channel_rows)
             check(complete[:2] == before, "Refreshing changed A/B metadata")
+            channel_path = f"/history?conversation={conversations[('channel', channel)]}"
+            private_path = f"/history?conversation={conversations[('peer', 'Carol')]}"
+            peer_view, _ = history(cookie_c, private, private_path, stored=private_rows)
+            for path, passage, own, other in ((channel_path, expected, channel_rows, private_rows),
+                                             (private_path, private, private_rows, channel_rows)):
+                history(cookie_c, passage, f"{path}&message={own[-1][0]}", stored=own)
+                status, headers, page = request(path=f"{path}&message={other[-1][0]}", cookie=cookie_c)
+                check(status == 404 and headers.get("Cache-Control") == "no-store" and
+                      'id="history-messages"' not in page and "Message not found in this conversation." in page,
+                      "An exact link exposed another conversation's archive row")
             for parameter in ("user_id=other", "server=other", "conversation=%23elsewhere", "before=invalid"):
                 status, headers, body = request(path="/history?" + parameter, cookie=cookie_c)
-                check(status == 400 and "<table>" not in body and headers.get("Cache-Control") == "no-store",
+                check(status == 400 and 'id="history-messages"' not in body and headers.get("Cache-Control") == "no-store",
                       "A request selected history outside the configured keys")
-            snapshot = rows(archive)
             ping(irc, conn, values["irc_nickname"], "after-history-and-signout")
         with web_server(executable, directory, irc, values):
             denied(cookie_c)
-            after, _ = history(login(values), expected)
-            check(after == complete and rows(archive) == snapshot, "Restart changed the displayed or stored archive")
+            reopened = login(values)
+            after, _ = history(reopened, expected, channel_path, stored=channel_rows)
+            peer_after, _ = history(reopened, private, private_path, stored=private_rows)
+            check(after == complete and peer_after == peer_view and rows(archive) == snapshot,
+                  "Restart changed the displayed or stored archive")
     finally:
         irc.close()
-    print("PASS: A/B before first sign-in, C while signed out, escaping, session isolation, no anonymous history, refresh and restart")
+    print("PASS: A/B before first sign-in, channel and private receipt while signed out, isolated anchors, escaping, session isolation and restart")
 
 
 def action_history_case(executable, directory, certificates):
