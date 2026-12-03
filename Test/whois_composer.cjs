@@ -68,12 +68,15 @@ async function composerCase(context) {
       window.SudaRoster.snapshot.members.some(member => member.nickname === '[Peer]'));
   }
 
-  const reference = desktop.locator('#workspace-details > summary');
-  const commandHelp = desktop.locator('.command-help');
-  await reference.click();
-  await expect(commandHelp).toBeVisible();
-  await expect(commandHelp).toContainText('/whois Nick looks up a current channel member');
-  await reference.click();
+  const details = desktop.locator('#workspace-details > summary');
+  await details.click();
+  await desktop.getByRole('button', {name: 'Composer commands'}).click();
+  const commandHelp = desktop.getByRole('dialog', {name: 'Composer commands'});
+  const whoisHelp = commandHelp.locator('[data-command="whois"]');
+  await expect(whoisHelp.getByRole('heading', {name: '/whois Nick'})).toBeVisible();
+  await expect(whoisHelp).toContainText('an unambiguous nickname in its current roster');
+  await commandHelp.getByRole('button', {name: 'Close help'}).click();
+  await details.click();
 
   const roster = desktop.locator('#workspace-roster');
   const members = desktop.locator('#workspace-members-toggle');
@@ -209,7 +212,9 @@ async function composerCase(context) {
 
   await submit(desktop, '/query Other');
   await expect(desktop.locator('#composer')).toHaveAttribute('data-kind', 'peer');
-  await expect(commandHelp).not.toContainText('/whois');
+  await submit(desktop, '/help whois');
+  await expect(whoisHelp).toContainText('Channel conversations only.');
+  await commandHelp.getByRole('button', {name: 'Close help'}).click();
   await submit(desktop, '/whois [Peer]');
   await expect(feedback).toContainText('Use /whois in a channel');
   assert.equal((await whoisRequests(desktop)).length, 0);

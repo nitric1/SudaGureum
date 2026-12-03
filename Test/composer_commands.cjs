@@ -90,7 +90,12 @@ async function joins(browser, page) {
   await expect.poll(() => fixture('frames')).toContain('PRIVMSG #send :/join #literal');
 
   await page.locator('#workspace-details > summary').click();
-  await expect(page.getByRole('region', {name: 'Composer commands'})).toContainText('/join #channel');
+  await page.getByRole('button', {name: 'Composer commands'}).click();
+  const commandHelp = page.getByRole('dialog', {name: 'Composer commands'});
+  const joinHelp = commandHelp.locator('[data-command="join"]');
+  await expect(joinHelp.getByRole('heading', {name: '/join #channel'})).toBeVisible();
+  await expect(joinHelp.getByRole('link', {name: 'Channels'})).toHaveAttribute('href', '/channels');
+  await commandHelp.getByRole('button', {name: 'Close help'}).click();
   await exactJoin(await type('/join #Shared', 'Enter'), mainServer, '#Shared');
   await expect(membership).toHaveText('Joined');
   const first = page.url();

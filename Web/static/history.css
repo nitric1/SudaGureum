@@ -119,10 +119,13 @@ tr:target { outline:2px solid #aa7419; outline-offset:-2px; background:#f3eacb; 
 #draft { width:100%; min-width:0; border:0; padding:5px 0; background:transparent; color:var(--ink); font-size:14px; }
 #send { flex:none; background:#245b47; color:white; padding:4px 10px; font-size:13px; font-weight:600; }
 #send:disabled { background:#67736b; }
-#live-status, #send-availability, #send-status, #channel-feedback, .command-help { font-size:12px; overflow-wrap:anywhere; }
+#live-status, #send-availability, #send-status, #channel-feedback { font-size:12px; overflow-wrap:anywhere; }
 #send-status:empty, #channel-feedback:empty { display:none; }
-.command-help { margin-top:3px; }
-.command-help[open] { max-height:20vh; overflow:auto; }
+#command-reference ul { padding-inline-start:20px; }
+#command-reference li { margin-block:8px; }
+#command-reference code { font-family:var(--mono); }
+.command-availability { font-size:12px; font-weight:600; }
+#composer-help { max-width:min(32rem,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overscroll-behavior:contain; }
 #new-messages { display:block; margin:0 auto 5px; background:#e9eddf; color:#2e4a3e; font-size:12px; }
 #workspace-roster { flex:0 0 170px; min-width:0; overflow:auto; padding:10px; border-left:1px solid var(--line); background:#f4f4eb; }
 #workspace-roster h3 { font-size:15px; }
@@ -148,8 +151,9 @@ tr:target { outline:2px solid #aa7419; outline-offset:-2px; background:#f3eacb; 
 #history-messages .member-menu [role=menu] { inset:auto; }
 .member-menu-context { margin:0 4px 4px; color:var(--muted); font:12px/1.4 "Segoe UI",system-ui,sans-serif; text-align:start; overflow-wrap:anywhere; }
 .member-menu [role=menuitem] { display:block; width:100%; text-align:start; }
-#kick-confirm { max-width:min(460px,92vw); border:1px solid var(--line); background:var(--paper); color:var(--ink); padding:20px; overflow-wrap:anywhere; }
-#kick-confirm::backdrop { background:#152d2780; }
+#kick-confirm { max-width:min(460px,92vw); }
+#kick-confirm, #composer-help { border:1px solid var(--line); background:var(--paper); color:var(--ink); padding:20px; overflow-wrap:anywhere; }
+#kick-confirm::backdrop, #composer-help::backdrop { background:#152d2780; }
 .draft-completion { position:relative; }
 #nickname-completion { position:absolute; left:0; bottom:100%; z-index:4; min-width:12rem; max-width:100%; background:var(--paper); color:var(--ink); border:1px solid var(--line); }
 #nickname-options { max-height:12rem; overflow-y:auto; list-style:none; margin:0; padding:4px; }

@@ -229,6 +229,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     availability.hidden = !availability.textContent;
   };
   const leaveForm = document.getElementById('leave-channel');
+  const hasLeaveMembership = target => leaveForm && !leaveForm.hidden && target === conversation;
   const isWhoisCommand = text => /^\/whois(?: |$)/i.test(text);
   const localCommands = new Map([
     ['names', argument => {
@@ -321,11 +322,15 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     if (!text || /[\uD800-\uDFFF]/u.test(text) || new TextEncoder().encode(text).length > 504 || /[\u0000-\u0020\u007f-\u009f]/u.test(text)) return false;
     return Array.from(text).every((c, i) => c.codePointAt(0) >= 128 || /[A-Za-z\[\]\\`_^{|}]/.test(c) || i > 0 && /[0-9-]/.test(c));
   };
-  const memberForCommand = nickname => {
+  const commandRoster = () => {
     const snapshot = window.SudaRoster?.snapshot;
+    return snapshot?.state === 'ready' && snapshot.server === form.dataset.server &&
+      snapshot.channel === channel && snapshot.generation === selection ? snapshot : null;
+  };
+  const memberForCommand = nickname => {
     if (!validNick(nickname)) throw new Error('Enter one valid nickname.');
-    if (!snapshot || snapshot.state !== 'ready' || snapshot.server !== form.dataset.server ||
-        snapshot.channel !== channel || snapshot.generation !== selection) {
+    const snapshot = commandRoster();
+    if (!snapshot) {
       const loading = document.getElementById('channel-members')?.dataset.state === 'loading';
       throw new Error(loading ? 'Channel members are loading. Try again when ready.' : 'Live channel members are unavailable.');
     }
@@ -374,6 +379,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     const peerOpen = document.getElementById('peer-open');
     if (peerOpen) peerOpen.disabled = stopped || controlPosting || !!pending || !selectedReady();
     updateNotices(); updateAvailability();
+    if (commandHelp?.dialog.open) commandHelp.refresh();
     document.dispatchEvent(new CustomEvent('sudagureum:channel-controls'));
 
   };
@@ -403,6 +409,86 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     liveCaughtUp = false; updateSend();
   });
   const show = value => { feedback.textContent = value; };
+  const commandHelp = configureCommandHelp();
+  function configureCommandHelp() {
+    const dialog = document.getElementById('composer-help');
+    if (!dialog) return null;
+    const commandReference = document.getElementById('command-reference');
+    const helpTitle = document.getElementById('command-help-title');
+    const helpButton = document.getElementById('open-command-help');
+    const helpEntries = new Map([...commandReference.querySelectorAll('[data-command]')].map(entry => {
+      const availability = document.createElement('p');
+      availability.className = 'command-availability';
+      entry.append(availability);
+      return [entry.dataset.command, {entry, availability}];
+    }));
+    const helpAvailability = entry => {
+      if (kind !== 'channel' && entry.hasAttribute('data-channel-only')) return 'Channel conversations only.';
+      const readiness = entry.dataset.readiness;
+      if (readiness === 'local') return 'Available here.';
+      if (stopped) return 'Unavailable while sending is stopped.';
+      if (controlPosting || joinPosting || (pending && readiness !== 'join' && readiness !== 'whois'))
+        return 'Wait for the current attempt to finish.';
+      if (readiness === 'join') {
+        const types = joinTypes();
+        if (typeof types !== 'string') return 'Wait for this IRC server’s channel types before joining.';
+        return types ? 'Available here.' : 'This IRC server has no accepted channel prefixes.';
+      }
+      if (readiness === 'leave') {
+        if (!hasLeaveMembership(leaveForm?.elements.channel?.value)) return 'No membership to leave in this view.';
+        return leaveForm.dataset.membershipRevision ? 'Available for the saved membership.' : 'Refresh the channel before leaving.';
+      }
+      if (readiness === 'topic' && !channelReady()) return 'View the last known topic here. Editing requires a joined channel.';
+      if (!selectedReady()) return 'Requires a ready IRC connection and live web session.';
+      if (readiness === 'send' && !messageReady()) return 'Sending is unavailable in this conversation.';
+      const usesRoster = readiness === 'member' || readiness === 'whois';
+      if ((readiness === 'joined' || usesRoster) && !channelReady()) return 'Requires a joined channel.';
+      if (usesRoster && (!commandRoster() || !window.SudaRoster?.current)) return 'Wait for the current member list.';
+      return 'Available here.';
+    };
+    const refresh = () => {
+      for (const {entry, availability} of helpEntries.values()) {
+        if (entry.hidden) continue;
+        const text = helpAvailability(entry);
+        if (availability.textContent !== text) availability.textContent = text;
+      }
+    };
+    let helpOpener = null;
+    const open = (argument, opener) => {
+      const name = argument.trim();
+      if (name && name !== '//' && !/^\/?[a-z]+$/i.test(name))
+        throw new Error('Use /help or /help with one command name. For the slash escape, use /help //.');
+      const key = name === '//' ? name : name.replace(/^\//, '').toLowerCase();
+      if (key && !helpEntries.has(key)) throw new Error('Unknown command. Enter /help to list supported commands.');
+      for (const [command, {entry}] of helpEntries) entry.hidden = Boolean(key && command !== key);
+      refresh();
+      helpOpener = opener;
+      dialog.showModal();
+      helpTitle.focus({preventScroll: true});
+      dialog.scrollTop = 0;
+    };
+    dialog.prepend(commandReference);
+    helpTitle.autofocus = true;
+    helpButton.hidden = false;
+    helpButton.addEventListener('click', () => open('', helpButton));
+    document.getElementById('close-command-help').addEventListener('click', () => dialog.close());
+    dialog.addEventListener('close', () => helpOpener?.focus({preventScroll: true}));
+    for (const event of ['sudagureum:roster', 'sudagureum:roster-stale'])
+      document.addEventListener(event, () => { if (dialog.open) refresh(); });
+    localCommands.set('help', argument => open(argument, draft));
+    const retire = signIn => {
+      const returnFocus = dialog.open || document.activeElement === helpButton;
+      helpOpener = null;
+      helpButton.hidden = true;
+      if (dialog.open) dialog.close();
+      if (returnFocus) {
+        const details = helpButton.closest('details');
+        if (details) details.open = false;
+        signIn?.focus({preventScroll: true});
+      }
+    };
+    return {dialog, refresh, retire};
+  }
   const unknown = 'Send outcome unknown';
   const stop = () => {
     stopped = true; available = false; serverReady = false; selectedServer = null; membershipState = null;
@@ -421,7 +507,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   });
   const overlaps = (a, b) => a.top < b.bottom && a.bottom > b.top && a.left < b.right && a.right > b.left;
   const logCovered = () => {
-    if (document.body.dataset.historyCovered === 'true' || log.closest('[inert]')) return true;
+    if (commandHelp?.dialog.open || document.body.dataset.historyCovered === 'true' || log.closest('[inert]')) return true;
     const bounds = visibleLog();
     return Array.from(document.querySelectorAll('dialog[open], #workspace-details[open] .details-content, .member-menu[open] [role="menu"], #member-whois.history-member-whois:not([hidden]), #nickname-completion:not([hidden])'))
       .some(panel => !panel.hidden && overlaps(panel.getBoundingClientRect(), bounds));
@@ -883,7 +969,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
       if (kind !== 'channel' || !leaveForm) { show('Use /part in a channel view.'); return; }
       const fields = new URLSearchParams(new FormData(leaveForm));
       const membershipRevision = leaveForm.dataset.membershipRevision;
-      if (leaveForm.hidden || fields.get('channel') !== conversation) { show('There is no current channel membership to leave.'); return; }
+      if (!hasLeaveMembership(fields.get('channel'))) { show('There is no current channel membership to leave.'); return; }
       if (!membershipRevision) { show('Refresh the channel before leaving.'); return; }
       fields.set('mode', 'composer');
       fields.set('membership_revision', membershipRevision);
@@ -1153,7 +1239,13 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   };
   document.addEventListener('sudagureum:transport', event => {
     showLive(event.detail);
-    if (event.detail.startsWith('Session expired')) { stoppedReason = event.detail; stop(); }
+    if (event.detail.startsWith('Session expired')) {
+      stoppedReason = event.detail;
+      stop();
+      const signIn = document.getElementById('session-sign-in');
+      if (signIn) signIn.hidden = false;
+      commandHelp?.retire(signIn);
+    }
   });
   document.addEventListener('sudagureum:disconnected', () => {
     beginRecovery(); transportLost = true;
@@ -1186,7 +1278,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   }, {capture: true, passive: true});
   window.visualViewport?.addEventListener('scroll', reassessReading, {passive: true});
   window.visualViewport?.addEventListener('resize', resizedReading, {passive: true});
-  document.addEventListener('toggle', reassessReading, true);
+  document.addEventListener('toggle', event => { if (event.target !== commandHelp?.dialog) reassessReading(); }, true);
   queueRead();
   if (pending) {
     if (!scopedAttempt(pending)) { showDestination(pending); checkSubmission.hidden = false; }

@@ -72,7 +72,73 @@
       <p id="peer-query-status" role="status"></p>
     </form>
   </section>
-      <section class="command-help" aria-label="Composer commands"><h3>Commands</h3><p><code>/join #channel</code> selects a channel on the connected server for this conversation. Enter channel keys in the protected forms on <a href="/channels">Channels</a>.</p><p>Commands: /query Nick opens private history; /msg Nick text sends private text; /nick NewNick; /away [reason] sets or clears away; /me text sends an action{{#is_channel}}; /topic [text] shows or sets the topic; /mode +o nick (or -o, +v, -v) changes a role; /invite nick invites; /kick nick [reason] asks for confirmation; /part leaves the current channel; /whois Nick looks up a current channel member; /names opens Members{{/is_channel}}. Start with // to send a literal slash.</p></section>
+      <button id="open-command-help" class="command-help" type="button" aria-haspopup="dialog" hidden>Composer commands</button>
+      <section id="command-reference" aria-labelledby="command-help-title">
+        <h3 id="command-help-title" tabindex="-1">Composer commands</h3>
+        <p id="command-help-usage">Enter <code>/help</code> for the command list or <code>/help command</code> for one command. The slash before the command name is optional.</p>
+        <ul>
+          <li data-command="query" data-readiness="server">
+            <h4><code>/query Nick</code></h4>
+            <p>Open or reuse private history for one nickname on the current server. Requires a ready IRC connection and live web session.</p>
+          </li>
+          <li data-command="msg" data-readiness="server">
+            <h4><code>/msg Nick text</code></h4>
+            <p>Send private text to one nickname on the current server. The send and its recovery belong to the destination conversation. Requires a ready IRC connection and live web session.</p>
+          </li>
+          <li data-command="nick" data-readiness="server">
+            <h4><code>/nick NewNick</code></h4>
+            <p>Change your nickname on the current server. Requires a ready IRC connection and live web session. The change waits for IRC confirmation.</p>
+          </li>
+          <li data-command="away" data-readiness="server">
+            <h4><code>/away [reason]</code></h4>
+            <p>Set your away status on the current server, or clear it by omitting the reason. Requires a ready IRC connection and live web session. The change waits for IRC confirmation.</p>
+          </li>
+          <li data-command="me" data-readiness="send">
+            <h4><code>/me text</code></h4>
+            <p>Send an action to the current channel or private conversation. Requires a send-ready conversation and one nonempty line within the IRC byte limit.</p>
+          </li>
+          <li data-command="topic" data-readiness="topic" data-channel-only>
+            <h4><code>/topic [text]</code></h4>
+            <p>Display the last known channel topic with no arguments. Setting a topic requires a joined channel, sufficient permission and IRC confirmation.</p>
+          </li>
+          <li data-command="mode" data-readiness="member" data-channel-only>
+            <h4><code>/mode +o Nick</code> (<code>-o</code>, <code>+v</code>, <code>-v</code>)</h4>
+            <p>Grant or remove operator or voice status. Requires a joined channel, a current roster, sufficient permission and IRC confirmation.</p>
+          </li>
+          <li data-command="invite" data-readiness="joined" data-channel-only>
+            <h4><code>/invite Nick</code></h4>
+            <p>Invite one nickname to the current channel. Requires a joined channel and permission to invite. The result waits for IRC confirmation.</p>
+          </li>
+          <li data-command="kick" data-readiness="member" data-channel-only>
+            <h4><code>/kick Nick [reason]</code></h4>
+            <p>Open the kick confirmation for a current channel member. Sending requires explicit confirmation, a joined channel, a current roster and permission to kick.</p>
+          </li>
+          <li data-command="join" data-readiness="join">
+            <h4><code>/join #channel</code></h4>
+            <p>Open or reuse a channel conversation on the current server. Use a channel prefix accepted by the connected server. Enter channel keys in the protected Join or Retry form on <a href="/channels">Channels</a>. The conversation shows the resulting membership state.</p>
+          </li>
+          <li data-command="part" data-readiness="leave" data-channel-only>
+            <h4><code>/part</code></h4>
+            <p>Leave the current joined or stopped channel, or cancel a joining or refused membership. Requires the current saved membership for this channel. The saved decision and IRC departure have separate confirmation.</p>
+          </li>
+          <li data-command="whois" data-readiness="whois" data-channel-only>
+            <h4><code>/whois Nick</code></h4>
+            <p>Open private WHOIS details for one current member of the channel. Requires a live connection, a joined channel and an unambiguous nickname in its current roster.</p>
+          </li>
+          <li data-command="names" data-readiness="local" data-channel-only>
+            <h4><code>/names</code></h4>
+            <p>Open the channel Members panel or drawer. If live members are unavailable, the panel shows the roster status.</p>
+          </li>
+          <li data-command="help" data-readiness="local">
+            <h4><code>/help [command]</code></h4>
+            <p>Show this reference or look up one command. Help works offline and while a send result is pending.</p>
+          </li>
+          <li data-command="//" data-readiness="send">
+            <h4><code>//text</code></h4>
+            <p>Send text beginning with a literal slash. Requires a send-ready conversation. Enter <code>/help //</code> to look up this escape.</p>
+          </li>
+        </ul>
+      </section>
         </div>
       </details>
     </header>
@@ -116,7 +182,11 @@
     <button id="kick-cancel" type="button">Cancel</button>
   </dialog>
 {{/is_channel}}
+    <dialog id="composer-help" aria-labelledby="command-help-title" aria-describedby="command-help-usage">
+      <button id="close-command-help" type="button">Close help</button>
+    </dialog>
     <p id="send-availability" role="status">Checking conversation availability…</p>
+    <a id="session-sign-in" href="/login" hidden>Sign in again</a>
     <p id="channel-feedback" role="status"></p>
     <p id="send-status" role="status" aria-live="polite"></p>
     <p><a id="pending-destination" hidden>Open the private conversation for this send</a></p>
