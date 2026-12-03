@@ -102,10 +102,10 @@ function fixture({source='source',kind='channel',draftText,operation='submission
   await f.runTimers(1500);const again=socket.sent.filter(r=>r.op==='submission.get').at(-1);check(again.id!==get.id);f.answer(socket,again);await tick();
   check(f.context.probe.pending===null);check(!f.nodes.get('send').disabled);check(f.nodes.get('history-messages').tBodies[0].children.length===0);
  }
- // Bounded malformed-result retries expose an explicit result check rather than loop or resend.
- {
+ // Bounded retries for malformed or pending peer results end at an explicit result check.
+ for(const result of [{conversation:'88'},{state:'pending'}]){
   const f=fixture();const first=await f.connect();const socket=await f.reconnect(first);f.account(socket);await f.selected(socket);
-  for(let i=0;i<3;i++){const get=socket.sent.filter(r=>r.op==='submission.get').at(-1);f.answer(socket,get,{conversation:'88'});await tick();if(i<2)await f.runTimers(3000);}
+  for(let i=0;i<3;i++){const get=socket.sent.filter(r=>r.op==='submission.get').at(-1);f.answer(socket,get,result);await tick();if(i<2)await f.runTimers(3000);}
   check(!f.nodes.get('check-submission').hidden);const count=socket.sent.filter(r=>r.op==='submission.get').length;await f.runTimers(3000);check(socket.sent.filter(r=>r.op==='submission.get').length===count);
   f.nodes.get('check-submission').onclick();await tick();const get=socket.sent.filter(r=>r.op==='submission.get').at(-1);f.answer(socket,get);await tick();check(f.context.probe.pending===null);
  }

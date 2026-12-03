@@ -35,7 +35,7 @@ function fixture({kind='peer', id='42', storage=new Map(), request=async()=>{}, 
  const document={getElementById:id=>nodes.get(id)||null,querySelectorAll:()=>[],visibilityState:'visible',documentElement:{scrollHeight:0},body:new Element(),elementFromPoint:()=>null,
  addEventListener:(name,fn)=>(events[name]||=[]).push(fn),dispatchEvent:event=>{for(const fn of events[event.type]||[])fn(event);},createElement:()=>new Element(),createTextNode:text=>({textContent:text})};
  const window={innerHeight:800,innerWidth:1000,scrollY:0,scrollTo(){},scrollBy(){},addEventListener:(name,fn)=>(windows[name]||=[]).push(fn),location:{hash:'',assign:url=>navigations.push(url)},
- SudaLive:{epoch:'epoch',subscribe(type,params,apply,position){calls.push({op:type+'.open',params,position});},request:async(op,params)=>{calls.push({op,params}); return request(op,params);}}};
+ SudaLive:{epoch:'epoch',subscribe(type,params,apply,position){calls.push({op:type+'.open',params,position});},request:async(op,params,onDispatched)=>{calls.push({op,params}); onDispatched?.(); return request(op,params);}}};
  const timers=[];
  const context={window,document,sessionStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)},console,TextEncoder,URLSearchParams,crypto:require('node:crypto').webcrypto,getComputedStyle:()=>({overflowX:'visible',overflowY:'visible'}),ResizeObserver:class {observe(){}},
  CustomEvent:class{constructor(type,params){this.type=type;this.detail=params?.detail;}},setTimeout:fn=>(timers.push(fn),timers.length),clearTimeout(){},requestAnimationFrame:()=>0,cancelAnimationFrame(){}};
@@ -235,6 +235,7 @@ const cases = {
    const f=fixture({kind:'channel',id:'4',request:async(op)=>op==='peer.ensure'?peer:Promise.reject(new Error('lost'))});
    await f.input('/msg Peer '+payload);await f.submit();await tick();
    const attempt=f.test.pending;f.windows.pagehide.forEach(fn=>fn());
+   equal(saved(f).draft,'');equal(saved(f).pending.text,payload.startsWith('/')?'/'+payload:payload);
    const d=fixture({id:'77',storage:f.storage,request:async()=>result(attempt)});await tick();
    equal(d.nodes.get('draft').value,'');equal(saved(f).pending,null);equal(saved(f,'channel','4').pending,null);
   }
@@ -245,7 +246,7 @@ const cases = {
   f.windows.pagehide.forEach(fn=>fn());
   let resolveLookup;
   const d=fixture({id:'77',storage:f.storage,request:async()=>await new Promise(resolve=>resolveLookup=resolve)});
-  // Even changing away and back to equal text is a newer revision, not the created draft.
+  // An edit belongs to the user even if it matches the linked submission text.
   await d.input('changed');await d.input('hello');resolveLookup(result(attempt));await tick();
   equal(d.nodes.get('draft').value,'hello');equal(d.test.pending,null);equal(saved(f,'channel','4').pending,null);
  },
@@ -265,6 +266,18 @@ const cases = {
     {...result({...p,payload:p.text},feedback?'sent':'pending'),feedback_pending:feedback}});
    seed(f,'hello');await f.input('/msg Peer hello');await f.submit();await tick();
    ok(f.test.pending);equal(saved(f).pending.id,f.test.pending.id);equal(saved(f).draft,'hello');
+  }
+ },
+ async rejectedStorage() {
+  for(const [kind,id] of [['channel','4'],['peer','77']]) {
+   const f=fixture({kind:'channel',id:'4',request:async()=>peer});
+   const text='/MsG Peer /query Other';
+   await f.input(text);
+   const key=f.test.draftKey('net',kind,id), write=f.context.sessionStorage.setItem;
+   f.context.sessionStorage.setItem=(k,v)=>{if(k===key)throw new Error('quota');return write(k,v);};
+   await f.submit();
+   equal(f.test.pending,null);equal(f.nodes.get('draft').value,text);
+   equal(f.calls.filter(c=>c.op==='submission.send').length,0);
   }
  },
  async storage() {

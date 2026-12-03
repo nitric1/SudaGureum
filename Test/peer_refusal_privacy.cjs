@@ -18,13 +18,15 @@ const {watchSocket, readySocket} = require('./hold_socket.cjs');
     await page.locator('#draft').fill(payload); await page.locator('#send').click();
     const failed = page.locator('tr[data-send-state="failed"]').filter({hasText: payload});
     await expect(failed.getByRole('button', {name: 'Use text as draft'})).toBeVisible();
-    await expect(page.locator('#draft')).toHaveValue(payload);
+    await expect(page.locator('#draft')).toHaveValue('');
     await expect(page.locator('#send')).toBeEnabled();
     const requests = await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'submission.send'));
     assert.equal(requests.length, 1);
     await page.reload(); await readySocket(page);
-    await expect(page.locator('#draft')).toHaveValue(payload);
+    await expect(page.locator('#draft')).toHaveValue('');
     await expect(failed.getByRole('button', {name: 'Use text as draft'})).toBeVisible();
+    await failed.getByRole('button', {name: 'Use text as draft'}).click();
+    await expect(page.locator('#draft')).toHaveValue(payload);
     assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'submission.send').length), 0);
     console.log(JSON.stringify({id: requests[0].params.id}));
   } finally { await browser.close(); }

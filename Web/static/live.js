@@ -99,7 +99,7 @@
     current.onerror = () => {};
   };
   window.SudaLive = {
-    request(op, params) {
+    request(op, params, onDispatched) {
       if (stopped || socket?.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Live connection unavailable.'));
       return new Promise((resolve, reject) => {
         const id = String(++serial);
@@ -107,7 +107,8 @@
         requests.set(id, {resolve: data => { clearTimeout(deadline); resolve(data); },
           reject: error => { clearTimeout(deadline); reject(error); }});
         try { socket.send(JSON.stringify({type: 'request', id, op, params})); }
-        catch (error) { requests.delete(id); clearTimeout(deadline); reject(error); }
+        catch (error) { requests.delete(id); clearTimeout(deadline); reject(error); return; }
+        onDispatched?.();
       });
     },
     subscribe(kind, params, apply, position = null) {

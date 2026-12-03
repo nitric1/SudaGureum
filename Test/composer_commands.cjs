@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const readline = require('node:readline');
 const {chromium} = require('playwright');
-const {watchSocket, holdSocketFrame} = require('./hold_socket.cjs');
+const {watchSocket, holdSocketFrame, holdSocketRequest} = require('./hold_socket.cjs');
 const {expect: baseExpect} = require('playwright/test');
 const expect = baseExpect.configure({timeout: 15000});
 const lines = readline.createInterface({input: process.stdin});
@@ -23,8 +23,7 @@ const fixture = async (command, ...args) => {
     await page.getByRole('button', {name: 'Sign in'}).click();
     const draft = page.locator('#draft'), send = page.locator('#send'), status = page.locator('#send-status');
     const row = text => page.locator('#history-messages tbody tr').filter({hasText: text});
-    const failure = page.locator('tr[data-send-state="failed"] .submission-detail');
-    const lastRefusal = () => failure.last();
+    const attemptRow = id => page.locator('tr[data-submission-id="' + id + '"]');
     await expect(send).toBeEnabled();
     const submit = async text => { await draft.fill(text); await send.click(); };
     const initial = await fixture('frames');
@@ -33,12 +32,55 @@ const fixture = async (command, ...args) => {
       await expect(draft).toHaveValue(text);
     }
     assert.deepEqual(await fixture('frames'), initial, 'Invalid composer command reached IRC');
-    await submit('//nick Alice'); await expect(lastRefusal()).toContainText('Action refused');
+    for (const trigger of ['button', 'Enter']) {
+      const text = 'immediate clear via ' + trigger;
+      const held = await holdSocketRequest(page, 'submission.send');
+      await draft.fill(text);
+      if (trigger === 'Enter') await draft.press('Enter'); else await send.click();
+      const request = await held.ready();
+      const sentRow = attemptRow(request.params.id);
+      await expect(draft).toHaveValue('');
+      await expect(sentRow).toHaveAttribute('data-send-state', 'pending');
+      await draft.fill(text);
+      await held.release();
+      await expect(send).toBeEnabled();
+      await expect(sentRow).toHaveAttribute('data-send-state', 'sent');
+      await expect(draft).toHaveValue(text);
+      assert.equal((await fixture('frames')).filter(line => line === 'PRIVMSG #send :' + text).length, 1);
+    }
+    const notDispatched = await holdSocketFrame(page, 'submission.get');
+    await page.evaluate(() => {
+      const socket = window.socketProbe.connections.at(-1), send = socket.send;
+      socket.send = data => {
+        if (JSON.parse(data).op !== 'submission.send') return send(data);
+        socket.send = send;
+        throw new Error('Test transport refused dispatch');
+      };
+    });
+    const unsentText = 'unaccepted send stays editable';
+    await submit(unsentText); await notDispatched.ready();
+    await expect(draft).toHaveValue(unsentText);
+    await notDispatched.release(); await expect(send).toBeEnabled();
+    await expect(draft).toHaveValue(unsentText);
+    assert.ok(!(await fixture('frames')).includes('PRIVMSG #send :' + unsentText));
+
+    const refused = await holdSocketRequest(page, 'submission.send');
+    await submit('//nick Alice'); const firstRefusal = await refused.ready();
+    await expect(draft).toHaveValue('');
+    await refused.release();
+    await expect(attemptRow(firstRefusal.params.id).locator('.submission-detail')).toContainText('Action refused');
+    await expect(draft).toHaveValue('');
     await draft.fill('replacement'); await row('/nick Alice').getByRole('button', {name: 'Use text as draft'}).click();
-    await expect(draft).toHaveValue('//nick Alice'); await send.click();
+    await expect(draft).toHaveValue('//nick Alice');
+    const refusedAfterEdit = await holdSocketRequest(page, 'submission.send');
+    await send.click(); const secondRefusal = await refusedAfterEdit.ready();
+    await draft.fill('later temporary edit'); await draft.clear();
+    await refusedAfterEdit.release();
+    await expect(attemptRow(secondRefusal.params.id).locator('.submission-detail')).toContainText('Action refused');
+    await expect(draft).toHaveValue('');
     await expect(row('/nick Alice').filter({has: page.locator('.submission-warning')})).toHaveCount(2);
     await page.reload(); await expect(send).toBeEnabled();
-    await draft.fill('another replacement'); await page.locator('[data-recover-id]').first().click();
+    await draft.fill('another replacement'); await attemptRow(firstRefusal.params.id).getByRole('button', {name: 'Use text as draft'}).click();
     await expect(draft).toHaveValue('//nick Alice');
     const apiId = await page.evaluate(async () => {
       const form = document.getElementById('composer'), id = crypto.randomUUID().replaceAll('-', '');
@@ -49,16 +91,16 @@ const fixture = async (command, ...args) => {
     await expect(apiRecovery).toBeVisible(); await apiRecovery.getByRole('button').click();
     await expect(draft).toHaveValue('//nick APILiteral'); await send.click();
     await expect(row('/nick APILiteral').filter({has: page.locator('.submission-warning')})).toHaveCount(2);
-    // A current saved plain attempt retains its typed identity and literal composer input during lookup recovery.
-    await page.evaluate(id => {
-      const key = (() => { const form = document.getElementById('composer'); return 'SudaGureumDraft:0.9:' + JSON.stringify([form.dataset.account, form.dataset.server, form.dataset.kind, form.elements.conversation.value]); })();
-      const saved = JSON.parse(sessionStorage.getItem(key));
+    // Seed an older pending record after the live page saves its current draft on pagehide.
+    await page.evaluate(id => window.addEventListener('pagehide', () => {
       const form = document.getElementById('composer');
-      saved.pending = {id, server: form.dataset.server, conversation: form.elements.conversation.value,
-        kind: form.dataset.kind, target: form.dataset.target, operation: 'submission.send',
+      const {account, server, kind, target} = form.dataset, conversation = form.elements.conversation.value;
+      const key = 'SudaGureumDraft:0.9:' + JSON.stringify([account, server, kind, conversation]);
+      const saved = JSON.parse(sessionStorage.getItem(key));
+      saved.pending = {id, server, conversation, kind, target, operation: 'submission.send',
         payload: '/nick APILiteral', text: '//nick APILiteral', revision: saved.revision};
       saved.draft = '//nick APILiteral'; sessionStorage.setItem(key, JSON.stringify(saved));
-    }, apiId);
+    }, {once: true}), apiId);
     await page.reload(); await expect(send).toBeEnabled();
     await expect(draft).toHaveValue('//nick APILiteral');
     await send.click(); await expect(row('/nick APILiteral').filter({has: page.locator('.submission-warning')})).toHaveCount(3);
@@ -113,30 +155,36 @@ const fixture = async (command, ...args) => {
     }
     assert.deepEqual(await fixture('frames'), beforeInvalid, 'Invalid ACTION reached IRC');
     const newer = await holdSocketFrame(page, 'submission.action');
-    await submit('/me newer edit'); await newer.ready(); await draft.fill('keep this newer edit');
+    await submit('/me newer edit'); await newer.ready();
+    await expect(draft).toHaveValue('');
+    await draft.fill('keep this newer edit');
     await newer.release(); await expect(send).toBeEnabled(); await expect(draft).toHaveValue('keep this newer edit');
     await page.evaluate(() => { window.socketProbe.drop = 'conversation.batch'; });
     const lost = await holdSocketFrame(page, 'submission.action');
     await submit('/me lost reply'); await lost.ready();
     const saved = await page.evaluate(() => JSON.parse(sessionStorage.getItem((() => { const form = document.getElementById('composer'); return 'SudaGureumDraft:0.9:' + JSON.stringify([form.dataset.account, form.dataset.server, form.dataset.kind, form.elements.conversation.value]); })())));
     assert.equal(saved.pending.operation, 'submission.action'); assert.equal(saved.pending.text, '/me lost reply');
+    assert.equal(saved.draft, '');
     await page.evaluate(() => { window.socketProbe.outage = true; window.socketProbe.connections.at(-1).close(); });
     await expect(row('lost reply').locator('.submission-detail')).toContainText(/outcome unknown/i);
+    await expect(draft).toHaveValue('');
+    await row('lost reply').getByRole('button', {name: 'Use text as draft'}).click();
     await expect(draft).toHaveValue('/me lost reply');
-    await page.reload(); await expect(send).toBeEnabled(); await expect(draft).toHaveValue('');
+    await page.reload(); await expect(send).toBeEnabled(); await expect(draft).toHaveValue('/me lost reply');
     await expect(row('* Held lost reply')).toHaveCount(1);
-    await submit('/me refused action'); await expect(row('refused action').locator('.submission-detail')).toContainText('Action refused');
-    await expect(draft).toHaveValue('/me refused action');
+    await submit('/ME refused action'); await expect(row('refused action').locator('.submission-detail')).toContainText('Action refused');
+    await expect(draft).toHaveValue('');
     await draft.fill('other draft'); await row('refused action').getByRole('button', {name: 'Use text as draft'}).click();
-    await expect(draft).toHaveValue('/me refused action');
-    await page.reload(); await expect(send).toBeEnabled();
+    await expect(draft).toHaveValue('/ME refused action');
+    await draft.clear(); await page.reload(); await expect(send).toBeEnabled();
     await expect(row('refused action').locator('.submission-detail')).toContainText('Action refused');
+    await expect(draft).toHaveValue('');
     await draft.fill('another draft');
     const restoration = await holdSocketFrame(page, 'submission.get');
     await row('refused action').getByRole('button', {name: 'Use text as draft'}).click(); await restoration.ready();
     await draft.fill('newer edit during recovery'); await restoration.release();
     await expect(draft).toHaveValue('newer edit during recovery');
-    await row('refused action').getByRole('button', {name: 'Use text as draft'}).click(); await expect(draft).toHaveValue('/me refused action');
+    await row('refused action').getByRole('button', {name: 'Use text as draft'}).click(); await expect(draft).toHaveValue('/ME refused action');
     const leadingId = await page.evaluate(async () => {
       const form = document.getElementById('composer'), id = crypto.randomUUID().replaceAll('-', '');
       await window.SudaLive.request('submission.action', {server: form.dataset.server, conversation: form.elements.conversation.value, id, text: '  refused action'});

@@ -155,6 +155,9 @@ async function msgCase(ctx) {
   const source = await storedDraft(page, ctx.channel, 'channel');
   const destination = await storedDraft(page, ctx.peer, 'peer');
   assert.equal(source.pending.conversation, ctx.peer); assert.equal(source.pending.id, request.params.id);
+  assert.equal(source.pending.text, '/msg FirstPeer /literal  browser private');
+  assert.equal(source.draft, '');
+  await expect(page.locator('#draft')).toHaveValue('');
   assert.equal(destination.pending.conversation, ctx.peer); assert.equal(destination.pending.id, request.params.id);
   assert.equal(destination.draft, 'destination draft stays');
   await expect(page.locator('#pending-destination')).toHaveAttribute('href', '/history?conversation=' + ctx.peer);
@@ -194,18 +197,32 @@ async function msgCase(ctx) {
   assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'submission.send').length), 1);
   await fixture('once', 'FirstPeer', 'ordinary reconnect private');
 
-  // A settled lookup must unblock another /msg without opening the destination.
+  // An edit during peer creation owns the draft even when its text is identical.
+  const nextEnsure = await ctx.holdSocketFrame(page, 'peer.ensure');
   const nextSent = await ctx.holdSocketRequest(page, 'submission.send');
-  const nextReply = await ctx.holdSocketFrame(page, 'submission.send');
-  await submit(ctx, '/msg FirstPeer consecutive source private');
+  const nextText = '/msg FirstPeer consecutive source private';
+  const draft = page.locator('#draft');
+  await submit(ctx, nextText); await nextEnsure.ready();
+  await expect(draft).toHaveValue(nextText);
+  const ensures = () => page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'peer.ensure').length);
+  const ensureCount = await ensures();
+  await page.locator('#composer').evaluate(form => form.requestSubmit());
+  assert.equal(await ensures(), ensureCount);
+  await draft.fill('newer source after consecutive Msg'); await draft.fill(nextText);
+  await nextEnsure.release();
   const nextRequest = await nextSent.ready();
   assert.notEqual(nextRequest.params.id, reconnectSaved.pending.id);
   assert.equal(nextRequest.params.conversation, ctx.peer);
-  await page.locator('#draft').fill('newer source after consecutive Msg');
-  await nextSent.release(); await nextReply.ready(); await nextReply.release();
+  await expect(draft).toHaveValue(nextText);
+  const firstLookup = await ctx.holdSocketFrame(page, 'submission.get');
+  await nextSent.release(); await firstLookup.ready();
+  await page.evaluate(() => { window.socketProbe.hold.frame.data.feedback_pending = true; });
+  await firstLookup.release();
   await expect(page.locator('#send')).toBeEnabled();
+  assert.ok(await page.evaluate(id => window.socketProbe.requests.filter(request =>
+    request.op === 'submission.get' && request.params.id === id).length >= 2, nextRequest.params.id));
   await expect(page).toHaveURL(historyUrl(ctx.channel));
-  await expect(page.locator('#draft')).toHaveValue('newer source after consecutive Msg');
+  await expect(draft).toHaveValue(nextText);
   assert.equal((await storedDraft(page, ctx.channel, 'channel')).pending, null);
   assert.equal((await storedDraft(page, ctx.peer, 'peer')).pending, null);
   assert.equal((await storedDraft(page, ctx.peer, 'peer')).draft, 'destination draft stays');
@@ -239,19 +256,30 @@ async function msgCase(ctx) {
   // Dropping a held outgoing request leaves no server reservation in either recovery view.
   for (const view of ['source', 'destination']) {
     const body = 'absent private reservation ' + view;
-    await atHistory(ctx, ctx.peer); await page.locator('#draft').fill(body);
+    const destinationDraft = view === 'source' ? body : '';
+    await atHistory(ctx, ctx.peer); await draft.fill(destinationDraft);
     await atHistory(ctx, ctx.channel);
     const before = await fixture('checkpoint');
     const unsent = await ctx.holdSocketRequest(page, 'submission.send');
-    await submit(ctx, '/msg FirstPeer ' + body); const reservation = await unsent.ready();
-    await page.locator('#draft').fill('newer absent source ' + view);
+    const original = '/MsG FirstPeer ' + body;
+    await submit(ctx, original); const reservation = await unsent.ready();
+    await expect(draft).toHaveValue('');
     // Do not release: navigation discards the browser-held command before it reaches the server.
     await atHistory(ctx, view === 'source' ? ctx.channel : ctx.peer);
     await expect(page.locator('#send')).toBeEnabled();
     assert.equal((await storedDraft(page, ctx.channel, 'channel')).pending, null);
     assert.equal((await storedDraft(page, ctx.peer, 'peer')).pending, null);
-    assert.equal((await storedDraft(page, ctx.channel, 'channel')).draft, 'newer absent source ' + view);
-    assert.equal((await storedDraft(page, ctx.peer, 'peer')).draft, body);
+    assert.equal((await storedDraft(page, ctx.channel, 'channel')).draft, '');
+    assert.equal((await storedDraft(page, ctx.peer, 'peer')).draft, destinationDraft);
+    if (view === 'source') {
+      await expect(draft).toHaveValue('');
+      await page.locator('#recover-attempt').click();
+      await expect(draft).toHaveValue(original);
+    } else {
+      await expect(draft).toHaveValue('');
+      await page.locator('tr[data-submission-id="' + reservation.params.id + '"]').getByRole('button', {name: 'Use text as draft'}).click();
+      await expect(draft).toHaveValue(body);
+    }
     assert.equal((await storedDraft(page, ctx.channel, 'channel')).lastAttempt.id, reservation.params.id);
     assert.equal((await storedDraft(page, ctx.peer, 'peer')).lastAttempt.id, reservation.params.id);
     assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'submission.send').length), 0);

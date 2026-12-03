@@ -79,7 +79,7 @@ def run(executable, directory, certificates, mode, browser_channel):
                     verify_failure(client, server, peer, attempt, body)
                 expected = 2 if browser_channel else 1
                 check(len(irc.wire_messages()) == expected, 'Refusal recovery replayed private chat')
-                print('PASS: failed history/outcome and retained browser draft', mode, flush=True)
+                print('PASS: failed history/outcome and explicit browser draft recovery', mode, flush=True)
         outputs = [directory / 'last-output.txt'] + list(Path(values['log_path']).glob('*'))
         for path in outputs:
             if path.is_file():

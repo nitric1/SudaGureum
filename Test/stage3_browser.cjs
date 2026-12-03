@@ -146,6 +146,8 @@ async function failures(page) {
     await expect(failed.locator('.submission-warning')).toBeVisible();
     await expect(failed).toHaveCSS('background-color', 'rgb(251, 239, 214)');
     await expect(page.locator('#send-status')).toBeEmpty();
+    await expect(draft).toHaveValue('');
+    await failed.getByRole('button', {name: 'Use text as draft'}).click();
     await expect(draft).toHaveValue('moderated reply');
     const failedId = await failed.getAttribute('data-submission-id');
     await fixture('allow-moderated');
@@ -166,26 +168,30 @@ async function failures(page) {
     const held = await holdSocketFrame(page, 'submission.send');
     await send.click();
     await held.ready();
+    await expect(draft).toHaveValue('');
     assert.equal(await fixture('receipt', 'interrupted reply'), 1);
     await page.evaluate(() => {
         window.socketProbe.outage = true;
         window.socketProbe.connections.at(-1).close();
     });
-    await expect(messageRow(page, 'interrupted reply').locator('.submission-detail')).toContainText(/outcome unknown/i);
-    await expect(draft).toHaveValue('interrupted reply');
+    const interrupted = messageRow(page, 'interrupted reply');
+    await expect(interrupted.locator('.submission-detail')).toContainText(/outcome unknown/i);
+    await expect(interrupted.getByRole('button', {name: 'Use text as draft'})).toBeVisible();
+    await expect(draft).toHaveValue('');
     await fixture('messages', 'reply during interrupted send');
     // Keep the archive entries but omit this outcome from the resumed snapshot.
     // This exercises the independent saved-result lookup for a lost reply.
     const reconnect = await holdSocketFrame(page, 'conversation.open');
     await page.evaluate(() => { window.socketProbe.outage = false; });
     await reconnect.ready();
-    const interruptedId = await messageRow(page, 'interrupted reply').getAttribute('data-submission-id');
+    const interruptedId = await interrupted.getAttribute('data-submission-id');
     await page.evaluate(id => {
         const submissions = window.socketProbe.hold.frame.data.state.submissions;
         submissions.changes = submissions.changes.filter(change => change.id !== id);
     }, interruptedId);
     await reconnect.release();
     await page.evaluate(() => { window.socketProbe.drop = null; });
+    await expect(send).toBeEnabled();
     await expect(draft).toHaveValue('');
     await expect(text(page, 'interrupted reply')).toHaveCount(1);
     await expect(text(page, 'reply during interrupted send')).toHaveCount(1);
@@ -208,8 +214,12 @@ async function failures(page) {
     await expect(absent).toHaveAttribute('data-send-state', 'failed');
     await expect(absent.locator('.submission-detail')).toContainText('The server has no saved submission');
     assert.equal(await absent.getAttribute('data-archive-id'), null);
-    await expect(draft).toHaveValue('lost before reaching the server');
+    await expect(draft).toHaveValue('');
     assert.equal(await page.evaluate(() => window.socketProbe.connections.length), connections);
+    await page.reload(); await expect(send).toBeEnabled();
+    await expect(draft).toHaveValue('');
+    await absent.getByRole('button', {name: 'Use text as draft'}).click();
+    await expect(draft).toHaveValue('lost before reaching the server');
     assert.ok(!(await fixture('writes')).includes('PRIVMSG #send :lost before reaching the server'));
 
 }

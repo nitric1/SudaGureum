@@ -240,7 +240,7 @@ function colorNickname(label) {
   const gapList = document.getElementById('collection-gaps');
   const gaps = new Map(Array.from(gapList?.children || [], node => [node.dataset.gapId, node]));
   const compareIds = (a, b) => a.length - b.length || a.localeCompare(b);
-  let lookingUp = false, lookupTimer = null, lookupFailures = 0;
+  let lookingUp = false, lookupTimer = null, lookupRetries = 0;
   const checkSubmission = document.getElementById('check-submission');
   let readTimer = null, readFrame = null, reading = false, readFailures = 0;
   let confirmedRead = '0', readRejected = false, liveCaughtUp = false;
@@ -294,6 +294,7 @@ function colorNickname(label) {
   document.addEventListener('sudagureum:conversation-scope', event => {
     if (event.detail.server !== form.dataset.server || event.detail.conversation !== conversation) return;
     expectedSelection = event.detail.generation;
+    clearTimeout(lookupTimer); lookupRetries = 0;
     selection = null; available = false; channelControlJoin = null; membershipState = null; conversationEpoch = null;
     liveCaughtUp = false; updateSend();
   });
@@ -422,11 +423,11 @@ function colorNickname(label) {
           if (entry.localText !== undefined) { recoverDraft(entry.localText); return; }
           const result = await readAttempt(id);
           if (stopped || revision !== restoringRevision || selection !== restoringSelection || !scopedAttempt(result) || result.id !== id) return;
-          recoverDraft(recoverText(result.text));
+          recoverDraft(lastAttempt?.id === id ? recoverAttemptText(lastAttempt) : recoverText(result.text));
         } catch (error) { show(error.message); }
       };
       check.onclick = async () => {
-        if (pending?.id === id && scopedAttempt(pending)) { lookupFailures = 0; lookupPending(); return; }
+        if (pending?.id === id && scopedAttempt(pending)) { lookupRetries = 0; lookupPending(); return; }
         const generation = selection, observed = entry.result;
         try {
           const result = await readAttempt(id);
@@ -436,12 +437,13 @@ function colorNickname(label) {
       };
       row.cells[2].append(restore, check); entry.restore = restore; entry.check = check;
     }
-    entry.restore.hidden = state !== 'failed' && state !== 'unknown';
+    entry.restore.hidden = state !== 'failed' && state !== 'unknown' &&
+      (state !== 'checking' || entry.localText === undefined);
     entry.check.hidden = state !== 'unknown' && state !== 'checking';
   };
   const registerSubmission = (row, result, detail) => {
     row.dataset.submissionId = detail.dataset.submissionId = result.id;
-    const entry = {row, result, detail};
+    const entry = {row, result, detail, localText: result.localText};
     submissionRows.set(result.id, entry);
     paintOutcome(entry);
     return entry;
@@ -456,6 +458,7 @@ function colorNickname(label) {
       const changedSinceRequest = observed !== undefined && entry.result !== observed && !inProgress(previous);
       if (previous === 'failed' && !entry.result.local || regresses || changedSinceRequest) return entry.result;
       entry.result = result;
+      entry.localText ??= result.localText;
       if (!entry.row.dataset.archiveId) {
         if (result.state === 'sent') {
           // Retain identity for delayed replies and for the canonical row, if it enters the view.
@@ -475,29 +478,31 @@ function colorNickname(label) {
     }
     return entry?.result || result;
   };
+  const recoverAttemptText = attempt => attempt.operation ? attempt.text : recoverText(attempt.text);
   const localOutcome = (attempt, state, detail = '') => {
     if (!scopedAttempt(attempt)) return;
     const payload = attempt.payload ?? attempt.text;
     const text = attempt.operation === 'submission.action' ? '\x01ACTION ' + payload + '\x01' : payload;
     preserveHistory(() => {
-      presentSubmission({id: attempt.id, text, state, detail, local: true});
-      const entry = submissionRows.get(attempt.id);
-      if (entry) entry.localText = recoverText(text);
+      presentSubmission({id: attempt.id, text, state, detail, local: true, localText: recoverAttemptText(attempt)});
     });
   };
+  const ownsDraft = (attempt, text, currentRevision) => currentRevision === attempt.revision && text === attempt.text;
   const retainAttempt = attempt => {
-    if (!attempt.operation && revision === attempt.revision && draft.value === attempt.text) {
+    if (!attempt.operation && ownsDraft(attempt, draft.value, revision)) {
       const literal = recoverText(attempt.text);
       if (literal !== draft.value) { draft.value = literal; ++revision; save(); }
     }
     lastAttempt = attempt;
     if (scopedAttempt(attempt)) return;
     const recover = document.getElementById('recover-attempt');
+    showDestination(attempt);
     recover.hidden = false;
-    recover.onclick = () => { draft.value = attempt.operation ? attempt.text : recoverText(attempt.text); ++revision; save(); draft.focus(); };
+    recover.onclick = () => recoverDraft(recoverAttemptText(attempt));
   };
+  // Older persisted attempts and linked destination drafts still clear on success.
   const clearsDraft = (attempt, text, currentRevision) =>
-    attempt.draftCreated !== false && currentRevision === attempt.revision && text === attempt.text;
+    !attempt.clearedDraft && attempt.draftCreated !== false && ownsDraft(attempt, text, currentRevision);
   const reconcileLinkedDrafts = (attempt, result) => {
     if (!attempt.source) return;
     const keys = new Set([draftKey(attempt.server, attempt.source.kind, attempt.source.conversation),
@@ -546,6 +551,10 @@ function colorNickname(label) {
     finishAttempt(result);
   };
   draft.addEventListener('input', () => { ++revision; save(); updateSend(); });
+  const retryLookup = attempt => {
+    if (++lookupRetries < 3) lookupTimer = setTimeout(lookupPending, 1500 * 2 ** (lookupRetries - 1));
+    else checkSubmission.hidden = scopedAttempt(attempt);
+  };
   const lookupPending = async () => {
     clearTimeout(lookupTimer);
     if (stopped || posting || lookingUp || !pending || !selection) return;
@@ -557,7 +566,11 @@ function colorNickname(label) {
       if (stopped || selection !== generation || pending !== attempt) return;
       if (result.server !== form.dataset.server || result.conversation !== attempt.conversation || result.id !== id)
         throw new Error('The saved result did not match this send attempt.');
-      lookupFailures = 0; preserveHistory(() => settle(result, observed));
+      preserveHistory(() => settle(result, observed));
+      // The source of /msg does not receive the private destination's later send updates.
+      if (pending === attempt && !scopedAttempt(attempt) && (result.feedback_pending || inProgress(result.state)))
+        retryLookup(attempt);
+      else lookupRetries = 0;
     } catch (error) {
       if (!stopped && selection === generation && pending === attempt) {
         if (error.code === 'submission_not_found') {
@@ -569,8 +582,7 @@ function colorNickname(label) {
         }
         else {
           localOutcome(attempt, 'checking');
-          if (++lookupFailures < 3) lookupTimer = setTimeout(lookupPending, 1500 * 2 ** (lookupFailures - 1));
-          else checkSubmission.hidden = scopedAttempt(attempt);
+          retryLookup(attempt);
         }
       }
     } finally {
@@ -580,7 +592,7 @@ function colorNickname(label) {
         lookupTimer = setTimeout(lookupPending, 0);
     }
   };
-  checkSubmission.onclick = () => { lookupFailures = 0; lookupPending(); };
+  checkSubmission.onclick = () => { lookupRetries = 0; lookupPending(); };
   const requestChannelControl = async (operation, arguments_) => {
     if (kind !== 'channel' || stopped || controlPosting || pending || !channelReady())
       throw new Error('This live channel is unavailable. Keep your text.');
@@ -647,16 +659,18 @@ function colorNickname(label) {
     try { await window.SudaPeers.open({nickname}); }
     catch (error) { if (!stopped) status.textContent = error.message; }
   });
+  const dispatchAttempt = attempt => window.SudaLive.request(attempt.operation,
+    {server: attempt.server, conversation: attempt.conversation, id: attempt.id, text: attempt.payload}, () => {
+      if (!ownsDraft(attempt, draft.value, revision)) return;
+      draft.value = ''; attempt.clearedDraft = true; save();
+    });
   // Save the destination before the only send. Opening/reloading either view performs lookup only.
   const bindDestination = (peer, attempt) => {
     if (peer.conversation === conversation) return;
     const key = draftKey(peer.server, peer.kind, peer.conversation);
-    let saved = JSON.parse(sessionStorage.getItem(key)) || {draft: '', revision: 0, lastAttempt: null};
+    const saved = JSON.parse(sessionStorage.getItem(key)) || {draft: '', revision: 0, lastAttempt: null};
     if (saved.pending) throw new Error('This private conversation already has an unresolved send. Open it to check the result.');
-    const text = recoverText(attempt.payload);
-    const draftCreated = !saved.draft;
-    if (draftCreated) { saved.draft = text; saved.revision = Number(saved.revision || 0) + 1; }
-    saved.pending = {...attempt, text, revision: saved.revision, draftCreated};
+    saved.pending = {...attempt, text: recoverText(attempt.payload), revision: saved.revision, draftCreated: false};
     sessionStorage.setItem(key, JSON.stringify(saved));
   };
   form.addEventListener('submit', async event => {
@@ -692,11 +706,11 @@ function colorNickname(label) {
       } catch (error) {
         pending = null; save(); showDestination(peer); show(error.message); return;
       }
-      showDestination(peer); posting = true; lookupFailures = 0; updateSend(); show('');
+      showDestination(peer); posting = true; lookupRetries = 0; updateSend(); show('');
       localOutcome(attempt, 'pending');
       const observed = submissionRows.get(attempt.id)?.result || null;
       try {
-        const result = await window.SudaLive.request('submission.send', {server: peer.server, conversation: peer.conversation, id: attempt.id, text: attempt.payload});
+        const result = await dispatchAttempt(attempt);
         posting = false;
         if (!stopped && result.id === attempt.id) preserveHistory(() => settle(result, observed));
       } catch (error) { if (!stopped) localOutcome(attempt, 'checking'); }
@@ -704,7 +718,8 @@ function colorNickname(label) {
         posting = false;
         if (!stopped) {
           // A newer source edit stays on screen; the explicit link opens its saved destination.
-          if (revision === source.revision) window.location.assign('/history?' + new URLSearchParams({conversation: peer.conversation}));
+          if (attempt.clearedDraft && revision === source.revision)
+            window.location.assign('/history?' + new URLSearchParams({conversation: peer.conversation}));
           lookupPending(); updateSend();
         }
       }
@@ -770,11 +785,11 @@ function colorNickname(label) {
     const attempt = {server: form.dataset.server, conversation, kind, target: form.dataset.target, id: Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''), text: draft.value, payload: parsed.payload, operation: parsed.operation, revision};
     pending = attempt;
     if (!save()) { pending = null; show('The attempt could not be saved in this tab. Keep your draft and retry.'); return; }
-    posting = true; lookupFailures = 0; checkSubmission.hidden = true; updateSend(); show('');
+    posting = true; lookupRetries = 0; checkSubmission.hidden = true; updateSend(); show('');
     localOutcome(attempt, 'pending');
     const observed = submissionRows.get(attempt.id)?.result || null;
     try {
-      const result = await window.SudaLive.request(attempt.operation, {server: attempt.server, conversation, id: attempt.id, text: attempt.payload});
+      const result = await dispatchAttempt(attempt);
       posting = false;
       if (!stopped && result.id === attempt.id) preserveHistory(() => settle(result, observed));
     } catch (error) {
