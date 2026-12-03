@@ -1,4 +1,14 @@
 'use strict';
+const ircNicknameColors = ['01', '02', '03', '04', '05', '06', '10', '14'];
+function colorNickname(label) {
+  const nickname = label.textContent.replace(/^[@+]+/, '').normalize('NFC').toLowerCase();
+  if (!nickname) { label.removeAttribute('data-nickname-color'); return; }
+
+  let hash = 2166136261;
+  for (const character of nickname) hash = Math.imul(hash ^ character.codePointAt(0), 16777619);
+  label.dataset.nicknameColor = ircNicknameColors[(hash ^ (hash >>> 16)) & 7];
+}
+
 (() => {
   const form = document.getElementById('composer');
   if (!form) return;
@@ -1071,6 +1081,7 @@
           for (const member of members.slice(offset, offset + 128)) {
             const row = document.createElement('li'); row.className = 'member-row'; row.dataset.nickname = member.nickname; row.dataset.member = member.member;
             const nick = document.createElement('span'); nick.className = 'member-nickname'; nick.textContent = member.nickname; nick.title = member.nickname;
+            colorNickname(nick);
             const actions = document.createElement('span'); actions.className = 'member-actions';
             const whois = document.createElement('button'); whois.type = 'button'; whois.className = 'member-whois';
             whois.textContent = 'WHOIS'; whois.setAttribute('aria-label', 'Look up ' + member.nickname); whois.setAttribute('role', 'menuitem');
@@ -1973,6 +1984,7 @@
     }
 
     overlay.textContent = label.textContent;
+    overlay.dataset.nicknameColor = label.dataset.nicknameColor;
     overlay.style.maxWidth = Math.min(512, right - left) + 'px';
     overlay.style.maxHeight = bottom - top + 'px';
     overlay.hidden = false;
@@ -1989,7 +2001,8 @@
     }
     if (hovered || focused) schedule();
   });
-  for (const label of table.querySelectorAll(selector)) sizes.observe(label);
+  const observeLabel = label => { colorNickname(label); sizes.observe(label); };
+  for (const label of table.querySelectorAll(selector)) observeLabel(label);
 
   // Archive refreshes and local attempts can move or replace rows.
   const labelsIn = node => {
@@ -1998,10 +2011,11 @@
   };
   new MutationObserver(records => {
     for (const record of records) {
+      if (record.target instanceof Element && record.target.matches(selector)) colorNickname(record.target);
       for (const node of record.removedNodes)
         for (const label of labelsIn(node)) sizes.unobserve(label);
       for (const node of record.addedNodes)
-        for (const label of labelsIn(node)) sizes.observe(label);
+        for (const label of labelsIn(node)) observeLabel(label);
     }
     if (hovered && !hovered.isConnected) hovered = null;
     if (focused && !focused.isConnected) focused = null;

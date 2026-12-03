@@ -71,9 +71,19 @@ h1,h2,h3,h4,p { margin:0; }
 #history-nickname-overlay {
   position:fixed; inset:0 auto auto 0; z-index:5; inline-size:max-content; pointer-events:none;
   padding:4px 7px; border:1px solid var(--line); border-radius:3px; background:var(--paper);
-  color:var(--ink); box-shadow:0 2px 8px #19383133; overflow:hidden; overflow-wrap:anywhere; font:600 13px/1.45 var(--mono);
+  color:var(--nickname-color, var(--ink)); box-shadow:0 2px 8px #19383133; overflow:hidden; overflow-wrap:anywhere; font:600 13px/1.45 var(--mono);
 }
 .message-date { display:none; }
+/* Darker shades of the IRC 16-color families used as nickname identifiers. */
+[data-nickname-color] { color:var(--nickname-color); }
+[data-nickname-color="01"] { --nickname-color:#242724; }
+[data-nickname-color="02"] { --nickname-color:#18468c; }
+[data-nickname-color="03"] { --nickname-color:#285b32; }
+[data-nickname-color="04"] { --nickname-color:#9b2c32; }
+[data-nickname-color="05"] { --nickname-color:#754319; }
+[data-nickname-color="06"] { --nickname-color:#743477; }
+[data-nickname-color="10"] { --nickname-color:#17616a; }
+[data-nickname-color="14"] { --nickname-color:#565b60; }
 #history-messages .date-start td { padding-top:25px; }
 .date-start .message-date { display:block; position:absolute; left:0; top:4px; color:var(--muted); font:11px/1.4 var(--mono); white-space:nowrap; }
 pre { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; }
