@@ -102,6 +102,13 @@
     <button id="kick-cancel" type="button">Cancel</button>
   </dialog>
 {{/is_channel}}
+    <p id="send-availability" role="status">Checking conversation availability…</p>
+    <p id="channel-feedback" role="status"></p>
+    <p id="send-status" role="status" aria-live="polite"></p>
+    <p><a id="pending-destination" hidden>Open the private conversation for this send</a></p>
+    <button id="recover-attempt" type="button" hidden>Restore submitted text for editing</button>
+    <button id="check-submission" type="button" hidden>Check saved send result</button>
+    <noscript><p>Enable JavaScript to send a message.</p></noscript>
     <div id="composer-notices" role="status" aria-live="polite" hidden></div>
     <form id="composer" method="post" action="/send" data-server="{{server_key}}" data-account="{{user_id}}" data-kind="{{conversation_kind}}" data-target="{{conversation_target}}" data-latest="{{latest_url}}">
       <input type="hidden" name="conversation" value="{{conversation_id}}">
@@ -115,15 +122,7 @@
       <button id="send" type="submit" disabled>Send</button></div>
       {{#is_channel}}<p id="nickname-completion-help" class="visually-hidden">Tab completes a nickname. For multiple matches, use Up and Down to choose and Enter to confirm. Escape dismisses; Tab leaves the choices.</p>
       <p id="nickname-completion-status" role="status" class="visually-hidden"></p>{{/is_channel}}
-
-      <p id="send-availability" role="status">Checking conversation availability…</p>
-      <p id="channel-feedback" role="status"></p>
-      <p id="send-status" role="status" aria-live="polite"></p>
     </form>
-    <p><a id="pending-destination" hidden>Open the private conversation for this send</a></p>
-    <button id="recover-attempt" type="button" hidden>Restore submitted text for editing</button>
-    <button id="check-submission" type="button" hidden>Check saved send result</button>
-    <noscript><p>Enable JavaScript to send a message.</p></noscript>
   </section>
         </div>
       </section>

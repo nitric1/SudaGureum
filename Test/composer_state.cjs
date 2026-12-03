@@ -22,6 +22,12 @@ async function fixture(command, ...args) {
     await page.getByRole('button', {name: 'Sign in', exact: true}).click();
     const composer = page.locator('#composer'), notices = page.locator('#composer-notices');
     const send = page.locator('#send'), draft = page.locator('#draft');
+    const aboveDraft = async selector => {
+      const status = page.locator(selector);
+      await expect(status).toBeVisible();
+      const feedback = await status.boundingBox(), input = await draft.boundingBox();
+      assert.ok(feedback.y + feedback.height <= input.y + 1, selector + ' must be above the text input');
+    };
     const warningGeometry = [];
     const warningPlacement = async label => {
       for (const width of [1280, 390]) {
@@ -64,6 +70,11 @@ async function fixture(command, ...args) {
     await expect(page.locator('#live-status')).toHaveClass('visually-hidden');
     await expect(page.locator('#composer .command-help')).toHaveCount(0);
     await expect(page.locator('#workspace-details .command-help')).toHaveCount(1);
+    assert.deepEqual(await composer.evaluate(form => {
+      const ids = ['send-availability', 'channel-feedback', 'send-status', 'pending-destination',
+        'recover-attempt', 'check-submission'];
+      return ids.filter(id => !(document.getElementById(id).compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING));
+    }), []);
     const idleHeight = await page.locator('.workspace-composer').evaluate(node => node.getBoundingClientRect().height);
     const inputHeight = await page.locator('.compose-line').evaluate(node => node.getBoundingClientRect().height);
     assert.ok(idleHeight <= inputHeight + 16, 'Healthy idle composer should occupy one row');
@@ -72,6 +83,8 @@ async function fixture(command, ...args) {
     await page.evaluate(() => { window.socketProbe.outage = true; window.socketProbe.connections.at(-1).close(); });
     await expect(send).toBeDisabled(); await expect(draft).toBeEditable();
     await expect(notices).toBeHidden(); await expect(page.locator('#live-status')).toContainText(/Live updates paused|Connecting to live/);
+    await aboveDraft('#live-status');
+    await aboveDraft('#send-availability');
     await draft.fill('newer edit during web-only outage');
     assert.deepEqual(await fixture('checkpoint'), before, 'WSS outage changed IRC or dispatched text');
     await page.evaluate(() => { window.socketProbe.outage = false; window.dispatchEvent(new Event('online')); });
@@ -208,6 +221,14 @@ async function fixture(command, ...args) {
       await page.evaluate(() => window.releaseRecovery()); await expect(send).toBeEnabled();
       assert.deepEqual(await page.evaluate(() => ({sockets: window.socketProbe.connections.length, opens: window.socketProbe.requests.filter(request => request.op === 'conversation.open').length})), {sockets: before.sockets, opens: before.opens + 1});
       console.error('PASS: native peer same-WSS recovery ' + order + ', blocked stale dispatch and fresh reopening without replay/churn');
+    }
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({width, height: 800});
+      await draft.fill('/unrecognized');
+      await send.click();
+      await expect(page.locator('#send-status')).toContainText('Unknown command');
+      await aboveDraft('#send-status');
+      await expect(draft).toHaveValue('/unrecognized');
     }
     assert.ok(!errors.length, errors.join('\n'));
     assert.equal(await page.evaluate(() => window.socketProbe.requests.some(request => /typing/i.test(request.op))), false);
