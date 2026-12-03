@@ -492,6 +492,63 @@ async function privacy(page, context) {
     await second.close();
 }
 
+async function nicknameWidthAt280(page) {
+    const viewport = page.viewportSize();
+    await page.setViewportSize({width: 280, height: viewport.height});
+    try {
+        const [fitting, clipped] = await page.locator('.history-nickname').last().evaluate(label => {
+            const {fontFamily, fontSize, fontWeight} = getComputedStyle(label);
+            const context = document.createElement('canvas').getContext('2d');
+            context.font = fontWeight + ' ' + fontSize + ' ' + fontFamily;
+            const glyphWidth = context.measureText('N'.repeat(20)).width / 20;
+            return [145, 160].map(width => 'N'.repeat(Math.round(width / glyphWidth)));
+        });
+        await fixture('irc', ':' + fitting + '!u@local PRIVMSG #send :Nickname below the cap',
+            ':' + clipped + '!u@local PRIVMSG #send :Nickname above the cap');
+        const short = messageRow(page, 'Nickname below the cap').locator('.history-nickname');
+        const long = messageRow(page, 'Nickname above the cap').locator('.history-nickname');
+        await expect(short).toHaveText(fitting);
+        await expect(long).toHaveText(clipped);
+
+        const measure = name => name.evaluate(label => {
+            const range = document.createRange();
+            range.selectNodeContents(label);
+            return {text: range.getBoundingClientRect().width, visible: label.clientWidth,
+                scroll: label.scrollWidth, track: label.parentElement.getBoundingClientRect().width};
+        });
+        const shorter = await measure(short), longer = await measure(long);
+        assert.ok(shorter.text > 140 && shorter.text <= 150, 'Fixture must straddle the old cap: ' + shorter.text);
+        assert.equal(shorter.scroll, shorter.visible, 'A nickname within 150px was truncated');
+        assert.ok(longer.text > 150 && longer.scroll > longer.visible, 'The longer nickname must be truncated');
+        assert.equal(shorter.track, 150);
+        assert.equal(longer.track, 150);
+
+        const overlay = page.locator('#history-nickname-overlay');
+        await short.hover();
+        await expect(overlay).toBeHidden();
+        await long.scrollIntoViewIfNeeded();
+        const layout = () => page.locator('#history-log').evaluate(log => {
+            const doc = document.documentElement;
+            return {viewport: doc.clientWidth, pageWidth: doc.scrollWidth, clientWidth: log.clientWidth,
+                scrollWidth: log.scrollWidth, scrollLeft: log.scrollLeft, scrollTop: log.scrollTop};
+        });
+        const before = await layout();
+        assert.equal(before.pageWidth, before.viewport, 'History caused page overflow');
+        assert.equal(before.scrollWidth, before.clientWidth, 'History caused log overflow');
+        await long.hover();
+        await expect(overlay).toHaveText(clipped);
+        await expect(overlay).toBeVisible();
+        assert.deepEqual(await layout(), before);
+        await page.mouse.move(0, 0);
+        await expect(overlay).toBeHidden();
+    } finally {
+        await page.setViewportSize(viewport);
+    }
+    console.error('PASS Chromium nickname fitting, ellipsis and hover at 280px');
+}
+
+
+
 async function rosterChecks(page) {
     const panel = page.locator('#channel-members'), count = page.locator('#members-count');
     const members = page.locator('#members-list .member-nickname');
@@ -634,6 +691,7 @@ async function rosterChecks(page) {
     await page.reload();
     await expect(count).toHaveText('(3)');
     await rolePrefixes(page);
+    await nicknameWidthAt280(page);
     await page.locator('#workspace-details > summary').click();
     await page.locator('#leave-channel button').click();
     await expect(page.locator('#members-count')).toHaveText('');

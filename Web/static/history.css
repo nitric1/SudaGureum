@@ -65,7 +65,7 @@ h1,h2,h3,h4,p { margin:0; }
 #history-messages tr { position:relative; align-items:baseline; border-radius:2px; }
 #history-messages td { padding:2px 0; min-width:0; font-size:14px; line-height:1.45; overflow-wrap:anywhere; }
 #history-messages td:first-child { font:12px/1.7 var(--mono); color:var(--muted); }
-#history-messages td:nth-child(2) { max-inline-size:min(150px,50vw); font:600 13px/1.55 var(--mono); text-align:right; color:var(--green); }
+#history-messages td:nth-child(2) { max-inline-size:150px; font:600 13px/1.55 var(--mono); text-align:right; color:var(--green); }
 .history-nickname { display:block; inline-size:max-content; max-inline-size:100%; margin-inline-start:auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .history-nickname:focus-visible { outline-offset:-2px; }
 #history-nickname-overlay {
