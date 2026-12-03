@@ -112,7 +112,8 @@ namespace SudaGureum
         ChannelRecord joinServerChannel(const std::string &serverName, const std::string &channel,
             const std::string &key = {}, JoinMode mode = JoinMode::ProtectedForm);
         ChannelRecord rejoinChannel(const std::string &serverName, int64_t channelId, const std::string &key = {});
-        ChannelRecord partChannel(const std::string &serverName, int64_t channelId);
+        ChannelRecord partChannel(const std::string &serverName, int64_t channelId,
+            const std::optional<std::string> &membershipRevision = std::nullopt);
         MembershipInfo membershipInfo(const std::string &serverName, const std::string &channel);
         struct TopicInfo
         {
@@ -150,7 +151,7 @@ namespace SudaGureum
             bool sendAvailable_;
             std::string feedback_;
             uint64_t sendRevision_;
-            std::string joinToken_;
+            std::string joinToken_, membershipRevision_;
         };
         ConversationState conversationState(const std::string &serverName, int64_t conversationId);
 
@@ -231,7 +232,7 @@ namespace SudaGureum
         std::map<uint64_t, RosterObserver> rosterObservers_;
         uint64_t nextRosterObserver_ = 0, nextRosterRevision_ = 0, nextRosterMembership_ = 0, nextRosterAvailability_ = 0;
         std::map<std::pair<std::string, std::string>, uint64_t> membershipGenerations_;
-        std::map<std::pair<std::string, std::string>, std::string> membershipKeys_;
+        std::map<std::pair<std::string, std::string>, std::string> membershipKeys_, membershipRevisions_;
         struct SendState
         {
             std::string feedback_;

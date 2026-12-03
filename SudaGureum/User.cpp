@@ -40,10 +40,10 @@ namespace SudaGureum
             std::string server, channel;
             ~NotifyRoster() { try { user.publishRoster(server, channel); } catch(...) {} }
         };
-        std::string newProfileToken()
+        std::string newOpaqueToken()
         {
             std::array<uint8_t, 16> bytes;
-            if(!fillSecureRandomBytes(bytes)) throw std::runtime_error("Cannot generate a server profile token");
+            if(!fillSecureRandomBytes(bytes)) throw std::runtime_error("Cannot generate an opaque token");
             std::string token;
             for(const auto byte : bytes) token += std::format("{:02x}", byte);
             return token;
@@ -68,7 +68,7 @@ namespace SudaGureum
         for(const auto &info : ArchiveDB::instance().initializeServers(userId_, *servers.begin()))
         {
             Server server;
-            server.editRevision_ = newProfileToken();
+            server.editRevision_ = newOpaqueToken();
             *static_cast<UserServerInfo *>(&server) = info;
             server.catalog_ = archive_.loadChannels(info.name_);
             for(const auto &[channel, key] : archive_.channelKeys(info.name_))
@@ -78,6 +78,7 @@ namespace SudaGureum
             {
                 server.channels_.push_back(channel.channel_);
                 channelConversationIds_[{info.name_, channel.channel_}] = channel.id_;
+                membershipRevisions_[{info.name_, channel.channel_}] = newOpaqueToken();
                 memberships_[{info.name_, channel.channel_}] =
                     {channel.desiredMembership_ ? (info.desiredConnection_ ? MembershipInfo::Joining : MembershipInfo::Stopped) :
                         MembershipInfo::Archived, {}};
@@ -242,14 +243,14 @@ namespace SudaGureum
         NotifyConversation notify{*this, {}};
         validateServerDisplayName(displayName);
         Server profile;
-        profile.editRevision_ = newProfileToken();
+        profile.editRevision_ = newOpaqueToken();
         nickServ.validate();
-        if(!nickServ.password.empty() || !nickServ.account.empty()) profile.nickServRevision_ = newProfileToken();
+        if(!nickServ.password.empty() || !nickServ.account.empty()) profile.nickServRevision_ = newOpaqueToken();
         profile.connectionOptions_.nickServ_ = std::move(nickServ);
         profile.connectionOptions_.startupCommands_ = std::move(startupCommands);
         validateIrcServerPassword(password);
         profile.connectionOptions_.serverPassword_ = std::move(password);
-        if(!profile.connectionOptions_.serverPassword_.empty()) profile.passwordRevision_ = newProfileToken();
+        if(!profile.connectionOptions_.serverPassword_.empty()) profile.passwordRevision_ = newOpaqueToken();
         profile.port_ = validateIrcConnectionSettings(host, port, nickname);
         profile.displayName_ = std::move(displayName); profile.host_ = std::move(host);
         profile.nicknames_ = {std::move(nickname)}; profile.ssl_ = tls;
@@ -257,7 +258,7 @@ namespace SudaGureum
         std::lock_guard<std::mutex> lock(serversLock_);
         do
         {
-            profile.name_ = newProfileToken();
+            profile.name_ = newOpaqueToken();
         } while(servers_.find(profile.name_) != servers_.end());
         ArchiveDB::instance().addServer(userId_, profile);
         if(!servers_.insert(std::move(profile)).second) throw std::runtime_error("Server profile key is already in use");
@@ -316,19 +317,19 @@ namespace SudaGureum
                 {
                     validateIrcServerPassword(password->value);
                     options.serverPassword_ = std::move(password->value);
-                    profile.passwordRevision_ = newProfileToken();
+                    profile.passwordRevision_ = newOpaqueToken();
                 }
                 if(nickServ)
                 {
                     options.nickServ_.account = std::move(nickServ->account);
                     if(nickServ->password) options.nickServ_.password = std::move(*nickServ->password);
                     options.nickServ_.validate();
-                    profile.nickServRevision_ = newProfileToken();
+                    profile.nickServRevision_ = newOpaqueToken();
                 }
                 // Allocate the worker's snapshot before committing the profile.
                 auto nextOptions = options;
                 auto nextNicknames = profile.nicknames_;
-                auto editRevision = newProfileToken();
+                auto editRevision = newOpaqueToken();
                 const auto client = server->ircClient_.lock();
                 ArchiveDB::instance().editServer(self->userId_, profile);
                 const auto modified = self->servers_.modify(server, [&](Server &value)
@@ -384,7 +385,7 @@ namespace SudaGureum
                 ChannelRecord record;
                 Server updated;
                 bool added = false;
-                bool acceptKey = false;
+                std::string selectedKey;
                 {
                     std::lock_guard<std::mutex> lock(self->serversLock_);
                     auto server = self->servers_.find(serverName);
@@ -437,12 +438,16 @@ namespace SudaGureum
                     added = existing == server->catalog_.channels_.end();
                     if(!added && self->membershipInfo(serverName, existing->channel_).state_ == MembershipInfo::Leaving)
                         throw std::domain_error("The previous departure is still awaiting confirmation");
-                    acceptKey = added || !existing->desiredMembership_ ||
+                    const bool acceptKey = added || !existing->desiredMembership_ ||
                         self->membershipInfo(serverName, existing->channel_).state_ == MembershipInfo::Refused;
+                    std::lock_guard<std::mutex> stateLock(self->collectionStateLock_);
                     if(acceptKey)
                     {
                         const auto archiveChannel = added ? channel : existing->channel_;
+                        auto revision = newOpaqueToken();
+                        auto &savedRevision = self->membershipRevisions_[{serverName, archiveChannel}];
                         record = self->archive_.selectChannel(serverName, archiveChannel, key);
+                        savedRevision.swap(revision);
                         self->servers_.modify(server, [&record, added](Server &value)
                         {
                             if(added)
@@ -455,15 +460,7 @@ namespace SudaGureum
                     }
                     else record = *existing;
                     updated = *server;
-                }
-                {
-                    std::lock_guard<std::mutex> lock(self->collectionStateLock_);
                     self->channelConversationIds_[{serverName, record.channel_}] = record.id_;
-                }
-                if(added) self->updateCollection(updated, record.channel_, std::nullopt);
-                std::string selectedKey;
-                {
-                    std::lock_guard<std::mutex> lock(self->collectionStateLock_);
                     // Only a new selection or an explicitly refused attempt accepts a replacement key.
                     // Duplicate clicks while joining or joined must retain the original membership's key.
                     if(acceptKey)
@@ -476,6 +473,7 @@ namespace SudaGureum
                     }
                     self->channelSendState(serverName, record.channel_).feedback_.clear();
                 }
+                if(added) self->updateCollection(updated, record.channel_, std::nullopt);
                 irc.join(record.channel_, selectedKey);
                 completed->set_value(record);
             }
@@ -492,17 +490,13 @@ namespace SudaGureum
         return result.get();
     }
 
-    ChannelRecord User::partChannel(const std::string &serverName, int64_t channelId)
+    ChannelRecord User::partChannel(const std::string &serverName, int64_t channelId,
+        const std::optional<std::string> &membershipRevision)
     {
-        const auto snapshot = servers();
-        const auto server = snapshot.find(serverName);
-        if(server == snapshot.end()) throw std::invalid_argument("Channel not found");
-        auto client = server->ircClient_.lock();
-        if(!client && server->desiredConnection_) throw std::runtime_error("IRC connection is unavailable");
         auto completed = std::make_shared<std::promise<ChannelRecord>>();
         auto phase = std::make_shared<std::atomic<int>>(0);
         auto result = completed->get_future();
-        ircClientPool_.dispatch([self = shared_from_this(), serverName, channelId, client, completed, phase]
+        ircClientPool_.dispatch([self = shared_from_this(), serverName, channelId, membershipRevision, completed, phase]
         {
             int queued = 0;
             if(!phase->compare_exchange_strong(queued, 1)) return;
@@ -510,26 +504,32 @@ namespace SudaGureum
             {
                 NotifyConversation notify{*self, serverName};
                 ChannelRecord record;
+                std::shared_ptr<IrcClient> client;
                 {
                     std::lock_guard<std::mutex> lock(self->serversLock_);
                     auto server = self->servers_.find(serverName);
                     if(server == self->servers_.end()) throw std::invalid_argument("Channel not found");
-                    if(server->ircClient_.lock() != client || (!client && server->desiredConnection_))
-                        throw std::runtime_error("IRC server is unavailable");
                     const auto existing = std::ranges::find(server->catalog_.channels_, channelId, &ChannelRecord::id_);
                     if(existing == server->catalog_.channels_.end()) throw std::invalid_argument("Channel not found");
+                    std::lock_guard<std::mutex> stateLock(self->collectionStateLock_);
+                    auto &savedRevision = self->membershipRevisions_.at({serverName, existing->channel_});
+                    if(membershipRevision && (!existing->desiredMembership_ || *membershipRevision != savedRevision))
+                        throw std::domain_error("The saved channel membership has changed");
+                    client = server->ircClient_.lock();
+                    if(!client && server->desiredConnection_) throw std::runtime_error("IRC connection is unavailable");
                     if(!existing->desiredMembership_)
                     {
                         completed->set_value(*existing);
                         return;
                     }
-                    std::lock_guard<std::mutex> stateLock(self->collectionStateLock_);
+                    auto revision = newOpaqueToken();
                     const auto pending = self->pendingCollection_.find({serverName, existing->channel_});
                     const std::deque<CollectionTransition> noPending;
                     // Pending boundaries, deliberate absence, selection and key removal share one transaction.
                     // Keep the buffered boundaries and current membership unchanged if any part fails.
                     record = self->archive_.deselectChannel(serverName, channelId,
                         pending == self->pendingCollection_.end() ? noPending : pending->second);
+                    savedRevision.swap(revision);
                     self->pendingCollection_.erase({serverName, record.channel_});
                     self->servers_.modify(server, [&record](Server &value)
                     {
@@ -585,8 +585,10 @@ namespace SudaGureum
             return {{}, {MembershipInfo::Stopped, {}}, peerSendAvailable(*record, peer), send.feedback_, send.revision_};
         const auto key = std::make_pair(serverName, record->target_);
         const auto &topic = topics_[key];
+        const auto revision = membershipRevisions_.find(key);
         return {topic, memberships_[key], sendAvailability_[key], send.feedback_, send.revision_,
-            memberships_[key].state_ == MembershipInfo::Joined ? topic.joinToken_ : std::string{}};
+            memberships_[key].state_ == MembershipInfo::Joined ? topic.joinToken_ : std::string{},
+            revision == membershipRevisions_.end() ? std::string{} : revision->second};
     }
 
     std::shared_ptr<const User::Roster> User::roster(const std::string &server, int64_t channelId)

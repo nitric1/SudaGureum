@@ -357,7 +357,8 @@ The result's `data`, and subsequent `conversation.batch` event `data`, share thi
     },
     "membership": {
       "state": "joined",
-      "reason": ""
+      "reason": "",
+      "membership_revision": "opaque-saved-membership-token"
     },
     "send": {
       "available": true,
@@ -390,10 +391,12 @@ Apply a complete batch before advancing its position. A successful open replaces
 For a channel, the following excerpt shows its state and the four progress counters in its position:
 
 ```json
-{"state":{"topic":{"text":"Work","state":"current","revision":"1"},"membership":{"state":"joined","reason":""},"send":{"available":true,"feedback":""},"collection":{"state":"collecting","more":false,"gaps":[]},"submissions":{"more":false,"changes":[]},"controls":{"available":true,"join":"opaque-token"}},"position":{"message":"9007199254741020","submission":"12","gap":"0","send":"2"}}
+{"state":{"topic":{"text":"Work","state":"current","revision":"1"},"membership":{"state":"joined","reason":"","membership_revision":"opaque-saved-membership-token"},"send":{"available":true,"feedback":""},"collection":{"state":"collecting","more":false,"gaps":[]},"submissions":{"more":false,"changes":[]},"controls":{"available":true,"join":"opaque-token"}},"position":{"message":"9007199254741020","submission":"12","gap":"0","send":"2"}}
 ```
 
 Replace the returned state on every batch. A channel supplies topic, controls, membership, send availability/feedback, collection and submissions. Topic state is `waiting` (text null), `current`, or `last_known`; an empty current text means no topic. Membership is `joining`, `joined`, `refused`, `leaving`, `archived`, or `stopped`. Collection is `waiting`, `collecting`, `interrupted`, `unknown`, or `absent`. A web transport outage alone creates no IRC collection gap.
+
+The channel state includes an opaque saved `membership_revision`. It changes when the membership is deselected, selected again, or retried with a saved key decision, and after a service restart. IRC connection, JOIN progress and roster changes preserve it. The history page supplies the same revision with the leave form. Submit the most recently observed eligible channel state to `POST /part` with the form's `channel` and `csrf`, plus `mode=composer` and `membership_revision`. HTTP 204 confirms that the departure was saved. The live membership state reports IRC departure progress. HTTP 409 means the observed membership can no longer be left. The native form continues to submit `channel` and `csrf` and redirects to history on success.
 
 Upsert `collection.gaps` by `id`. A gap has decimal string `id` and `after_message`, Unix millisecond `stopped_at`, nullable `resumed_at`, boolean `uncertain_start`, `reason` (`outage` or `planned_absence`) and nullable `left_at`. Subsequent batches repeat the most recent gap so its resume time can be updated in place. A batch contains at most 100 gaps; `more` continues in following batches.
 

@@ -1325,7 +1325,8 @@ namespace SudaGureum
             json.EndObject();
             constexpr const char *membership[] = {"joining", "joined", "refused", "leaving", "archived", "stopped"};
             json.Key("membership"); json.StartObject(); json.Key("state"); json.String(stateName(state.membership_.state_, membership));
-            json.Key("reason"); json.String(state.membership_.reason_); json.EndObject();
+            json.Key("reason"); json.String(state.membership_.reason_);
+            json.Key("membership_revision"); json.String(state.membershipRevision_); json.EndObject();
         }
         json.Key("send"); json.StartObject(); json.Key("available"); json.Bool(state.sendAvailable_);
         json.Key("feedback"); json.String(state.feedback_); json.EndObject();

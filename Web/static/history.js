@@ -228,6 +228,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
       'Private reply unavailable. The saved destination and history remain unchanged; your draft remains editable.');
     availability.hidden = !availability.textContent;
   };
+  const leaveForm = document.getElementById('leave-channel');
   const parseComposer = text => {
     if (!text.startsWith('/')) return {operation: 'submission.send', payload: text};
     if (text.startsWith('//')) return {operation: 'submission.send', payload: text.slice(1)};
@@ -246,6 +247,10 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     const match = /^\/([^ ]+)(?: ([\s\S]*))?$/.exec(text);
     if (!match) throw new Error('Enter a supported command or use // for a literal slash.');
     const command = match[1].replace(/[A-Z]/g, c => c.toLowerCase()), argument = match[2] || '';
+    if (command === 'part') {
+      if (!/^ *$/.test(argument)) throw new Error('Use /part without arguments.');
+      return {operation: 'channel.part'};
+    }
     if (command === 'mode') {
       const parts = /^([+-][vo]) +([^ ]+)$/.exec(argument);
       if (!parts) throw new Error('Use /mode +v, -v, +o or -o followed by one current nickname.');
@@ -338,8 +343,9 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   const updateSend = () => {
     const control = /^\/(?:nick|away|query|msg)(?: |$)/i.test(draft.value);
     const localTopic = /^\/topic *$/i.test(draft.value), channelControl = /^\/(?:topic|mode|invite|kick)(?: |$)/i.test(draft.value);
-    const ready = isJoinCommand(draft.value) ? typeof joinTypes() === 'string' : !pending && (localTopic ? kind === 'channel' :
-      channelControl ? channelReady() : control ? selectedReady() : messageReady());
+    const partCommand = /^\/part(?: |$)/i.test(draft.value);
+    const ready = isJoinCommand(draft.value) ? typeof joinTypes() === 'string' : !pending && (partCommand ||
+      (localTopic ? kind === 'channel' : channelControl ? channelReady() : control ? selectedReady() : messageReady()));
     send.disabled = stopped || controlPosting || joinPosting || !ready;
     const peerOpen = document.getElementById('peer-open');
     if (peerOpen) peerOpen.disabled = stopped || controlPosting || !!pending || !selectedReady();
@@ -386,7 +392,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     stopped = false; stoppedReason = null; joinPosting = false; beginRecovery(); updateSend();
   });
   document.getElementById('sign-out').addEventListener('submit', stop);
-  document.getElementById('leave-channel')?.addEventListener('submit', () => {
+  leaveForm?.addEventListener('submit', () => {
     save(); stoppedReason = 'Leaving the channel. Your draft remains editable.'; stop();
   });
   const overlaps = (a, b) => a.top < b.bottom && a.bottom > b.top && a.left < b.right && a.right > b.left;
@@ -819,6 +825,30 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
       }
       return;
     }
+    if (parsed.operation === 'channel.part') {
+      if (kind !== 'channel' || !leaveForm) { show('Use /part in a channel view.'); return; }
+      const fields = new URLSearchParams(new FormData(leaveForm));
+      const membershipRevision = leaveForm.dataset.membershipRevision;
+      if (leaveForm.hidden || fields.get('channel') !== conversation) { show('There is no current channel membership to leave.'); return; }
+      if (!membershipRevision) { show('Refresh the channel before leaving.'); return; }
+      fields.set('mode', 'composer');
+      fields.set('membership_revision', membershipRevision);
+      const attempt = {text: draft.value, revision};
+      controlPosting = true; updateSend(); show('Saving the channel departure…');
+      try {
+        const response = await fetch(leaveForm.action, {method: 'POST', body: fields, redirect: 'error', signal: AbortSignal.timeout(10000)});
+        if (stopped) return;
+        if ((response.status === 204 || response.status === 409) && leaveForm.dataset.membershipRevision === membershipRevision)
+          delete leaveForm.dataset.membershipRevision;
+        if (response.status === 204) {
+          if (revision === attempt.revision && draft.value === attempt.text) draft.value = '';
+          show('Channel departure saved.');
+        } else if (response.status === 409) show('The saved channel membership has changed. Review the current channel state before leaving.');
+        else show('The channel could not be left. Refresh the channel and try again.');
+      } catch (_) { if (!stopped) show('Channel departure unconfirmed. Your command will not be replayed.'); }
+      finally { controlPosting = false; save(); updateSend(); }
+      return;
+    }
     if (kind !== 'channel' && (parsed.operation === 'topic.local' || parsed.operation.startsWith('channel.'))) {
       show('This command requires a channel conversation.'); return;
     }
@@ -1038,11 +1068,11 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
       const labels = {joined: 'Joined', refused: 'Join refused: ' + membership.reason, leaving: 'Leaving', archived: 'Archived', stopped: 'Server stopped'};
       document.getElementById('membership-status').textContent = labels[membership.state] ||
         (membership.reason ? 'Joining: ' + membership.reason + ' Retrying automatically.' : 'Joining');
-      const leave = document.getElementById('leave-channel');
-      if (leave) {
-        leave.hidden = !['joined', 'joining', 'refused', 'stopped'].includes(membership.state);
-        leave.querySelector('button').textContent = ['joined', 'stopped'].includes(membership.state) ? 'Leave channel' : 'Cancel join';
-    }
+      if (leaveForm) {
+        leaveForm.hidden = !['joined', 'joining', 'refused', 'stopped'].includes(membership.state);
+        leaveForm.dataset.membershipRevision = typeof membership.membership_revision === 'string' ? membership.membership_revision : '';
+        leaveForm.querySelector('button').textContent = ['joined', 'stopped'].includes(membership.state) ? 'Leave channel' : 'Cancel join';
+      }
     const rejoin = document.getElementById('rejoin-channel'); if (rejoin) rejoin.hidden = membership.state !== 'archived';
     if (result.reset === 'durable_position_unavailable') { gapList.replaceChildren(); gaps.clear(); }
     for (const gap of state.collection.gaps) renderGap(gap);

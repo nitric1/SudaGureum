@@ -44,7 +44,7 @@
     <p><label>Invite nickname <input id="invite-nickname" autocomplete="off" required></label>
       <button id="invite-send" type="submit" disabled>Invite</button></p>
   </form>
-  <form id="leave-channel" method="post" action="/part"{{^can_leave}} hidden{{/can_leave}}>
+  <form id="leave-channel" method="post" action="/part" data-membership-revision="{{membership_revision}}"{{^can_leave}} hidden{{/can_leave}}>
     <input type="hidden" name="channel" value="{{conversation_id}}">
     <input type="hidden" name="csrf" value="{{csrf}}">
     <button type="submit">{{leave_label}}</button>
@@ -72,7 +72,7 @@
       <p id="peer-query-status" role="status"></p>
     </form>
   </section>
-      <section class="command-help" aria-label="Composer commands"><h3>Commands</h3><p><code>/join #channel</code> selects a channel on the connected server for this conversation. Enter channel keys in the protected forms on <a href="/channels">Channels</a>.</p><p>Commands: /query Nick opens private history; /msg Nick text sends private text; /nick NewNick; /away [reason] sets or clears away; /me text sends an action{{#is_channel}}; /topic [text] shows or sets the topic; /mode +o nick (or -o, +v, -v) changes a role; /invite nick invites; /kick nick [reason] asks for confirmation{{/is_channel}}. Start with // to send a literal slash.</p></section>
+      <section class="command-help" aria-label="Composer commands"><h3>Commands</h3><p><code>/join #channel</code> selects a channel on the connected server for this conversation. Enter channel keys in the protected forms on <a href="/channels">Channels</a>.</p><p>Commands: /query Nick opens private history; /msg Nick text sends private text; /nick NewNick; /away [reason] sets or clears away; /me text sends an action{{#is_channel}}; /topic [text] shows or sets the topic; /mode +o nick (or -o, +v, -v) changes a role; /invite nick invites; /kick nick [reason] asks for confirmation; /part leaves the current channel{{/is_channel}}. Start with // to send a literal slash.</p></section>
         </div>
       </details>
     </header>

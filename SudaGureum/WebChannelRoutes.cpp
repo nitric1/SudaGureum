@@ -166,8 +166,13 @@ namespace SudaGureum
             {
                 feedbackResponse(response, templates, 401, "Sign in to leave a channel."); return true;
             }
-            if(!request.queries_.empty() || !onlyParameters(request.form_, {"channel", "csrf"}) ||
-                request.form_.count("channel") != 1 || request.form_.count("csrf") != 1)
+            const auto mode = request.form_.find("mode");
+            const auto revision = request.form_.find("membership_revision");
+            const bool composer = mode != request.form_.end();
+            if(!request.queries_.empty() || !onlyParameters(request.form_, {"channel", "csrf", "mode", "membership_revision"}) ||
+                request.form_.count("channel") != 1 || request.form_.count("csrf") != 1 ||
+                (composer ? (request.form_.count("mode") != 1 || mode->second != "composer" ||
+                    request.form_.count("membership_revision") != 1 || revision->second.empty()) : revision != request.form_.end()))
             {
                 feedbackResponse(response, templates, 400, "Provide one channel reference."); return true;
             }
@@ -180,12 +185,14 @@ namespace SudaGureum
             if(!conversation) return true;
             try
             {
-                const auto channel = user->partChannel(conversation->server_.name_, conversation->record_.id_);
-                redirect(response, templates, historyUrl(channel.id_).c_str());
+                const auto channel = user->partChannel(conversation->server_.name_, conversation->record_.id_,
+                    composer ? std::optional(revision->second) : std::nullopt);
+                if(composer) responseHeaders(response, 204, "text/html; charset=UTF-8");
+                else redirect(response, templates, historyUrl(channel.id_).c_str());
             }
             catch(const std::domain_error &)
             {
-                feedbackResponse(response, templates, 409, "Wait for confirmed channel entry before leaving.");
+                feedbackResponse(response, templates, 409, "The saved channel membership has changed. Review the current channel state before leaving.");
             }
             catch(const std::invalid_argument &)
             {

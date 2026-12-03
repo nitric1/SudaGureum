@@ -2,10 +2,11 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, ExitStack
 import os
 from pathlib import Path
-import sqlite3
+import re
+import ssl
 import subprocess
 import tempfile
 import uuid
@@ -22,6 +23,7 @@ from stage3_auth import login, request, sign_out, web_server
 from stage3_history import prepare
 from stage3_setup import PASSWORD
 from stage5_collection import application
+from wss_client import Client
 
 
 class PartIrc(FeedbackIrc):
@@ -51,6 +53,173 @@ def state(cookie, channel, expected):
     eventually(lambda: membership(cookie, channel).lower().startswith(expected.lower()), "Expected membership " + expected)
 
 
+def rendered_revision(cookie, channel):
+    status, _, page = request(path="/history?conversation=" + channel, cookie=cookie)
+    match = re.search(r'<form id="leave-channel"[^>]*data-membership-revision="([^"]+)"', page)
+    check(status == 200 and match is not None, "Missing rendered saved membership revision")
+    return match[1]
+
+
+def composer_part(cookie, token, channel, revision):
+    return request("POST", "/part", dict(channel=channel, csrf=token, mode="composer",
+                                         membership_revision=revision), cookie)[0]
+
+
+def saved_membership(archive, channel):
+    with closing(connect_archive(archive)) as db:
+        return tuple(db.execute(f"SELECT * FROM {table} WHERE conversationId = ? ORDER BY rowid",
+                                (channel,)).fetchall()
+                     for table in ("ChannelMembership", "ChannelKey", "CollectionGap"))
+
+
+def check_stale_part(irc, conn, archive, cookie, channel, revision, label):
+    before = saved_membership(archive, channel)
+    parts = irc.targets("PART")
+    check(composer_part(cookie, csrf(cookie), channel, revision) == 409, "A stale /part succeeded")
+    ping(irc, conn, "Collector", label)
+    check(saved_membership(archive, channel) == before and irc.targets("PART") == parts,
+          "A stale /part changed the membership, key, gaps or IRC state")
+
+
+def composer_revision_case(executable, directory, certs):
+    from conversation_wss import opened, until
+    from members_wss import names, page
+
+    with closing(PartIrc()) as irc:
+        values = prepare(executable, directory, irc, certs, "#send")
+        archive = Path(values["data_path"]) / "Archive.db"
+        server = values["irc_server_name"]
+        with web_server(executable, directory, irc, values) as conn:
+            cookie, older_tab = login(values), login(values)
+            token = csrf(cookie)
+            channel = joined_id(post_key(cookie, token, "#revision", uuid.uuid4().hex))
+            state(cookie, channel, "Joined")
+            old_revision = rendered_revision(older_tab, channel)
+            duplicate = request("POST", "/join", dict(server=server, name="#REVISION", csrf=token, mode="composer"), cookie)
+            check(joined_id(duplicate) == channel and rendered_revision(cookie, channel) == old_revision,
+                  "Duplicate keyless composer join changed the observed membership")
+            payload = dict(channel=channel, csrf=token)
+            for extra in ({"mode": "composer"}, {"membership_revision": old_revision},
+                          {"mode": "native", "membership_revision": old_revision},
+                          {"mode": "composer", "membership_revision": old_revision, "argument": "#other"}):
+                check(request("POST", "/part", payload | extra, cookie)[0] == 400, "Invalid composer form accepted")
+            check(composer_part(cookie, "wrong", channel, old_revision) == 403, "Composer PART lacks CSRF")
+
+            irc.send(conn, b":Peer!p@localhost PRIVMSG Collector :private fixture\r\n")
+            ping(irc, conn, "Collector", "peer-fixture")
+            with closing(connect_archive(archive)) as db:
+                peer = str(db.execute("SELECT idx FROM Conversation WHERE kind='peer' AND target='Peer'").fetchone()[0])
+            check(composer_part(cookie, token, peer, old_revision) == 404, "Peer reference accepted by PART")
+            first = selected_conversation(cookie)
+            check_stale_part(irc, conn, archive, cookie, channel, rendered_revision(cookie, first), "wrong-channel-revision")
+
+            check(joined_id(part(cookie, token, channel)) == channel, "Native leave did not redirect")
+            state(cookie, channel, "Leaving")
+            leaving = rendered_revision(cookie, channel)
+            check(leaving != old_revision, "Deselect did not retire the revision")
+            check(composer_part(cookie, token, channel, leaving) == 409, "Leaving membership accepted /part")
+            irc.confirm_part(conn, "#revision")
+            state(cookie, channel, "Archived")
+            check(rendered_revision(cookie, channel) == leaving, "IRC departure rotated the saved revision")
+            check(composer_part(cookie, token, channel, leaving) == 409, "Archived membership accepted /part")
+
+            replacement = uuid.uuid4().hex
+            rejoin = request("POST", "/rejoin", dict(channel=channel, csrf=token, key=replacement), cookie)
+            check(joined_id(rejoin) == channel, "Keyed rejoin changed the conversation")
+            irc.wait("Collector", "JOIN #revision :" + replacement)
+            state(cookie, channel, "Joined")
+            current = rendered_revision(cookie, channel)
+            check(current not in (old_revision, leaving), "Reselect reused a prior revision")
+            check_stale_part(irc, conn, archive, older_tab, channel, old_revision, "stale-before-restart")
+
+        with web_server(executable, directory, irc, values) as conn:
+            cookie = login(values)
+            token = csrf(cookie)
+            irc.wait("Collector", "JOIN #revision :" + replacement)
+            state(cookie, channel, "Joined")
+            revision = rendered_revision(cookie, channel)
+            check(revision != current, "Restart reused the membership revision")
+            check_stale_part(irc, conn, archive, cookie, channel, current, "stale-after-restart")
+
+            with ExitStack() as clients:
+                url = "https://127.0.0.1:44444"
+                tls = ssl._create_unverified_context()
+                client = clients.enter_context(closing(Client(url, cookie, tls)))
+                roster_client = clients.enter_context(closing(Client(url, cookie, tls)))
+                view = opened(client, "revision", server, channel, "revision-view")
+                check(view["state"]["membership"]["membership_revision"] == revision, "HTTPS and WSS revisions disagree")
+                scope = dict(server=server, channel=channel, generation="roster-view")
+                opened(roster_client, "roster", server, channel, "roster-view")
+                names(irc, conn, "#revision", ["Collector", "Alice"])
+                before_roster = page(roster_client, scope)
+                irc.send(conn, b":Bob!p@localhost JOIN :#revision\r\n")
+                ping(irc, conn, "Collector", "roster-churn")
+                after_roster = page(roster_client, scope)
+                check(before_roster["state"] == after_roster["state"] == "ready" and
+                      before_roster["revision"] != after_roster["revision"] and
+                      any(member["nickname"] == "Bob" for member in after_roster["members"]), "Roster did not change")
+                check(rendered_revision(cookie, channel) == revision, "Roster churn rotated the saved revision")
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    statuses = sorted(pool.map(lambda _: composer_part(cookie, token, channel, revision), range(2)))
+                check(statuses == [204, 409], "Concurrent /part requests did not consume exactly one revision")
+                eventually(lambda: irc.targets("PART") == ["#revision"], "Unexpected PART writes")
+                departed = until(client, lambda data: data["state"]["membership"]["state"] == "leaving")
+                check(departed["state"]["membership"]["membership_revision"] != revision, "Live state retained the consumed revision")
+    print("PASS: C2 revision at render and on WSS, stale keyed rejoin and restart, roster churn and duplicate /part")
+
+
+def composer_cancel_case(executable, directory, certs):
+    from server_connections import checked_control
+
+    with closing(PartIrc()) as irc:
+        irc.held.update(("#joining", "#stopped"))
+        values = prepare(executable, directory, irc, certs, "#send")
+        archive = Path(values["data_path"]) / "Archive.db"
+        server = values["irc_server_name"]
+        with web_server(executable, directory, irc, values) as conn:
+            cookie = login(values)
+            token = csrf(cookie)
+            old_key, new_key = uuid.uuid4().hex, uuid.uuid4().hex
+            joining = joined_id(post_key(cookie, token, "#joining", old_key))
+            irc.wait("Collector", "JOIN #joining :" + old_key)
+            state(cookie, joining, "Joining")
+            joining_revision = rendered_revision(cookie, joining)
+            irc.send(conn, b":local 475 Collector #joining :Key required\r\n")
+            state(cookie, joining, "Join refused")
+            check(rendered_revision(cookie, joining) == joining_revision, "IRC refusal rotated the revision")
+            refused = saved_membership(archive, joining)
+            keyless = request("POST", "/join", dict(server=server, name="#JOINING", csrf=token, mode="composer"), cookie)
+            check(keyless[0] == 409 and rendered_revision(cookie, joining) == joining_revision and
+                  saved_membership(archive, joining) == refused, "Blocked keyless retry changed saved membership")
+            check(joined_id(request("POST", "/rejoin", dict(channel=joining, csrf=token, key=new_key), cookie)) == joining,
+                  "Retry with explicit key changed the conversation")
+            irc.wait("Collector", "JOIN #joining :" + new_key)
+            state(cookie, joining, "Joining")
+            current = rendered_revision(cookie, joining)
+            check(current != joining_revision, "The protected retry did not replace the revision")
+            check_stale_part(irc, conn, archive, cookie, joining, joining_revision, "stale-key-retry")
+            check(composer_part(cookie, token, joining, current) == 204 and not irc.targets("PART"),
+                  "Canceling an unconfirmed JOIN failed or parted immediately")
+            irc.send(conn, b":local 475 Collector #joining :Late key refusal\r\n")
+            state(cookie, joining, "Archived")
+
+            stopped = joined_id(join(cookie, token, "#stopped"))
+            irc.wait("Collector", "JOIN :#stopped")
+            state(cookie, stopped, "Joining")
+            stopped_revision = rendered_revision(cookie, stopped)
+            checked_control(cookie, token, server, "stop")
+            state(cookie, stopped, "Server stopped")
+            check(rendered_revision(cookie, stopped) == stopped_revision, "Stopping IRC rotated the saved revision")
+            check(composer_part(cookie, token, stopped, stopped_revision) == 204, "Stopped desired membership rejected /part")
+            state(cookie, stopped, "Archived")
+            checked_control(cookie, token, server, "connect")
+            eventually(lambda: len(irc.connections) >= 2 and irc.targets("JOIN").count("#send") == 2, "IRC did not reconnect")
+            ping(irc, irc.connections[-1], "Collector", "reconnected-after-cancel")
+            check(irc.targets("JOIN").count("#joining") == 2 and irc.targets("JOIN").count("#stopped") == 1 and
+                  not irc.targets("PART"), "Canceled memberships reappeared on the wire")
+    print("PASS: C2 saved key retry, cancel while joining or stopped, and absence after reconnect")
+
+
 def leave_case(executable, directory, certs):
     irc = PartIrc()
     try:
@@ -74,7 +243,9 @@ def leave_case(executable, directory, certs):
             with closing(connect_archive(archive)) as db, db:
                 db.execute("CREATE TRIGGER reject_key_clear BEFORE DELETE ON ChannelKey"
                            " BEGIN SELECT RAISE(FAIL,'fixture key write failure'); END")
-            check(part(cookie, token, other)[0] == 503, "Unsaved departure was accepted")
+            revision = rendered_revision(cookie, other)
+            check(composer_part(cookie, token, other, revision) == 503, "Unsaved departure was accepted")
+            check(rendered_revision(cookie, other) == revision, "Failed transaction retired the saved revision")
             with closing(connect_archive(archive)) as db, db:
                 check(db.execute('SELECT desiredMembership FROM ChannelMembership WHERE conversationId=?', (other,)).fetchone() == (1,),
                       "Failed transaction changed the durable choice")
@@ -245,6 +416,8 @@ def identity_case(executable, directory, certs):
 
 
 def browser_case(executable, directory, certs, browser_channel):
+    from server_connections import checked_control
+
     irc = PartIrc()
     irc.auto_pong = True
     try:
@@ -263,6 +436,8 @@ def browser_case(executable, directory, certs, browser_channel):
                         if command.strip() == "confirm PART":
                             check(irc.targets("PART") == ["#private"], "Unexpected browser leave destination")
                             irc.confirm_part(conn, "#private")
+                        elif command.strip() == "stop IRC":
+                            checked_control(cookie, csrf(cookie), values["irc_server_name"], "stop")
                         elif command.strip() == "confirm JOIN":
                             irc.wait("Collector", "JOIN #private :" + new_key)
                             check(irc.targets("JOIN").count("#private") == 2, "Browser rejoin duplicated IRC JOIN")
@@ -273,9 +448,13 @@ def browser_case(executable, directory, certs, browser_channel):
                         browser.kill()
             check(irc.wire_messages() == [("Collector", "PRIVMSG #private :" + text)
                                           for text in ("before departure", "after return")], "Unexpected browser writes")
+            check(irc.targets("PART") == ["#private"], "Stale or stopped browser PART went to IRC")
+            with closing(connect_archive(Path(values["data_path"]) / "Archive.db")) as db:
+                check(db.execute("SELECT desiredMembership FROM ChannelMembership WHERE conversationId=?", (channel,)).fetchone() == (0,),
+                      "The browser did not leave the stopped channel")
     finally:
         irc.close()
-    print("PASS: Chrome leave, keyed rejoin from the archive and same-channel conversation before and after return")
+    print("PASS: Chrome /part, newer drafts, stale tab after keyed rejoin, stopped and invalid contexts")
 
 
 def absence_case(executable, directory, certs):
@@ -399,6 +578,12 @@ if __name__ == "__main__":
         directory = root / "absence"
         directory.mkdir()
         absence_case(args.executable.resolve(), directory, root)
+        directory = root / "composer-revision"
+        directory.mkdir()
+        composer_revision_case(args.executable.resolve(), directory, root)
+        directory = root / "composer-cancel"
+        directory.mkdir()
+        composer_cancel_case(args.executable.resolve(), directory, root)
         if args.browser_channel:
             directory = root / "browser"
             directory.mkdir()

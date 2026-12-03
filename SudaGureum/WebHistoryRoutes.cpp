@@ -198,12 +198,14 @@ namespace SudaGureum
             selected.set("collection_cursor", "0");
             if(record.kind_ == ConversationKind::Channel)
             {
-                const auto membership = membershipView(user->membershipInfo(server.name_, channel));
+                const auto state = user->conversationState(server.name_, record.id_);
+                const auto membership = membershipView(state.membership_);
                 selected.set("membership_status", membership.status_);
+                selected.set("membership_revision", state.membershipRevision_);
                 selected.set("can_leave", membership.canLeave_);
                 selected.set("leave_label", membership.leaveLabel_);
                 selected.set("can_rejoin", membership.canRejoin_);
-                const auto topic = user->topicInfo(server.name_, channel);
+                const auto &topic = state.topic_;
                 selected.set("topic_state", topicState(topic));
                 selected.set("topic_revision", std::to_string(topic.revision_));
                 selected.set("topic_status", topicStatusText(topic));
