@@ -9,7 +9,9 @@ class Element {
  closest() {return null;}
  get cells() {return this.children;}
  querySelectorAll(){return [];} querySelector(){return new Element();}
- append(...nodes){this.children.push(...nodes);}prepend(...nodes){this.children.unshift(...nodes);}replaceChildren(...nodes){this.children=nodes;}
+ append(...nodes){for(const node of nodes)node.parentElement=this;this.children.push(...nodes);}
+ prepend(...nodes){this.children.unshift(...nodes);}replaceChildren(...nodes){this.children=nodes;}
+ remove(){if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(node=>node!==this);this.parentElement=null;}
  get lastElementChild(){return this.children.at(-1);}getBoundingClientRect(){return {top:0,bottom:20,left:0,right:1000};}
  setAttribute(){}removeAttribute(){}focus(){}
 }
@@ -21,7 +23,7 @@ function fixture({source='source',kind='channel',draftText,operation='submission
  const attempt={server:'net',conversation:current,kind,target:kind==='channel'?'#send':'Peer',id:'a'.repeat(32),text:original,payload:body,operation,revision:2};
  const wire=[{conversation:current,id:attempt.id,text:body}];
  const storage=new Map([['SudaGureumDraft:0.9:'+JSON.stringify(['owner','net',kind,current]),JSON.stringify({draft:original,pending:attempt,lastAttempt:null,revision:2})]]);
- for(const id of ['composer','draft','send','send-status','send-availability','channel-feedback','history-messages','history-log','live-status','new-messages','check-submission','sign-out','channel-list','updated-attempts','recover-attempt','pending-destination','peer-query','peer-open','peer-query-status'])nodes.set(id,new Element());
+ for(const id of ['composer','draft','send','send-status','send-availability','channel-feedback','history-messages','history-log','live-status','new-messages','check-submission','sign-out','channel-list','history-attempts','recover-attempt','pending-destination','peer-query','peer-open','peer-query-status'])nodes.set(id,new Element());
  if(kind==='channel')for(const id of ['collection','channel-topic','collection-gaps','collection-status','membership-status','topic-status','topic-text','collection-interruptions'])nodes.set(id,new Element());
  const form=nodes.get('composer');form.dataset={account:'owner',server:'net',kind,target:kind==='channel'?'#send':'Peer',latest:'/history?conversation='+current};form.elements={conversation:{value:current}};
  nodes.get('history-messages').dataset={cursor:'10',revision:'42',earlier:'false'};nodes.get('history-messages').tBodies=[new Element()];

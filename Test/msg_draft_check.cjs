@@ -16,7 +16,8 @@ class Element {
  get cells() {return this.children;}
  querySelectorAll() {return [];}
  querySelector() {return new Element();}
- append(...items) {this.children.push(...items);}
+ append(...items) {for (const item of items) item.parentElement=this; this.children.push(...items);}
+ remove() {if (this.parentElement) this.parentElement.children=this.parentElement.children.filter(item=>item!==this); this.parentElement=null;}
  prepend(...items) {this.children.unshift(...items);}
  replaceChildren(...items) {this.children=items;}
  setAttribute() {} removeAttribute() {} focus() {}
@@ -25,7 +26,7 @@ class Element {
 }
 function fixture({kind='peer', id='42', storage=new Map(), request=async()=>{}, account='owner', server='net'}={}) {
  const nodes = new Map(), events={}, windows={}, calls=[], navigations=[];
- for(const name of ['composer','draft','send','send-status','send-availability','channel-feedback','history-messages','history-log','live-status','new-messages','check-submission','sign-out','channel-list','updated-attempts','recover-attempt','pending-destination','peer-query','peer-open','peer-query-status']) nodes.set(name,new Element());
+ for(const name of ['composer','draft','send','send-status','send-availability','channel-feedback','history-messages','history-log','live-status','new-messages','check-submission','sign-out','channel-list','history-attempts','recover-attempt','pending-destination','peer-query','peer-open','peer-query-status']) nodes.set(name,new Element());
  for (const id of ['pending-destination','peer-query','peer-open','peer-query-status']) if (!markup.includes('id="' + id + '"')) nodes.delete(id);
  if(kind==='channel') for(const name of ['collection','channel-topic','collection-gaps','collection-status','membership-status','topic-status','topic-text','collection-interruptions']) nodes.set(name,new Element());
  const form=nodes.get('composer'); form.dataset={account,server,kind,target:kind==='peer'?'Peer':'#room',latest:'/history?conversation='+id}; form.elements={conversation:{value:id}};
@@ -130,7 +131,10 @@ const cases = {
    equal(recovered.test.pending.id,attempt.id);equal(saved(f).pending.id,attempt.id);
    equal(saved(f,'channel','4').pending.id,attempt.id);
    equal(saved(f).draft,'peer draft stays');equal(saved(f,'channel','4').draft,'newer source draft');
-   equal(recovered.nodes.get('send').disabled,true);equal(recovered.nodes.get('check-submission').hidden,false);
+   equal(recovered.nodes.get('send').disabled,true);
+   const check = view === 'source' ? recovered.nodes.get('check-submission') :
+    recovered.nodes.get('history-attempts').children[0].cells[2].children.find(node => node.dataset.checkId === attempt.id);
+   equal(check.hidden,false);
    equal(recovered.calls.filter(c=>c.op==='submission.send'||c.op==='peer.ensure').length,0);
    // Once an explicit retry confirms absence, the same bindings may safely release.
    recovered.context.window.SudaLive.request=async()=>lookupFailure('submission_not_found');

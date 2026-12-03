@@ -76,12 +76,6 @@
 {{#empty}}
   <p id="history-empty">{{empty_text}}</p>
 {{/empty}}
-{{#has_attempts}}
-  <section aria-label="Send attempts">
-    <h3>Send attempts needing attention (up to 100)</h3>
-    <ul>{{#attempts}}<li><p data-submission-id="{{submission_id}}">{{status}}</p><pre>{{text}}</pre><button type="button" data-recover-id="{{submission_id}}">Use text as draft</button></li>{{/attempts}}</ul>
-  </section>
-{{/has_attempts}}
 {{#earlier_url}}
   <p><a href="{{earlier_url}}">Earlier messages</a></p>
 {{/earlier_url}}
@@ -89,6 +83,7 @@
     <caption>{{caption}} (up to 100 on initial load)</caption>
     <thead><tr><th>Received (UTC)</th><th>Nickname</th><th>Message</th></tr></thead>
     <tbody>{{#messages}}{{> history_row}}{{/messages}}</tbody>
+    <tbody id="history-attempts">{{#attempts}}<tr data-submission-id="{{submission_id}}"><td></td><td><span class="history-nickname"></span></td><td><pre>{{text}}</pre><p data-submission-id="{{submission_id}}" class="submission-detail" role="status">{{status}}</p></td></tr>{{/attempts}}</tbody>
   </table>
         </div>
         <div class="workspace-composer">
@@ -128,7 +123,6 @@
     <p><a id="pending-destination" hidden>Open the private conversation for this send</a></p>
     <button id="recover-attempt" type="button" hidden>Restore submitted text for editing</button>
     <button id="check-submission" type="button" hidden>Check saved send result</button>
-    <div id="updated-attempts" aria-live="polite"></div>
     <noscript><p>Enable JavaScript to send a message.</p></noscript>
   </section>
         </div>

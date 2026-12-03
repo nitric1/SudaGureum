@@ -71,7 +71,12 @@ h1,h2,h3,h4,p { margin:0; }
 .date-start .message-date { display:block; position:absolute; left:0; top:4px; color:var(--muted); font:11px/1.4 var(--mono); white-space:nowrap; }
 pre { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; }
 #history-messages em { color:var(--muted); }
-#history-messages [data-submission-id] { color:#774715; font-size:12px; }
+#history-messages .submission-detail, #history-messages [data-recover-id], #history-messages [data-check-id] { font-size:12px; }
+#history-messages tr[data-send-state="pending"], #history-messages tr[data-send-state="awaiting_feedback"] { background:#eeefec; }
+#history-messages tr[data-send-state="failed"], #history-messages tr[data-send-state="unknown"],
+#history-messages tr[data-send-state="checking"] { background:#fbefd6; }
+#history-messages .submission-warning { color:#774715; padding-right:5px; }
+#history-attempts:empty { display:none; }
 tr:target { outline:2px solid #aa7419; outline-offset:-2px; background:#f3eacb; }
 .workspace-composer { flex:none; border-top:1px solid var(--line); padding:6px 12px; }
 .workspace-composer > section { position:relative; }
@@ -82,8 +87,8 @@ tr:target { outline:2px solid #aa7419; outline-offset:-2px; background:#f3eacb; 
 #draft { width:100%; min-width:0; border:0; padding:5px 0; background:transparent; color:var(--ink); font-size:14px; }
 #send { flex:none; background:#245b47; color:white; padding:4px 10px; font-size:13px; font-weight:600; }
 #send:disabled { background:#67736b; }
-#live-status, #send-availability, #send-status, #channel-feedback, .command-help, #updated-attempts { font-size:12px; overflow-wrap:anywhere; }
-#send-status:empty, #channel-feedback:empty, #updated-attempts:empty { display:none; }
+#live-status, #send-availability, #send-status, #channel-feedback, .command-help { font-size:12px; overflow-wrap:anywhere; }
+#send-status:empty, #channel-feedback:empty { display:none; }
 .command-help { margin-top:3px; }
 .command-help[open] { max-height:20vh; overflow:auto; }
 #new-messages { display:block; margin:0 auto 5px; background:#e9eddf; color:#2e4a3e; font-size:12px; }

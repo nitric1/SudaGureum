@@ -150,6 +150,8 @@ async function msgCase(ctx) {
   const request = await sent.ready();
   assert.equal(request.op, 'submission.send'); assert.equal(request.params.conversation, ctx.peer);
   assert.equal(request.params.text, '/literal  browser private');
+  const historyRow = page.locator('tr[data-submission-id="' + request.params.id + '"]');
+  await expect(historyRow).toHaveCount(0);
   const source = await storedDraft(page, ctx.channel, 'channel');
   const destination = await storedDraft(page, ctx.peer, 'peer');
   assert.equal(source.pending.conversation, ctx.peer); assert.equal(source.pending.id, request.params.id);
@@ -164,6 +166,8 @@ async function msgCase(ctx) {
   await expect(page).toHaveURL(historyUrl(ctx.peer));
   await expect(page.locator('#draft')).toHaveValue('destination draft stays');
   await expect(page.locator('#history-messages tbody pre').filter({hasText: '/literal  browser private'})).toHaveCount(1);
+  await expect(historyRow).toHaveAttribute('data-send-state', 'sent');
+  await expect(historyRow).toHaveAttribute('data-archive-id', /^[1-9][0-9]*$/);
   assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'submission.send').length), 0);
   await fixture('once', 'FirstPeer', '/literal  browser private');
   await atHistory(ctx, ctx.channel);

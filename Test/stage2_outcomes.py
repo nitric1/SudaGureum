@@ -135,7 +135,8 @@ def retry_after_rejection(executable, directory, certificates):
                 check(db.execute('SELECT count(*) FROM Log JOIN OutgoingSubmission ON archiveId=idx WHERE state=1').fetchone()[0] == 1,
                       'Retry did not have exactly one ordinary successful history row')
             body = request(path='/history', cookie=cookie)[2]
-            check('Send failed:' in body and f'data-recover-id="{rejected}"' in body,
+            check(f'data-submission-id="{rejected}" class="submission-detail" role="status">Send failed:' in body and
+                  text in body,
                   'Later history hid the rejected attempt or its recoverable text')
         with web_server(executable, directory, irc, values):
             cookie = login(values)
@@ -190,7 +191,7 @@ def classic(executable, directory, certificates):
             check(result(cookie, third)['state'] == 'sent', 'Ambiguous error guessed an older outcome')
             check('not attributed' in availability(cookie)['feedback'], 'Ambiguous error lacked channel feedback')
             body = request(path='/history', cookie=cookie)[2]
-            check('Send failed:' in body and 'Send outcome unknown' in body and 'Use text as draft' in body,
+            check('Send failed:' in body and 'Send outcome unknown' in body and 'id="history-attempts"' in body,
                   'Later history hid exceptional attempts')
             check(len(irc.wire_messages()) == len(rows(archive)) == 4, 'Outcome revisions changed wire/history multiplicity')
             # A failed final archive transaction cannot replay a completed wire write.

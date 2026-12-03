@@ -12,6 +12,7 @@
   const notices = document.getElementById('composer-notices');
   const channelFeedback = document.getElementById('channel-feedback');
   const table = document.getElementById('history-messages');
+  const attemptBody = document.getElementById('history-attempts');
   const collection = document.getElementById('collection');
   const topic = document.getElementById('channel-topic');
   const liveStatus = document.getElementById('live-status');
@@ -48,16 +49,16 @@
   };
   const capturePosition = () => {
     const bounds = visibleLog();
-    for (const element of table.tBodies[0].children) {
+    for (const element of [...table.tBodies[0].children, ...attemptBody.children]) {
       const row = element.getBoundingClientRect();
       if (row.bottom > bounds.top && row.top < bounds.bottom)
-        return {id: element.dataset.archiveId, top: row.top, scrollTop: log.scrollTop};
+        return {element, id: element.dataset.archiveId, top: row.top, scrollTop: log.scrollTop};
     }
     return {scrollTop: log.scrollTop};
   };
   const restorePosition = position => {
     if (!position) return;
-    const row = position.id && document.getElementById('message-' + position.id);
+    const row = position.element?.isConnected ? position.element : position.id && document.getElementById('message-' + position.id);
     if (row) log.scrollTop += row.getBoundingClientRect().top - position.top;
     else log.scrollTop = position.scrollTop;
   };
@@ -68,7 +69,12 @@
   }, {passive: true});
   arrivals.addEventListener('click', () => {
     if (earlier) { window.location.assign(latestUrl); return; }
-    following = true; scrollToEnd(); reassessReading();
+    following = true;
+    scrollToEnd();
+    const lastArchive = table.tBodies[0].lastElementChild;
+    if (attemptBody.lastElementChild && lastArchive && !visibleBoundary())
+      log.scrollTop += lastArchive.getBoundingClientRect().bottom - visibleLog().bottom;
+    reassessReading();
   });
   const exactTarget = () => {
     const id = window.location.hash.slice(1);
@@ -234,13 +240,7 @@
     recovering = true;
   };
   const rows = new Set(Array.from(table.querySelectorAll('[data-archive-id]'), row => row.dataset.archiveId));
-  const outcomes = new Map(), recoveries = new Set();
-  const registerOutcomes = root => root.querySelectorAll('[data-submission-id]').forEach(node => {
-    const id = node.dataset.submissionId;
-    if (!outcomes.has(id)) outcomes.set(id, new Set());
-    outcomes.get(id).add(node);
-  });
-  registerOutcomes(document);
+  const submissionRows = new Map();
   const save = () => {
     try { sessionStorage.setItem(storageKey, JSON.stringify({draft: draft.value, pending, lastAttempt, revision})); return true; }
     catch (_) { return false; }
@@ -309,17 +309,28 @@
       .some(panel => !panel.hidden && overlaps(panel.getBoundingClientRect(), bounds));
   };
   // Auto-follow, arrival indicators and read acknowledgements share the same visible end.
-  const visibleBoundary = () => {
-    if (document.visibilityState !== 'visible' || logCovered()) return null;
-    const last = table.tBodies[0].lastElementChild;
-    if (!last?.dataset.archiveId) return null;
-    const bounds = last.getBoundingClientRect(), viewport = visibleLog();
+  const rowVisible = row => {
+    if (document.visibilityState !== 'visible' || logCovered()) return false;
+    const bounds = row.getBoundingClientRect(), viewport = visibleLog();
     return viewport.bottom > viewport.top && viewport.right > viewport.left &&
       bounds.bottom > viewport.top && bounds.top < viewport.bottom && bounds.bottom <= viewport.bottom + 1 &&
-      bounds.right > viewport.left && bounds.left < viewport.right ? last.dataset.archiveId : null;
+      bounds.right > viewport.left && bounds.left < viewport.right;
   };
-  const displayedBoundary = () => stopped || readRejected || earlier || !liveCaughtUp ||
-    !following || !atLiveEnd() ? null : visibleBoundary();
+  const visibleBoundary = () => {
+    const last = table.tBodies[0].lastElementChild;
+    return last?.dataset.archiveId && rowVisible(last) ? last.dataset.archiveId : null;
+  };
+  const followingEnd = () => {
+    const last = attemptBody.lastElementChild || table.tBodies[0].lastElementChild;
+    return following && atLiveEnd() && (!last || rowVisible(last));
+  };
+  const displayedBoundary = () => {
+    if (stopped || readRejected || earlier || !liveCaughtUp) return null;
+    // Local attempts may extend the scroll past the newest archived message.
+    // Acknowledge that message when it is actually visible, even above the local tail.
+    if (!attemptBody.lastElementChild && (!following || !atLiveEnd())) return null;
+    return visibleBoundary();
+  };
   const queueRead = (delay = 0) => {
     if (stopped || readRejected || reading) return;
     clearTimeout(readTimer);
@@ -359,32 +370,109 @@
       if (next && (unread > 0 || compareIds(next, confirmedRead) > 0)) queueRead(retryDelay);
     }
   };
-  const outcomeText = result => {
-    if (result.feedback_pending) return 'Waiting for IRC feedback…';
-    if (result.state === 'sent') return result.detail || '';
-    if (result.state === 'failed') return result.detail || 'Send failed';
-    return result.state === 'unknown' ? unknown : 'Sending…';
+  const inProgress = state => state === 'pending' || state === 'awaiting_feedback' || state === 'checking';
+  const scopedAttempt = attempt => attempt?.server === form.dataset.server && attempt.conversation === conversation;
+  const refreshEmpty = () => {
+    const empty = document.getElementById('history-empty');
+    if (empty) empty.hidden = !!(table.tBodies[0].lastElementChild || attemptBody.lastElementChild);
   };
-  const present = result => {
-    const text = outcomeText(result);
-    for (const node of outcomes.get(result.id) || []) {
-      node.textContent = text;
-      node.hidden = !text;
+  const preserveHistory = change => {
+    const follow = followingEnd(), position = follow ? null : capturePosition();
+    change();
+    refreshEmpty();
+    if (follow) scrollToEnd(); else restorePosition(position);
+    queueRead();
+  };
+  const recoverDraft = text => { draft.value = text; ++revision; save(); updateSend(); draft.focus(); };
+  const readAttempt = id => window.SudaLive.request('submission.get', {server: form.dataset.server, conversation, id});
+  const paintOutcome = entry => {
+    const {row, detail, result: {id, state}} = entry;
+    const warning = ['failed', 'unknown', 'checking'].includes(state);
+    const text = state === 'failed' ? 'Send failed' : warning ? unknown :
+      state === 'awaiting_feedback' ? 'Waiting for IRC feedback…' : state === 'pending' ? 'Sending…' : '';
+    const reason = warning && entry.result.detail && entry.result.detail !== text ? ': ' + entry.result.detail : '';
+    row.dataset.sendState = state;
+    detail.hidden = !text;
+    detail.className = warning ? 'submission-detail' : 'submission-detail visually-hidden';
+    if (detail.textContent !== (warning ? '⚠ ' : '') + text + reason) {
+      detail.textContent = text + reason;
+      if (warning) {
+        const icon = node('span', '⚠ '); icon.className = 'submission-warning'; icon.setAttribute('aria-hidden', 'true');
+        detail.prepend(icon);
+      }
     }
+    if (!warning && !entry.restore) return;
+    if (!entry.restore) {
+      const restore = node('button', 'Use text as draft'), check = node('button', 'Check saved send result');
+      restore.type = check.type = 'button'; restore.dataset.recoverId = check.dataset.checkId = id;
+      restore.onclick = async () => {
+        const restoringRevision = revision, restoringSelection = selection;
+        try {
+          if (entry.localText !== undefined) { recoverDraft(entry.localText); return; }
+          const result = await readAttempt(id);
+          if (stopped || revision !== restoringRevision || selection !== restoringSelection || !scopedAttempt(result) || result.id !== id) return;
+          recoverDraft(recoverText(result.text));
+        } catch (error) { show(error.message); }
+      };
+      check.onclick = async () => {
+        if (pending?.id === id && scopedAttempt(pending)) { lookupFailures = 0; lookupPending(); return; }
+        const generation = selection, observed = entry.result;
+        try {
+          const result = await readAttempt(id);
+          if (!stopped && generation === selection && scopedAttempt(result) && result.id === id)
+            preserveHistory(() => settle(result, observed));
+        } catch (error) { show(error.message); }
+      };
+      row.cells[2].append(restore, check); entry.restore = restore; entry.check = check;
+    }
+    entry.restore.hidden = state !== 'failed' && state !== 'unknown';
+    entry.check.hidden = state !== 'unknown' && state !== 'checking';
   };
-  const showAttempt = result => {
-    present(result);
-    if (result.state !== 'failed' && result.state !== 'unknown' || recoveries.has(result.id)) return;
-    recoveries.add(result.id);
-    const item = document.createElement('div');
-    const status = document.createElement('p'); status.dataset.submissionId = result.id;
-    status.textContent = result.state === 'unknown' ? unknown : result.detail || 'Send failed';
-    const text = document.createElement('pre'); text.textContent = recoverText(result.text);
-    const button = document.createElement('button'); button.type = 'button'; button.dataset.recoverId = result.id;
-    button.textContent = 'Use text as draft';
-    button.onclick = () => { draft.value = recoverText(result.text); ++revision; save(); draft.focus(); };
-    item.append(status, text, button); document.getElementById('updated-attempts').prepend(item);
-    registerOutcomes(item);
+  const registerSubmission = (row, result, detail) => {
+    row.dataset.submissionId = detail.dataset.submissionId = result.id;
+    const entry = {row, result, detail};
+    submissionRows.set(result.id, entry);
+    paintOutcome(entry);
+    return entry;
+  };
+  const presentSubmission = (result, observed) => {
+    let entry = submissionRows.get(result.id);
+    if (entry) {
+      const previous = entry.result.state;
+      // A delayed reservation ACK or snapshot must not undo newer feedback.
+      const regresses = inProgress(result.state) && (!inProgress(previous) ||
+        previous === 'awaiting_feedback' && result.state === 'pending');
+      const changedSinceRequest = observed !== undefined && entry.result !== observed && !inProgress(previous);
+      if (previous === 'failed' && !entry.result.local || regresses || changedSinceRequest) return entry.result;
+      entry.result = result;
+      if (!entry.row.dataset.archiveId) {
+        if (result.state === 'sent') {
+          // Retain identity for delayed replies and for the canonical row, if it enters the view.
+          entry.row.remove(); entry.detached = true;
+        } else if (entry.detached) {
+          attemptBody.append(entry.row); entry.detached = false;
+        }
+      }
+      paintOutcome(entry);
+    } else if (result.state !== 'sent' && (scopedAttempt(pending) && pending.id === result.id ||
+        !earlier && !result.archive_id && !result.message)) {
+      const row = node('tr'), detail = node('p'), textCell = node('td');
+      detail.setAttribute('role', 'status');
+      textCell.append(renderText(result.text || '', ''), detail);
+      row.append(node('td'), nicknameCell(''), textCell); attemptBody.append(row);
+      entry = registerSubmission(row, result, detail);
+    }
+    return entry?.result || result;
+  };
+  const localOutcome = (attempt, state, detail = '') => {
+    if (!scopedAttempt(attempt)) return;
+    const payload = attempt.payload ?? attempt.text;
+    const text = attempt.operation === 'submission.action' ? '\x01ACTION ' + payload + '\x01' : payload;
+    preserveHistory(() => {
+      presentSubmission({id: attempt.id, text, state, detail, local: true});
+      const entry = submissionRows.get(attempt.id);
+      if (entry) entry.localText = recoverText(text);
+    });
   };
   const retainAttempt = attempt => {
     if (!attempt.operation && revision === attempt.revision && draft.value === attempt.text) {
@@ -392,6 +480,7 @@
       if (literal !== draft.value) { draft.value = literal; ++revision; save(); }
     }
     lastAttempt = attempt;
+    if (scopedAttempt(attempt)) return;
     const recover = document.getElementById('recover-attempt');
     recover.hidden = false;
     recover.onclick = () => { draft.value = attempt.operation ? attempt.text : recoverText(attempt.text); ++revision; save(); draft.focus(); };
@@ -410,7 +499,7 @@
       if (result.state === 'sent') {
         if (clearsDraft(linked, saved.draft, saved.revision)) saved.draft = '';
         saved.lastAttempt = null;
-      } else saved.lastAttempt = linked;
+      } else saved.lastAttempt = {...linked, outcome: result.state, detail: result.detail};
       saved.pending = null;
       sessionStorage.setItem(key, JSON.stringify(saved));
     }
@@ -424,57 +513,54 @@
     }
     if (result.state === 'sent') {
       if (clearsDraft(attempt, draft.value, revision)) draft.value = '';
-      show(result.detail || 'Sent to IRC.'); lastAttempt = null;
+      lastAttempt = null; document.getElementById('recover-attempt').hidden = true;
     } else {
-      show(result.state === 'unknown' ? unknown + (result.detail && result.detail !== unknown ? '. ' + result.detail : '') : result.detail || 'Send failed');
-      retainAttempt(attempt);
+      retainAttempt({...attempt, outcome: result.state, detail: result.detail});
     }
     pending = null; clearTimeout(lookupTimer); checkSubmission.hidden = true; save(); updateSend();
   };
-  const settle = result => {
+  const settle = (result, observed) => {
     if (result.server !== form.dataset.server) return;
-    if (result.conversation === conversation) showAttempt(result);
+    if (result.feedback_pending) result = {...result, state: 'awaiting_feedback'};
+    if (result.conversation === conversation) {
+      const {state, detail} = presentSubmission(result, observed);
+      result = {...result, state, detail};
+    }
     if (result.conversation !== (pending?.conversation || conversation)) return;
     if (!pending || pending.id !== result.id || posting) return;
-    if (result.state === 'pending' || result.feedback_pending) {
-      show(outcomeText(result));
+    if (inProgress(result.state)) {
       if (pending.conversation !== conversation) checkSubmission.hidden = false;
       return;
     }
     finishAttempt(result);
   };
   draft.addEventListener('input', () => { ++revision; save(); updateSend(); });
-  document.querySelectorAll('[data-recover-id]').forEach(button => {
-    recoveries.add(button.dataset.recoverId);
-    button.addEventListener('click', async () => {
-      const restoringRevision = revision, restoringSelection = selection;
-      try {
-        const result = await window.SudaLive.request('submission.get', {server: form.dataset.server, conversation, id: button.dataset.recoverId});
-        if (stopped || revision !== restoringRevision || selection !== restoringSelection || result.server !== form.dataset.server || result.conversation !== conversation) return;
-        draft.value = recoverText(result.text); ++revision; save(); draft.focus();
-      } catch (error) { show(error.message); }
-    });
-  });
   const lookupPending = async () => {
     clearTimeout(lookupTimer);
     if (stopped || posting || lookingUp || !pending || !selection) return;
-    const attempt = pending, id = attempt.id, generation = selection; lookingUp = true; checkSubmission.hidden = true;
+    const attempt = pending, id = attempt.id, generation = selection;
+    const observed = submissionRows.get(id)?.result || null;
+    lookingUp = true; checkSubmission.hidden = true;
     try {
       const result = await window.SudaLive.request('submission.get', {server: form.dataset.server, conversation: attempt.conversation, id});
       if (stopped || selection !== generation || pending !== attempt) return;
       if (result.server !== form.dataset.server || result.conversation !== attempt.conversation || result.id !== id)
         throw new Error('The saved result did not match this send attempt.');
-      lookupFailures = 0; settle(result);
+      lookupFailures = 0; preserveHistory(() => settle(result, observed));
     } catch (error) {
       if (!stopped && selection === generation && pending === attempt) {
-        show(unknown + '. The submitted text is retained.');
         if (error.code === 'submission_not_found') {
           // Confirmed absence releases both saved reservations; unavailability below remains uncertain.
+          const detail = 'The server has no saved submission. Your text is retained.';
+          localOutcome(attempt, 'failed', detail);
           finishAttempt({server: form.dataset.server, conversation: attempt.conversation, id, state: 'failed',
-            detail: 'The server has no saved submission. Your text is retained.'});
+            detail});
         }
-        else if (++lookupFailures < 3) lookupTimer = setTimeout(lookupPending, 1500 * 2 ** (lookupFailures - 1));
-        else checkSubmission.hidden = false;
+        else {
+          localOutcome(attempt, 'checking');
+          if (++lookupFailures < 3) lookupTimer = setTimeout(lookupPending, 1500 * 2 ** (lookupFailures - 1));
+          else checkSubmission.hidden = scopedAttempt(attempt);
+        }
       }
     } finally {
       lookingUp = false;
@@ -505,7 +591,7 @@
   });
   const destinationLink = document.getElementById('pending-destination');
   const showDestination = peer => {
-    destinationLink.hidden = false;
+    destinationLink.hidden = peer.conversation === conversation;
     destinationLink.href = '/history?' + new URLSearchParams({conversation: peer.conversation});
     destinationLink.textContent = 'Open private conversation with ' + peer.target + ' on this server';
   };
@@ -589,16 +675,20 @@
         text: source.text, payload: parsed.payload, operation: 'submission.send', revision: source.revision,
         source: {kind, conversation}};
       try {
-        bindDestination(peer, attempt);
         pending = attempt;
-        if (!save()) { pending = null; throw new Error('The send binding could not be saved. Keep your draft; check the destination before trying again.'); }
-      } catch (error) { showDestination(peer); show(error.message); return; }
-      showDestination(peer); posting = true; updateSend(); show('Sending private text.');
+        if (!save()) throw new Error('The send binding could not be saved. Keep your draft.');
+        bindDestination(peer, attempt);
+      } catch (error) {
+        pending = null; save(); showDestination(peer); show(error.message); return;
+      }
+      showDestination(peer); posting = true; lookupFailures = 0; updateSend(); show('');
+      localOutcome(attempt, 'pending');
+      const observed = submissionRows.get(attempt.id)?.result || null;
       try {
         const result = await window.SudaLive.request('submission.send', {server: peer.server, conversation: peer.conversation, id: attempt.id, text: attempt.payload});
         posting = false;
-        if (!stopped) settle(result);
-      } catch (error) { if (!stopped) show('Private send outcome needs checking. Open the destination; this attempt will not be replayed.'); }
+        if (!stopped && result.id === attempt.id) preserveHistory(() => settle(result, observed));
+      } catch (error) { if (!stopped) localOutcome(attempt, 'checking'); }
       finally {
         posting = false;
         if (!stopped) {
@@ -666,50 +756,89 @@
       show('Enter one nonempty line within the IRC byte limit, without protocol or CTCP delimiters.'); return;
     }
     const bytes = crypto.getRandomValues(new Uint8Array(16));
-    pending = {server: form.dataset.server, conversation, kind, target: form.dataset.target, id: Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''), text: draft.value, payload: parsed.payload, operation: parsed.operation, revision};
+    const attempt = {server: form.dataset.server, conversation, kind, target: form.dataset.target, id: Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''), text: draft.value, payload: parsed.payload, operation: parsed.operation, revision};
+    pending = attempt;
     if (!save()) { pending = null; show('The attempt could not be saved in this tab. Keep your draft and retry.'); return; }
-    posting = true; lookupFailures = 0; checkSubmission.hidden = true; save(); updateSend(); show('Sending…');
+    posting = true; lookupFailures = 0; checkSubmission.hidden = true; updateSend(); show('');
+    localOutcome(attempt, 'pending');
+    const observed = submissionRows.get(attempt.id)?.result || null;
     try {
-      const result = await window.SudaLive.request(pending.operation || 'submission.send', {server: form.dataset.server, conversation, id: pending.id, text: pending.payload ?? pending.text});
+      const result = await window.SudaLive.request(attempt.operation, {server: attempt.server, conversation, id: attempt.id, text: attempt.payload});
       posting = false;
-      if (!stopped) settle(result);
+      if (!stopped && result.id === attempt.id) preserveHistory(() => settle(result, observed));
     } catch (error) {
-      if (stopped) { show(error.message); return; }
-      if (!error.code || error.code === 'unavailable') show(unknown + '. Checking the saved result…');
-      else { show(error.message); retainAttempt(pending); pending = null; save(); updateSend(); }
+      if (stopped) return;
+      if (!error.code || error.code === 'unavailable') localOutcome(attempt, 'checking');
+      else {
+        localOutcome(attempt, 'failed', error.message);
+        finishAttempt({server: attempt.server, conversation, id: attempt.id, state: 'failed', detail: error.message});
+      }
     } finally { posting = false; lookupPending(); }
   });
   const node = (tag, text) => { const result = document.createElement(tag); if (text !== undefined) result.textContent = text; return result; };
   const utc = stamp => new Date(Number(stamp)).toISOString().replace('T', ' ').slice(0, 19);
   const decorateRow = row => {
     const cell = row.cells[0];
-    if (!cell || cell.querySelector('time')) return;
+    if (!cell || !cell.textContent || cell.querySelector('time')) return;
     const full = cell.textContent, time = node('time');
     row.dataset.utcDate = full.slice(0, 10);
-    row.classList.toggle('date-start', (row.previousElementSibling || (!row.isConnected ? table.tBodies[0].lastElementChild : null))?.dataset.utcDate !== row.dataset.utcDate);
+    row.classList.toggle('date-start', row.previousElementSibling?.dataset.utcDate !== row.dataset.utcDate);
     time.dateTime = full.replace(' ', 'T') + 'Z'; time.title = full + ' UTC';
     time.setAttribute('aria-label', full + ' UTC');
     time.append(node('span', full.slice(0, 10) + ' \u00b7 UTC'), document.createTextNode(full.slice(11, 16)));
     time.firstElementChild.className = 'message-date'; cell.replaceChildren(time);
   };
-  for (const row of table.tBodies[0].children) decorateRow(row);
-  if (following) scrollToEnd();
-  const renderMessage = message => {
-    const row = node('tr'); row.id = 'message-' + message.id; row.dataset.archiveId = message.id;
-    const textCell = node('td'), pre = node('pre');
-    let action = message.text.startsWith('\x01') ? message.text.slice(1).replace(/\x01$/, '') : null;
-    if (action !== null && !action.includes('\x01') && /^ACTION(?: |$)/i.test(action))
-      pre.append(node('em', '* ' + message.sender + action.slice(6)));
-    else pre.textContent = message.text;
-    textCell.append(pre);
-    if (message.submission) {
-      const outcome = node('p'); outcome.dataset.submissionId = message.submission;
-      const value = {state: message.outcome === 'awaiting_feedback' ? 'sent' : message.outcome,
-        feedback_pending: message.outcome === 'awaiting_feedback', detail: message.error};
-      outcome.textContent = outcomeText(value); outcome.hidden = !outcome.textContent; textCell.append(outcome);
-    }
-    row.append(node('td', utc(message.timestamp)), node('td', message.sender), textCell); decorateRow(row); registerOutcomes(row); return row;
+  const nicknameLabel = nickname => {
+    const name = node('span', nickname); name.className = 'history-nickname'; return name;
   };
+  const nicknameCell = nickname => {
+    const cell = node('td'); cell.append(nicknameLabel(nickname)); return cell;
+  };
+  const renderText = (text, sender) => {
+    const pre = node('pre');
+    const action = text.startsWith('\x01') ? text.slice(1).replace(/\x01$/, '') : null;
+    if (action !== null && !action.includes('\x01') && /^ACTION(?: |$)/i.test(action))
+      pre.append(node('em', '*' + (sender ? ' ' + sender : '') + action.slice(6)));
+    else pre.textContent = text;
+    return pre;
+  };
+  const appendMessage = message => {
+    const entry = submissionRows.get(message.submission);
+    const row = entry?.row || node('tr');
+    row.id = 'message-' + message.id; row.dataset.archiveId = message.id;
+    if (entry) {
+      entry.detached = false;
+      row.cells[0].textContent = utc(message.timestamp);
+      row.cells[1].replaceChildren(nicknameLabel(message.sender));
+      row.cells[2].querySelector('pre').replaceWith(renderText(message.text, message.sender));
+    } else {
+      const textCell = node('td'); textCell.append(renderText(message.text, message.sender));
+      row.append(node('td', utc(message.timestamp)), nicknameCell(message.sender), textCell);
+    }
+    table.tBodies[0].append(row); decorateRow(row);
+    if (message.submission) {
+      const result = {id: message.submission, state: message.outcome, detail: message.error};
+      if (entry) presentSubmission(result);
+      else {
+        const detail = node('p'); detail.setAttribute('role', 'status'); row.cells[2].append(detail);
+        registerSubmission(row, result, detail);
+      }
+    }
+  };
+  // The 0.9 templates expose the saved outcome as text. WSS carries the typed state.
+  for (const row of [...table.tBodies[0].children, ...attemptBody.children]) {
+    if (row.dataset.archiveId) decorateRow(row);
+    const id = row.dataset.submissionId;
+    if (!id) continue;
+    if (submissionRows.has(id)) { row.remove(); continue; }
+    const detail = row.querySelector('.submission-detail'), text = detail.textContent;
+    const state = text.startsWith('Send failed: ') ? 'failed' : text === unknown ? 'unknown' :
+      text === 'Sending…' ? 'pending' : ['Waiting for IRC feedback…', 'Awaiting IRC feedback.'].includes(text) ? 'awaiting_feedback' : 'sent';
+    if (!row.dataset.archiveId && state === 'sent') { row.remove(); continue; }
+    registerSubmission(row, {id, state, detail: state === 'failed' ? text.slice('Send failed: '.length) : ''}, detail);
+  }
+  refreshEmpty();
+  if (following) scrollToEnd();
   const renderGap = gap => {
     let text = gap.reason === 'planned_absence' ? 'Planned absence began: ' + utc(gap.stopped_at) + ' UTC. ' :
       gap.uncertain_start ? 'Last confirmed activity: ' + utc(gap.stopped_at) + ' UTC. The interruption time is unknown. ' :
@@ -737,7 +866,7 @@
         result.generation !== expectedSelection) return;
     const selected = selection !== result.generation;
     selection = result.generation;
-    const followAtApply = following && atLiveEnd() && !!visibleBoundary(), position = followAtApply ? null : capturePosition();
+    const followAtApply = followingEnd(), position = followAtApply ? null : capturePosition();
     const state = result.state;
     conversationEpoch = result.position.epoch; transportLost = false;
     membershipState = kind === 'channel' ? state.membership : null;
@@ -750,7 +879,10 @@
     knownTopic = kind === 'channel' ? state.topic.text : null;
     if (result.history === 'recent') {
       // A vanished boundary explicitly replaces recent history; an older HTTPS passage stays readable.
-      if (!earlier) { table.tBodies[0].replaceChildren(); rows.clear(); }
+      if (!earlier) {
+        for (const [id, entry] of submissionRows) if (entry.row.dataset.archiveId) submissionRows.delete(id);
+        table.tBodies[0].replaceChildren(); rows.clear();
+      }
       received = '0';
       recovering = false; recoveredIncoming = 0;
     }
@@ -770,7 +902,7 @@
     for (const message of result.entries) {
       const isNew = compareIds(message.id, received) > 0;
       if (!rows.has(message.id)) {
-        if (!earlier) { table.tBodies[0].append(renderMessage(message)); document.getElementById('history-empty')?.setAttribute('hidden', ''); }
+        if (!earlier) appendMessage(message);
         rows.add(message.id); if (isNew && message.direction === 'incoming') ++arrived;
       }
       if (isNew) received = message.id;
@@ -797,8 +929,8 @@
     channelFeedback.textContent = state.send.feedback;
 
     for (const attempt of state.submissions.changes)
-      settle({...attempt, server: form.dataset.server, conversation, state: attempt.state === 'awaiting_feedback' ? 'sent' : attempt.state,
-        feedback_pending: attempt.state === 'awaiting_feedback', detail: attempt.error});
+      settle({...attempt, server: form.dataset.server, conversation, detail: attempt.error});
+    refreshEmpty();
     conversationPosition = {...result.position};
     cursor = result.position.message; table.dataset.cursor = cursor; liveCaughtUp = !result.more;
     unread += arrived;
@@ -824,7 +956,7 @@
     expectedSelection = selection = channelControlJoin = accountEpoch = conversationEpoch = null;
     updateSend(); liveCaughtUp = false;
     if (pending && pending.conversation !== conversation) showDestination(pending);
-  if (pending) show(unknown + '. The submitted text is retained.');
+    if (pending) localOutcome(pending, 'checking');
   });
   const subscribeConversation = () => window.SudaLive.subscribe('conversation', {server: form.dataset.server, conversation}, applyConversation,
     conversationPosition || {server: form.dataset.server, conversation, epoch: 'https', message: cursor, submission: sendRevision, gap: collectionCursor, send: '0'});
@@ -848,9 +980,14 @@
   window.visualViewport?.addEventListener('resize', resizedReading, {passive: true});
   document.addEventListener('toggle', reassessReading, true);
   queueRead();
-  if (pending && pending.conversation !== conversation) showDestination(pending);
-  if (pending) show(unknown + '. Checking the saved result…');
-  else if (lastAttempt) retainAttempt(lastAttempt);
+  if (pending) {
+    if (!scopedAttempt(pending)) { showDestination(pending); checkSubmission.hidden = false; }
+    else if (!submissionRows.has(pending.id)) localOutcome(pending, 'checking');
+  } else if (lastAttempt) {
+    if (scopedAttempt(lastAttempt) && !submissionRows.has(lastAttempt.id))
+      localOutcome(lastAttempt, lastAttempt.outcome || 'unknown', lastAttempt.detail);
+    retainAttempt(lastAttempt);
+  }
 })();
 // Shared live roster contract for member actions and composer completion.
 (() => {

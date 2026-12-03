@@ -8,14 +8,16 @@ class Element {
  async fire(name,event={}){for(const fn of this.events[name]||[])await fn({preventDefault(){},...event});}
  contains(node){return node===this||this.children.some(child=>child.contains?.(node));}
  querySelectorAll(){return [];}querySelector(){return new Element();}closest(){return null;}
- append(...nodes){this.children.push(...nodes);}prepend(...nodes){this.children.unshift(...nodes);}replaceChildren(...nodes){this.children=nodes;}
+ append(...nodes){for(const node of nodes)node.parentElement=this;this.children.push(...nodes);}
+ prepend(...nodes){this.children.unshift(...nodes);}replaceChildren(...nodes){this.children=nodes;}
+ remove(){if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(node=>node!==this);this.parentElement=null;}
  getBoundingClientRect(){return {top:0,bottom:20,left:0,right:1000};}get cells(){return this.children;}
  get lastElementChild(){return this.children.at(-1);}setAttribute(){}removeAttribute(){}focus(){}
 }
 const tick=async()=>{for(let i=0;i<8;++i)await Promise.resolve();};
 async function fixture(kind,{earlier=false,pending=false}={}){
  const nodes=new Map(),events={},timers=new Map(),sockets=[];let timerId=0;
- for(const id of ['composer','draft','send','send-status','send-availability','channel-feedback','history-messages','history-log','live-status','new-messages','check-submission','sign-out','channel-list','updated-attempts','recover-attempt','pending-destination','peer-open'])nodes.set(id,new Element());
+ for(const id of ['composer','draft','send','send-status','send-availability','channel-feedback','history-messages','history-log','live-status','new-messages','check-submission','sign-out','channel-list','history-attempts','recover-attempt','pending-destination','peer-open'])nodes.set(id,new Element());
  const form=nodes.get('composer'),conversation='9007199254740999',server='net';
  form.dataset={account:'owner',server,kind,target:kind==='channel'?'#room':'Peer',latest:'/history?conversation='+conversation};form.elements={conversation:{value:conversation}};
  nodes.get('history-messages').dataset={cursor:'9007199254741001',revision:'0',earlier:String(earlier)};nodes.get('history-messages').tBodies=[new Element()];

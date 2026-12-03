@@ -28,9 +28,9 @@ class MessageTable(HTMLParser):
         self.feed(body)
 
     def handle_starttag(self, tag, attributes):
-        if tag == "tr":
+        if tag == "tr" and "data-archive-id" in dict(attributes):
             self.row = []
-        elif tag == "td":
+        elif tag == "td" and self.row is not None:
             self.cell = ""
         elif tag == "p" and "data-submission-id" in dict(attributes):
             self.in_outcome = True
@@ -42,7 +42,7 @@ class MessageTable(HTMLParser):
     def handle_endtag(self, tag):
         if tag == "p":
             self.in_outcome = False
-        if tag == "td":
+        if tag == "td" and self.row is not None:
             self.row.append(self.cell)
             self.cell = None
         elif tag == "tr":

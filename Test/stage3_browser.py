@@ -24,8 +24,10 @@ from stage3_setup import PASSWORD
 
 
 class BrowserIrc(SendingIrc):
+    allow_moderated = False
+
     def send(self, conn, data):
-        if data.startswith(b':Collector!test@localhost PRIVMSG #send :moderated reply\r\n'):
+        if not self.allow_moderated and data.startswith(b':Collector!test@localhost PRIVMSG #send :moderated reply\r\n'):
             if self.names.get(conn) == 'Peer':
                 super().send(self.collector(), b':local 404 Collector #send :Channel is moderated\r\n')
             return
@@ -79,6 +81,8 @@ def browser(mode, irc, peer, values, archive, channel, heading_color):
                     irc.confirm(irc.collector(), '#send')
                 elif command == 'writes':
                     result = [line for nick, line in irc.wire_messages() if nick == 'Collector']
+                elif command == 'allow-moderated':
+                    irc.allow_moderated = True
                 elif command == 'irc':
                     from stage2_integration import ping
                     irc.send(irc.collector(), ('\r\n'.join(args) + '\r\n').encode())

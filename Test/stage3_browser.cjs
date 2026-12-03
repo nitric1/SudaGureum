@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const readline = require('node:readline');
 const {chromium} = require('playwright');
 const {expect: baseExpect} = require('playwright/test');
-const {watchSocket, readySocket, replayFrame, holdSocketFrame} = require('./hold_socket.cjs');
+const {watchSocket, readySocket, replayFrame, holdSocketFrame, holdSocketRequest} = require('./hold_socket.cjs');
 const expect = baseExpect.configure({timeout: 15000});
 const fixtureInput = readline.createInterface({input: process.stdin});
 const input = fixtureInput[Symbol.asyncIterator]();
@@ -28,6 +28,7 @@ async function signIn(page) {
 
 const rows = page => page.locator('tbody tr');
 const text = (page, body) => page.getByText(body, {exact: true}).and(page.locator('tbody pre'));
+const messageRow = (page, body) => rows(page).filter({has: page.getByText(body, {exact: true}).and(page.locator('pre'))});
 const arrivals = page => page.getByRole('button', {name: /new messages/i});
 
 async function exchange(page) {
@@ -35,16 +36,31 @@ async function exchange(page) {
     await page.locator('#draft').fill('A from browser');
     await readySocket(page);
     const held = await holdSocketFrame(page, 'submission.send');
-    await send.click();
+    // Inspect the row before the browser can receive any server frame.
+    const local = await send.evaluate(button => {
+        button.click();
+        const row = document.querySelector('#history-attempts tr');
+        window.pendingSendRow = row;
+        return {state: row.dataset.sendState, id: row.dataset.submissionId, archive: row.dataset.archiveId,
+            background: getComputedStyle(row).backgroundColor, nick: row.cells[1].textContent,
+            cells: row.cells.length, text: row.querySelector('pre').textContent};
+    });
+    assert.match(local.id, /^[0-9a-f]{32}$/);
+    assert.deepEqual({...local, id: undefined}, {state: 'pending', id: undefined, archive: undefined,
+        background: 'rgb(238, 239, 236)', nick: '', cells: 3, text: 'A from browser'});
     try {
         await held.ready();
         await expect(send).toBeDisabled();
         await send.evaluate(button => button.click());
         assert.equal(await fixture('receipt', 'A from browser'), 1);
+        const archived = page.locator('tr[data-submission-id="' + local.id + '"]');
+        await expect(archived).toHaveAttribute('data-send-state', 'sent');
+        await expect(archived).toHaveCount(1);
+        assert.equal(await archived.evaluate(row => row === window.pendingSendRow), true);
     } finally { await held.release(); }
     await fixture('messages', peerReply);
     await expect(text(page, peerReply)).toHaveCount(1);
-    await expect(page.locator('#send-status')).toHaveText('Sent to IRC.');
+    await expect(page.locator('#send-status')).toBeEmpty();
     await checkExchange(page);
     assert.equal(await fixture('receipt', 'A from browser'), 1);
     await page.reload();
@@ -58,8 +74,10 @@ async function checkExchange(page) {
     const exchange = rows(page).filter({has: page.getByText('A from browser', {exact: true})
         .or(page.getByText(peerReply, {exact: true}))});
     await expect(exchange.locator('pre')).toHaveText(['A from browser', peerReply]);
-    await expect(exchange.locator('[data-submission-id]')).toBeHidden();
+    await expect(exchange.locator('.submission-detail')).toBeHidden();
     await expect(exchange.locator('td:nth-child(2)')).toHaveText(['Collector', 'Peer']);
+    const backgrounds = await exchange.evaluateAll(messages => messages.map(row => getComputedStyle(row).backgroundColor));
+    assert.equal(backgrounds[0], backgrounds[1], 'A completed send has normal row styling');
 }
 
 async function snapshotRaces(page) {
@@ -122,9 +140,34 @@ async function failures(page) {
     await expect(draft).toHaveValue('');
     await draft.fill('moderated reply');
     await send.click();
-    await expect(page.locator('#send-status')).toContainText(/moderated/i);
+    const failed = messageRow(page, 'moderated reply');
+    await expect(failed).toHaveAttribute('data-send-state', 'failed');
+    await expect(failed.locator('.submission-detail')).toContainText('Channel is moderated');
+    await expect(failed.locator('.submission-warning')).toBeVisible();
+    await expect(failed).toHaveCSS('background-color', 'rgb(251, 239, 214)');
+    await expect(page.locator('#send-status')).toBeEmpty();
     await expect(draft).toHaveValue('moderated reply');
-    await expect(rows(page).filter({hasText: 'moderated reply'})).toContainText(/moderated.*moderated/is);
+    const failedId = await failed.getAttribute('data-submission-id');
+    await fixture('allow-moderated');
+    await send.click(); await expect(draft).toHaveValue('');
+    await expect(failed).toHaveCount(2);
+    await expect(failed.locator('.submission-warning')).toHaveCount(1);
+    await expect(failed.filter({has: page.locator('.submission-warning')})).toHaveAttribute('data-submission-id', failedId);
+    await expect(failed.and(page.locator('[data-send-state="sent"]'))).toHaveCount(1);
+    assert.equal((await fixture('writes')).filter(line => line === 'PRIVMSG #send :moderated reply').length, 2);
+    await page.reload(); await expect(send).toBeEnabled();
+    await expect(failed).toHaveCount(2);
+    await expect(failed.filter({has: page.locator('.submission-warning')})).toHaveAttribute('data-submission-id', failedId);
+    const staticContext = await page.context().browser().newContext({
+        storageState: await page.context().storageState(), ignoreHTTPSErrors: true, javaScriptEnabled: false
+    });
+    try {
+        const staticPage = await staticContext.newPage(); await staticPage.goto(page.url());
+        const archivedFailure = staticPage.locator('tr[data-archive-id][data-submission-id="' + failedId + '"]');
+        await expect(archivedFailure).toHaveCount(1);
+        await expect(archivedFailure.locator('p[data-submission-id="' + failedId + '"]')).toBeVisible();
+        await expect(archivedFailure).toContainText('Channel is moderated');
+    } finally { await staticContext.close(); }
 
     // Lose the WSS result after IRC received it. Conversation delivery is lost with it.
     await draft.fill('interrupted reply');
@@ -137,10 +180,21 @@ async function failures(page) {
         window.socketProbe.outage = true;
         window.socketProbe.connections.at(-1).close();
     });
-    await expect(page.locator('#send-status')).toContainText(/outcome unknown/i);
+    await expect(messageRow(page, 'interrupted reply').locator('.submission-detail')).toContainText(/outcome unknown/i);
     await expect(draft).toHaveValue('interrupted reply');
     await fixture('messages', 'reply during interrupted send');
-    await page.evaluate(() => { window.socketProbe.drop = null; window.socketProbe.outage = false; });
+    // Keep the archive entries but omit this outcome from the resumed snapshot.
+    // This exercises the independent saved-result lookup for a lost reply.
+    const reconnect = await holdSocketFrame(page, 'conversation.open');
+    await page.evaluate(() => { window.socketProbe.outage = false; });
+    await reconnect.ready();
+    const interruptedId = await messageRow(page, 'interrupted reply').getAttribute('data-submission-id');
+    await page.evaluate(id => {
+        const submissions = window.socketProbe.hold.frame.data.state.submissions;
+        submissions.changes = submissions.changes.filter(change => change.id !== id);
+    }, interruptedId);
+    await reconnect.release();
+    await page.evaluate(() => { window.socketProbe.drop = null; });
     await expect(draft).toHaveValue('');
     await expect(text(page, 'interrupted reply')).toHaveCount(1);
     await expect(text(page, 'reply during interrupted send')).toHaveCount(1);
@@ -158,10 +212,115 @@ async function failures(page) {
     await expect.poll(() => page.evaluate(() => window.socketProbe.latest['submission.get']?.error?.code))
         .toBe('submission_not_found');
     await expect(send).toBeEnabled();
+    const absent = messageRow(page, 'lost before reaching the server').and(page.locator('#history-attempts tr'));
+    await expect(absent).toHaveCount(1);
+    await expect(absent).toHaveAttribute('data-send-state', 'failed');
+    await expect(absent.locator('.submission-detail')).toContainText('The server has no saved submission');
+    assert.equal(await absent.getAttribute('data-archive-id'), null);
     await expect(draft).toHaveValue('lost before reaching the server');
     assert.equal(await page.evaluate(() => window.socketProbe.connections.length), connections);
     assert.ok(!(await fixture('writes')).includes('PRIVMSG #send :lost before reaching the server'));
 
+}
+
+async function localAttemptInExactContext(page) {
+    const id = await page.locator('tr[data-archive-id]').nth(25).getAttribute('data-archive-id');
+    const conversation = await page.locator('#composer input[name="conversation"]').inputValue();
+    const latest = page.url();
+    const fragment = 'message-' + id;
+    await page.goto(home + '?conversation=' + conversation + '&message=' + id + '#' + fragment);
+    const anchor = page.locator('#' + fragment);
+    await expect(anchor).toBeInViewport();
+    await readySocket(page);
+    const send = page.locator('#send'), draft = page.locator('#draft');
+    await expect(send).toBeEnabled(); await draft.fill('local attempt while reading exact history');
+    const top = () => anchor.evaluate(row => row.getBoundingClientRect().top);
+    const before = await top();
+    const archiveCount = await page.locator('tr[data-archive-id]').count();
+    await page.evaluate(() => { window.socketProbe.errors['submission.send'] = ['invalid_content']; });
+    const state = await send.evaluate(button => {
+        button.click();
+        return document.querySelector('#history-attempts tr')?.dataset.sendState;
+    });
+    assert.equal(state, 'pending');
+    await expect(messageRow(page, 'local attempt while reading exact history')).toHaveAttribute('data-send-state', 'failed');
+    assert.ok(Math.abs(await top() - before) <= 1, 'Appending the local attempt moved the exact archive row');
+    await expect(page.locator('tr[data-archive-id]')).toHaveCount(archiveCount);
+    assert.equal(new URL(page.url()).hash, '#' + fragment);
+    await draft.fill('sent from exact history');
+    const held = await holdSocketFrame(page, 'submission.send');
+    await send.click(); await held.ready();
+    assert.equal(await fixture('receipt', 'sent from exact history'), 1);
+    await expect(messageRow(page, 'sent from exact history')).toHaveCount(0);
+    await held.release(); await expect(draft).toHaveValue('');
+    await expect(messageRow(page, 'sent from exact history')).toHaveCount(0);
+    await expect(page.locator('tr[data-archive-id]')).toHaveCount(archiveCount);
+    assert.ok(Math.abs(await top() - before) <= 1, 'Completing an off-passage send moved the exact archive row');
+    assert.equal(await page.evaluate(() => window.socketProbe.requests.some(r => r.op === 'conversation.read')), false);
+    await page.goto(latest);
+    await expect(messageRow(page, 'sent from exact history')).toHaveAttribute('data-archive-id', /^[1-9][0-9]*$/);
+}
+
+async function readAboveLocalAttempts(page) {
+    const previousViewport = page.viewportSize();
+    await page.setViewportSize({width: 390, height: 340});
+    const draft = page.locator('#draft'), send = page.locator('#send');
+    const log = page.locator('#history-log');
+    for (let index = 0; index < 3; ++index) {
+        const body = 'Long rejected attempt ' + index + ' ' + 'x'.repeat(420);
+        await page.evaluate(() => { window.socketProbe.errors['submission.send'] = ['invalid_content']; });
+        await draft.fill(body); await send.click();
+        await expect(messageRow(page, body)).toHaveAttribute('data-send-state', 'failed');
+    }
+    await log.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    await fixture('messages', 'newest archive above local failures');
+    const row = messageRow(page, 'newest archive above local failures');
+    await expect(row).toHaveAttribute('data-archive-id', /^[1-9][0-9]*$/);
+    await expect(row).not.toBeInViewport();
+    const id = await row.getAttribute('data-archive-id');
+    const didRead = () => page.evaluate(displayed => window.socketProbe.requests.some(request =>
+        request.op === 'conversation.read' && request.params.displayed === displayed), id);
+    assert.equal(await didRead(), false);
+    await expect(arrivals(page)).toBeVisible();
+    await arrivals(page).click();
+    await expect(row).toBeInViewport();
+    assert.ok(await log.evaluate(element => element.scrollHeight - element.scrollTop - element.clientHeight > 8));
+    await expect.poll(didRead).toBe(true);
+    await expect(arrivals(page)).toBeHidden();
+    await page.setViewportSize(previousViewport);
+    await draft.fill('after reading above local failures'); await send.click();
+    await expect(draft).toHaveValue('');
+    await page.reload();
+}
+
+async function terminalOutsideRecentHistory(page) {
+    const body = 'terminal result outside the displayed archive';
+    const draft = page.locator('#draft');
+    const held = await holdSocketRequest(page, 'submission.send');
+    await draft.fill(body); await page.locator('#send').click();
+    const {params: {id}} = await held.ready();
+    const row = page.locator('tr[data-submission-id="' + id + '"]');
+    await expect(row).toHaveAttribute('data-send-state', 'pending');
+    // Model an archive entry outside the recent window while keeping live outcomes intact.
+    await page.evaluate(id => {
+        const socket = window.socketProbe.connections.at(-1), deliver = socket.onmessage;
+        socket.onmessage = event => {
+            const frame = JSON.parse(event.data);
+            const entry = frame.data?.entries?.find(item => item.submission === id);
+            if (!entry) { deliver.call(socket, event); return; }
+            window.omittedArchive = entry.id;
+            frame.data.entries = frame.data.entries.filter(item => item !== entry);
+            deliver.call(socket, new MessageEvent('message', {data: JSON.stringify(frame)}));
+        };
+    }, id);
+    await held.release();
+    assert.equal(await fixture('receipt', body), 1);
+    await expect(draft).toHaveValue('');
+    const archiveId = await page.waitForFunction(() => window.omittedArchive).then(handle => handle.jsonValue());
+    await expect(row).toHaveCount(0);
+    await page.reload();
+    await expect(row).toHaveAttribute('data-archive-id', archiveId);
+    await expect(row).toHaveAttribute('data-send-state', 'sent');
 }
 
 async function disconnectWeb(page) {
@@ -514,8 +673,11 @@ async function main() {
             if (mode === 'empty') {
                 await snapshotRaces(page);
                 await failures(page);
+                await terminalOutsideRecentHistory(page);
             }
             else {
+                await localAttemptInExactContext(page);
+                await readAboveLocalAttempts(page);
                 await reading(page, false);
                 await reading(page, true);
                 await catchUp(page);

@@ -10,7 +10,8 @@ class Element {
   addEventListener(name, callback) { if (!this.handlers.has(name)) this.handlers.set(name, []); this.handlers.get(name).push(callback); }
   dispatchEvent(event) { for (const callback of this.handlers.get(event.type) || []) callback(event); return true; }
   async fire(type, detail) { for (const callback of this.handlers.get(type) || []) await callback({type, detail, preventDefault() {}}); }
-  append(...children) { this.children.push(...children); }
+  append(...children) { for (const child of children) child.parentElement = this; this.children.push(...children); }
+  remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this); this.parentElement = null; }
   prepend(...children) { this.children.unshift(...children); }
   closest() { return null; }
   getBoundingClientRect() { return {top: 0, bottom: 600, left: 0, right: 900}; }
@@ -24,7 +25,7 @@ class Element {
 function fixture(kind = 'channel', saved = null) {
   const ids = new Map(), add = id => { const node = new Element(); ids.set(id, node); return node; };
   for (const id of ['history-log', 'composer', 'draft', 'send', 'send-status', 'send-availability', 'composer-notices', 'channel-feedback',
-    'history-messages', 'live-status', 'new-messages', 'check-submission', 'recover-attempt', 'pending-destination', 'updated-attempts',
+    'history-messages', 'live-status', 'new-messages', 'check-submission', 'recover-attempt', 'pending-destination', 'history-attempts',
     'sign-out', 'peer-open', 'rejoin-channel']) add(id);
   const form = ids.get('composer');
   form.dataset = {account: 'owner', server: 'server-1', kind, target: kind === 'channel' ? '#room' : 'Peer', latest: '/history?conversation=9007199254740999'};
