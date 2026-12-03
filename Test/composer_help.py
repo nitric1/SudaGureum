@@ -22,14 +22,14 @@ def browser_case(executable, directory, browser_channel):
     with closing(CommandIrc()) as irc:
         values = prepare(executable, directory, irc, directory, "#send")
         archive = Path(values["data_path"]) / "Archive.db"
-        with web_server(executable, directory, irc, values):
+        with web_server(executable, directory, irc, values) as connection:
             env = dict(os.environ, SUDA_TEST_USER=values["user_id"], SUDA_TEST_PASSWORD=PASSWORD)
             command = ["node", str(Path(__file__).with_suffix(".cjs")), browser_channel]
             with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   text=True, encoding="utf-8") as browser:
                 try:
                     for line in browser.stdout:
-                        operation = json.loads(line)
+                        operation, *args = json.loads(line)
                         if operation == "snapshot":
                             with irc.changed:
                                 frames = [frame for _, frame in irc.frames if not frame.startswith(("PING ", "PONG "))]
@@ -37,6 +37,10 @@ def browser_case(executable, directory, browser_channel):
                                 counts = [db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
                                           for table in ("Log", "OutgoingSubmission")]
                             result = {"frames": frames, "archive_counts": counts}
+                        elif operation == "part-revision-batch":
+                            topic, = args
+                            irc.send(connection, f":Alpha!test@localhost TOPIC #send :{topic}\r\n".encode())
+                            result = None
                         elif operation == "stop":
                             cookie = login(values)
                             checked_control(cookie, csrf(cookie), values["irc_server_name"], "stop")

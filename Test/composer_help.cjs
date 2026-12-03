@@ -4,14 +4,14 @@ const assert = require('node:assert/strict');
 const readline = require('node:readline');
 const {chromium} = require('playwright');
 const {expect: baseExpect} = require('playwright/test');
-const {holdSocketRequest, watchSocket} = require('./hold_socket.cjs');
+const {holdSocketRequest, replayFrame, watchSocket} = require('./hold_socket.cjs');
 const {openDetails} = require('./history_view.cjs');
 
 const expect = baseExpect.configure({timeout: 15000});
 const lines = readline.createInterface({input: process.stdin});
 const input = lines[Symbol.asyncIterator]();
-async function fixture(operation) {
-  process.stdout.write(JSON.stringify(operation) + '\n');
+async function fixture(operation, ...args) {
+  process.stdout.write(JSON.stringify([operation, ...args]) + '\n');
   const next = await input.next();
   assert.ok(!next.done);
   return JSON.parse(next.value);
@@ -193,13 +193,62 @@ async function run() {
     await submit('/help part');
     await expect(entry('part').locator('.command-availability')).toHaveText('Available for the saved membership.');
     await close();
+    const staleRevision = await leaveForm.getAttribute('data-membership-revision');
+    assert.ok(staleRevision);
+    const delayedTopic = 'Topic from the delayed membership batch';
+    await page.evaluate(topic => {
+      const socket = window.socketProbe.connections.at(-1), onMessage = socket.onmessage;
+      socket.onmessage = event => {
+        const frame = JSON.parse(event.data);
+        if (frame.event !== 'conversation.batch' || frame.data.state.topic.text !== topic)
+          return onMessage.call(socket, event);
+        window.delayedPartBatch = frame;
+        socket.onmessage = onMessage;
+      };
+    }, delayedTopic);
+    await fixture('part-revision-batch', delayedTopic);
+    const delayedBatch = await page.waitForFunction(() => window.delayedPartBatch).then(handle => handle.jsonValue());
+    assert.equal(delayedBatch.data.state.membership.membership_revision, staleRevision);
+    await expect(page.locator('#workspace-topic')).not.toHaveText(delayedTopic);
+
+    const partPosts = () => http.filter(([method, url]) => method === 'POST' && new URL(url).pathname === '/part').length;
+    const previousPosts = partPosts();
     await page.route('**/part', route => route.fulfill({status: 409}), {times: 1});
     await submit('/part');
     await expect(feedback).toContainText('The saved channel membership has changed.');
     await expect(leaveForm).not.toHaveAttribute('hidden', '');
     await expect(leaveForm).not.toHaveAttribute('data-membership-revision', /.+/);
+    assert.equal(partPosts(), previousPosts + 1);
+
+    await replayFrame(page, delayedBatch);
+    await expect(page.locator('#workspace-topic')).toHaveText(delayedTopic);
+    await expect(leaveForm).not.toHaveAttribute('data-membership-revision', /.+/);
     await submit('/help part');
     await expect(entry('part').locator('.command-availability')).toHaveText('Refresh the channel before leaving.');
+    await close();
+    await submit('/part');
+    await expect(feedback).toHaveText('Refresh the channel before leaving.');
+    assert.equal(partPosts(), previousPosts + 1, 'The retired revision must not send a second PART request.');
+
+    // Submit the actual forms without navigating away from the page that retired the old revision.
+    const postForm = async form => {
+      const {url, fields} = await form.evaluate(element => ({
+        url: element.action, fields: Object.fromEntries(new FormData(element))
+      }));
+      const response = await page.request.post(url, {form: fields, maxRedirects: 0});
+      assert.equal(response.status(), 303);
+    };
+    await postForm(leaveForm);
+    const rejoinForm = page.locator('#rejoin-channel');
+    await expect(rejoinForm).not.toHaveAttribute('hidden', '');
+    await postForm(rejoinForm);
+    await expect.poll(async () => {
+      const revision = await leaveForm.getAttribute('data-membership-revision');
+      return Boolean(revision && revision !== staleRevision);
+    }).toBe(true);
+    await expect(page.locator('#membership-status')).toHaveText('Joined');
+    await submit('/help part');
+    await expect(entry('part').locator('.command-availability')).toHaveText('Available for the saved membership.');
     await close();
 
     await submit('/query Peer');

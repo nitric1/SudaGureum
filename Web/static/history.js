@@ -233,6 +233,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     availability.hidden = !availability.textContent;
   };
   const leaveForm = document.getElementById('leave-channel');
+  const retiredLeaveRevisions = new Set();
   const hasLeaveMembership = target => leaveForm && !leaveForm.hidden && target === conversation;
   const isWhoisCommand = text => /^\/whois(?: |$)/i.test(text);
   const localCommands = new Map([
@@ -999,9 +1000,12 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
       controlPosting = true; updateSend(); show('Saving the channel departure…');
       try {
         const response = await fetch(leaveForm.action, {method: 'POST', body: fields, redirect: 'error', signal: AbortSignal.timeout(10000)});
+        // HTTP and WSS can deliver these results in either order.
+        if (response.status === 204 || response.status === 409) {
+          retiredLeaveRevisions.add(membershipRevision);
+          if (leaveForm.dataset.membershipRevision === membershipRevision) delete leaveForm.dataset.membershipRevision;
+        }
         if (stopped) return;
-        if ((response.status === 204 || response.status === 409) && leaveForm.dataset.membershipRevision === membershipRevision)
-          delete leaveForm.dataset.membershipRevision;
         if (response.status === 204) {
           if (revision === attempt.revision && draft.value === attempt.text) draft.value = '';
           show('Channel departure saved.');
@@ -1277,7 +1281,8 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
         (membership.reason ? 'Joining: ' + membership.reason + ' Retrying automatically.' : 'Joining');
       if (leaveForm) {
         leaveForm.hidden = !['joined', 'joining', 'refused', 'stopped'].includes(membership.state);
-        leaveForm.dataset.membershipRevision = typeof membership.membership_revision === 'string' ? membership.membership_revision : '';
+        const membershipRevision = typeof membership.membership_revision === 'string' ? membership.membership_revision : '';
+        if (!retiredLeaveRevisions.has(membershipRevision)) leaveForm.dataset.membershipRevision = membershipRevision;
         leaveForm.querySelector('button').textContent = ['joined', 'stopped'].includes(membership.state) ? 'Leave channel' : 'Cancel join';
       }
     const rejoin = document.getElementById('rejoin-channel'); if (rejoin) rejoin.hidden = membership.state !== 'archived';
