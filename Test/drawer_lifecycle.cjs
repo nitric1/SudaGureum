@@ -3,12 +3,20 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {chromium} = require('playwright');
 const {expect: baseExpect} = require('playwright/test');
-const {watchSocket, readySocket, holdSocketFrame} = require('./hold_socket.cjs');
+const {watchSocket, readySocket, holdSocketFrame, holdSocketRequest} = require('./hold_socket.cjs');
 const expect = baseExpect.configure({timeout:15000});
 const current = page => expect.poll(() => page.evaluate(() => window.SudaRoster?.current)).toBe(true);
 const alpha = page => page.locator('.member-row').filter({has:page.getByText('Alpha',{exact:true})}).locator('summary');
 const actionCount = page => page.evaluate(() => window.socketProbe.requests.filter(r =>
     ['members.whois','peer.open','peer.msg','channel.role','channel.kick','submission.send'].includes(r.op)).length);
+
+async function submitNames(page, key, text = '/names') {
+    const draft = page.locator('#draft'), send = page.locator('#send');
+    await draft.fill(text);
+    await expect(send).toBeEnabled();
+    if (key === 'Enter') await draft.press(key);
+    else await send.press(key);
+}
 
 async function focusedInside(page, panel) {
     const geometry=await panel.evaluate(node => {
@@ -144,7 +152,175 @@ async function whoisCases(page, fixture) {
     await page.keyboard.press('Tab'); await expect(close).toBeFocused(); await focusedInside(page,panel);
     await page.keyboard.press('Escape');
 }
-module.exports={focusCases,refreshCases,lossCases,whoisCases};
+const readRequests = page => page.evaluate(() => window.socketProbe.requests.filter(r => r.op === 'conversation.read'));
+
+async function readCoverageCases(page, fixture) {
+    await page.setViewportSize({width:390,height:500}); await current(page);
+    const log = page.locator('#history-log'), arrivals = page.locator('#new-messages');
+    const last = page.locator('#history-messages tbody tr[data-archive-id]').last();
+    const scrollEnd = () => log.evaluate(node => { node.scrollTop = node.scrollHeight; });
+    const lastRead = async () => (await readRequests(page)).at(-1)?.params.displayed;
+    const frames = () => page.evaluate(() => new Promise(resolve =>
+        requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
+    await scrollEnd();
+    await expect.poll(lastRead).toBe(await last.getAttribute('data-archive-id'));
+    await log.evaluate(node => { node.scrollTop = 125; });
+    await submitNames(page, 'Enter');
+    await expect(page.locator('#workspace-roster-close')).toBeFocused();
+
+    const before = await readRequests(page);
+    const incoming = 'Unread while the Members drawer covers history';
+    await fixture('message', incoming);
+    await expect(last.locator('pre')).toHaveText(incoming);
+    await scrollEnd(); await frames();
+    assert.deepEqual(await readRequests(page), before, 'The covered live end sent a read acknowledgement');
+    await expect(arrivals).toBeVisible();
+
+    // Closing restores the older passage captured on opening. Catch up explicitly.
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#draft')).toBeFocused();
+    assert.equal(await log.evaluate(node => node.scrollTop), 125);
+    await frames();
+    assert.deepEqual(await readRequests(page), before, 'Dismissal marked an unseen message read');
+    await arrivals.click();
+    await expect.poll(lastRead).toBe(await last.getAttribute('data-archive-id'));
+    await expect(arrivals).toBeHidden();
+}
+
+async function namesCases(page, fixture) {
+    await page.setViewportSize({width:1100,height:600}); await current(page);
+    const draft = page.locator('#draft'), panel = page.locator('#workspace-roster');
+    const trigger = page.locator('#workspace-members-toggle'), close = page.locator('#workspace-roster-close');
+    const log = page.locator('#history-log');
+    await log.evaluate(node => { node.scrollTop = 125; });
+    const passage = await log.evaluate(node => node.scrollTop);
+    const requests = () => page.evaluate(() => window.socketProbe.requests.map(r => r.op));
+    const openingRequests = await requests(), wire = await fixture('wire-counts');
+    const members = await page.locator('.member-row').evaluateAll(rows => rows.map(row => row.dataset.member));
+    await trigger.click(); await expect(panel).toBeHidden();
+    await submitNames(page, 'Enter', '/names Alpha');
+    await expect(page.locator('#send-status')).toHaveText('Use /names without arguments.');
+    await expect(draft).toHaveValue('/names Alpha'); await expect(panel).toBeHidden();
+    await submitNames(page, 'Enter', '/NaMeS');
+    await expect(draft).toHaveValue(''); await expect(page.locator('#members-heading')).toBeFocused();
+    await expect(panel).toBeVisible();
+    await submitNames(page, 'Space');
+    await expect(draft).toHaveValue(''); await expect(panel).toBeVisible();
+    await expect(trigger).toHaveAttribute('aria-expanded','true');
+    assert.deepEqual(await page.locator('.member-row').evaluateAll(rows => rows.map(row => row.dataset.member)), members);
+    assert.equal(await log.evaluate(node => node.scrollTop), passage);
+    assert.deepEqual(await requests(), openingRequests, 'Desktop /names emitted a WSS request');
+    assert.deepEqual(await fixture('wire-counts'), wire);
+
+    await page.setViewportSize({width:390,height:500});
+    await trigger.click(); await expect(close).toBeFocused();
+    await expect(panel).toHaveAttribute('aria-modal','true');
+    assert.deepEqual(await page.locator('.member-row').evaluateAll(rows => rows.map(row => row.dataset.member)), members);
+    await page.keyboard.press('Escape'); await expect(trigger).toBeFocused();
+
+    const held = await holdSocketRequest(page, 'submission.send');
+    const recoveryText = 'Unresolved chat before opening Members';
+    await draft.fill(recoveryText); await draft.press('Enter');
+    const request = await held.ready();
+    const saved = () => page.locator('#composer').evaluate(form => {
+        const {account, server, kind} = form.dataset;
+        return JSON.parse(sessionStorage.getItem('SudaGureumDraft:0.9:' +
+            JSON.stringify([account, server, kind, form.elements.conversation.value])));
+    });
+    const {pending} = await saved();
+    assert.equal(pending.id, request.params.id);
+    assert.equal(pending.text, recoveryText);
+
+    const pendingRequests = await requests();
+    await submitNames(page, 'Space');
+    await expect(close).toBeFocused();
+    assert.equal(await page.evaluate(() => document.body.dataset.historyCovered), 'true');
+    assert.deepEqual((await saved()).pending, pending);
+    assert.deepEqual(await requests(), pendingRequests, 'Mobile /names emitted a WSS request');
+
+    // An open modal prevents a second physical submit. Exercise the dispatcher while it is open.
+    await page.evaluate(() => {
+        const draft = document.getElementById('draft');
+        draft.value = '/names';
+        draft.dispatchEvent(new Event('input', {bubbles:true}));
+        draft.form.requestSubmit();
+    });
+    await expect(panel).toHaveAttribute('aria-modal','true'); await expect(close).toBeFocused();
+    assert.deepEqual((await saved()).pending, pending);
+    assert.deepEqual(await requests(), pendingRequests);
+    await page.keyboard.press('Escape'); await expect(draft).toBeFocused();
+
+    // Lose the response before the service receives the held chat, keeping its real attempt binding.
+    await page.evaluate(() => { window.socketProbe.outage = true; window.socketProbe.connections.at(-1).close(); });
+    await expect(page.locator('#send-availability')).toContainText('Live updates are unavailable.');
+    const offlineRequests = await requests();
+    await submitNames(page, 'Enter');
+    await expect(close).toBeFocused();
+    await expect(page.locator('#members-status')).toHaveText('Live members unavailable.');
+    await expect(page.locator('.member-row')).toHaveCount(0);
+    assert.deepEqual((await saved()).pending, pending);
+    assert.deepEqual(await requests(), offlineRequests, 'Offline /names emitted a WSS request');
+    await expect(page.locator('[data-recover-id="' + pending.id + '"]')).toBeAttached();
+    await close.click(); await expect(draft).toBeFocused();
+    await submitNames(page, 'Space');
+    await expect(close).toBeFocused();
+    await expect(page.locator('#members-status')).toBeVisible();
+
+    const recovery = await holdSocketFrame(page, 'submission.get');
+    await page.evaluate(() => { window.socketProbe.outage = false; window.dispatchEvent(new Event('online')); });
+    await recovery.ready(); await current(page);
+    await expect(panel).toHaveAttribute('aria-modal','true'); await expect(close).toBeFocused();
+    await page.keyboard.press('Escape'); await expect(draft).toBeFocused();
+    await draft.fill('Newer edit during chat recovery');
+    await recovery.release();
+    const failed = page.locator('tr[data-submission-id="' + pending.id + '"][data-send-state="failed"]');
+    await expect(failed).toHaveCount(1);
+    await expect(draft).toHaveValue('Newer edit during chat recovery');
+    assert.equal((await saved()).lastAttempt.id, pending.id);
+    assert.equal((await requests()).filter(op => op === 'submission.send').length, 0, 'Pending chat was replayed');
+    await failed.locator('[data-recover-id]').click();
+    await expect(draft).toHaveValue(recoveryText);
+    assert.deepEqual(await fixture('wire-counts'), wire, '/names or recovery wrote NAMES or PRIVMSG');
+}
+async function expiryCases(page) {
+    await page.setViewportSize({width:1100,height:600}); await current(page);
+    const panel = page.locator('#workspace-roster'), status = page.locator('#live-status');
+    const close = page.locator('#workspace-roster-close'), log = page.locator('#history-log');
+    const covered = () => page.evaluate(() => document.body.dataset.historyCovered);
+    const logIsolated = () => log.evaluate(node => !!node.closest('[inert]'));
+
+    // Set the explicit desktop reveal before opening on mobile. Revocation retires both.
+    await submitNames(page, 'Enter'); await expect(panel).toBeVisible();
+    await page.setViewportSize({width:390,height:500});
+    await submitNames(page, 'Space'); await expect(close).toBeFocused();
+    const probe = page.waitForResponse(response => new URL(response.url()).pathname === '/session' && response.status() === 204);
+    await page.evaluate(() => { window.socketProbe.outage = true; window.socketProbe.connections.at(-1).close(); });
+    await probe;
+    await expect(page.locator('#members-status')).toHaveText('Live members unavailable.');
+    await expect(panel).toHaveAttribute('aria-modal','true'); await expect(close).toBeFocused();
+    assert.equal(await covered(), 'true'); assert.equal(await logIsolated(), true);
+    await page.evaluate(() => { window.socketProbe.outage = false; window.dispatchEvent(new Event('online')); });
+    await current(page);
+    await expect(panel).toHaveAttribute('aria-modal','true'); await expect(close).toBeFocused();
+
+    const before = await readRequests(page);
+    const expiry = page.waitForResponse(response => new URL(response.url()).pathname === '/session' && response.status() === 401);
+    const logout = await page.request.post(new URL('/logout', page.url()).href, {maxRedirects:0});
+    assert.equal(logout.status(), 303);
+    await page.evaluate(() => window.socketProbe.connections.at(-1).close());
+    await expiry;
+    await expect(status).toHaveText('Session expired. Sign in again to continue.');
+    await expect(status).toBeFocused();
+    await expect(panel).toBeHidden(); await expect(panel).not.toHaveAttribute('aria-modal','true');
+    await expect(page.locator('#workspace-backdrop')).toBeHidden();
+    assert.equal(await covered(), undefined); assert.equal(await logIsolated(), false);
+    await page.locator('#draft').fill('/names'); await expect(page.locator('#send')).toBeDisabled();
+    await page.setViewportSize({width:1100,height:600});
+    await expect(panel).toBeHidden();
+    await expect(page.locator('#workspace-members-toggle')).toBeHidden();
+    assert.deepEqual(await readRequests(page), before, 'Expiry dismissal sent a read acknowledgement');
+}
+module.exports={focusCases,refreshCases,lossCases,whoisCases,submitNames};
 
 if(require.main===module) {
     const readline=require('node:readline'),lines=readline.createInterface({input:process.stdin}),input=lines[Symbol.asyncIterator]();
@@ -157,9 +333,11 @@ if(require.main===module) {
         await readySocket(page);await current(page);
         await expect.poll(()=>page.locator('.member-row').count()).toBeGreaterThan(150);
         await focusCases(page);await refreshCases(page,fixture);await lossCases(page,fixture);await whoisCases(page,fixture);
+        await readCoverageCases(page,fixture);await namesCases(page,fixture);
         const artifacts=process.env.SUDA_TEST_ARTIFACTS;if(artifacts){fs.mkdirSync(artifacts,{recursive:true});await page.locator('#workspace-members-toggle').click();await page.screenshot({path:path.join(artifacts,'drawer-whois-focus.png')});}
-        assert.deepEqual(errors,[]);
         assert.equal(await page.evaluate(()=>window.socketProbe.connections.filter(s=>s.readyState===WebSocket.OPEN).length),1);
-        process.stderr.write('PASS: real Chrome retained roster JOIN refresh, stale action gates, visible Tab wrap, nested Escape, WHOIS, capability loss and WSS recovery\n');
+        await expiryCases(page);
+        assert.deepEqual(errors,[]);
+        process.stderr.write('PASS: real Chrome retained roster JOIN refresh, stale action gates, visible Tab wrap, nested Escape, WHOIS, capability loss, /names recovery, covered reads and session revocation\n');
     }finally{lines.close();await browser.close();}})().catch(e=>{console.error(e);lines.close();process.exitCode=1;});
 }

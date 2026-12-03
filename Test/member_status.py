@@ -33,8 +33,8 @@ def run(args, root):
                 try:
                     for line in process.stdout:
                         command, *arguments = json.loads(line)
-                        irc.command(conn, command, arguments)
-                        process.stdin.write('null\n')
+                        result = irc.command(conn, command, arguments)
+                        process.stdin.write(json.dumps(result) + '\n')
                         process.stdin.flush()
                     check(process.wait(timeout=10) == 0, 'Member status browser cases failed')
                 finally:
@@ -42,7 +42,7 @@ def run(args, root):
                         process.kill()
     finally:
         irc.close()
-    print('PASS: actual first roster delay/error/unavailable and fresh recovery on desktop/mobile, single status, healthy layout and DM absence')
+    print('PASS: actual first roster delay/error/unavailable and fresh recovery on desktop/mobile, single status, healthy layout, /names and DM guidance')
 
 
 if __name__ == '__main__':

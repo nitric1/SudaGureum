@@ -230,6 +230,19 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   };
   const leaveForm = document.getElementById('leave-channel');
   const isWhoisCommand = text => /^\/whois(?: |$)/i.test(text);
+  const localCommands = new Map([
+    ['names', argument => {
+      if (argument.trim()) throw new Error('Use /names without arguments.');
+      if (kind !== 'channel') throw new Error('Members are available in channel conversations.');
+      if (window.SudaRevealMembers) window.SudaRevealMembers(draft);
+      else document.getElementById('members-heading').focus();
+    }]
+  ]);
+  const matchLocalCommand = text => {
+    const match = /^\/([a-z]+)(?:[ \t]+([\s\S]*))?$/i.exec(text);
+    const run = match && localCommands.get(match[1].toLowerCase());
+    return run ? {run, argument: match[2] || ''} : null;
+  };
   const parseComposer = text => {
     if (!text.startsWith('/')) return {operation: 'submission.send', payload: text};
     if (text.startsWith('//')) return {operation: 'submission.send', payload: text.slice(1)};
@@ -357,7 +370,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     const partCommand = /^\/part(?: |$)/i.test(draft.value);
     const ready = isWhoisCommand(draft.value) || (isJoinCommand(draft.value) ? typeof joinTypes() === 'string' : !pending && (partCommand ||
       (localTopic ? kind === 'channel' : channelControl ? channelReady() : control ? selectedReady() : messageReady())));
-    send.disabled = stopped || controlPosting || joinPosting || !ready;
+    send.disabled = stopped || (!matchLocalCommand(draft.value) && (controlPosting || joinPosting || !ready));
     const peerOpen = document.getElementById('peer-open');
     if (peerOpen) peerOpen.disabled = stopped || controlPosting || !!pending || !selectedReady();
     updateNotices(); updateAvailability();
@@ -772,7 +785,21 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   };
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (stopped || controlPosting || joinPosting || (pending && !isJoinCommand(draft.value) && !isWhoisCommand(draft.value))) return;
+    if (stopped) return;
+    const local = matchLocalCommand(draft.value);
+    if (local) {
+      const submitted = {text: draft.value, revision};
+      try {
+        local.run(local.argument);
+        if (ownsDraft(submitted, draft.value, revision)) {
+          draft.value = ''; ++revision; save();
+        }
+        show('');
+      } catch (error) { show(error.message); }
+      updateSend();
+      return;
+    }
+    if (controlPosting || joinPosting || (pending && !isJoinCommand(draft.value) && !isWhoisCommand(draft.value))) return;
     let parsed;
     try { parsed = parseComposer(draft.value); }
     catch (error) { show(error.message); return; }
@@ -1194,13 +1221,13 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   };
   const clear = (state = 'unavailable') => {
     current = false;
-    if (snapshot !== null) publish(null);
     const focused = list.contains(document.activeElement);
     list.replaceChildren(); count.textContent = '';
     if (focused) document.getElementById('draft').focus({preventScroll: true});
     panel.dataset.state = state; panel.dataset.membership = '0'; panel.dataset.revision = '0';
     status.className = '';
     status.textContent = state === 'loading' ? 'Loading members.' : 'Live members unavailable.';
+    if (snapshot !== null) publish(null);
   };
   const reset = () => {
     ++version; scope = null; rosterScope = null; joined = null; pending = handled = '0'; unsupported = false; failures = 0;
@@ -2071,6 +2098,8 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   const log = document.getElementById('history-log');
   const form = document.getElementById('composer');
   if (!root || !navigation || !header || !log || !form || !('inert' in HTMLElement.prototype)) return;
+  const draft = document.getElementById('draft');
+  const membersHeading = document.getElementById('members-heading');
   const membersStatus = document.getElementById('members-status');
   const membersStatusHome = membersStatus?.parentElement;
   const small = matchMedia('(max-width:760px)');
@@ -2111,7 +2140,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     close.className = 'workspace-drawer-close'; panel.prepend(close);
     close.addEventListener('click', () => closeDrawer());
   }
-  let drawer = null, opener = null, position = null, desktopMembers = true;
+  let drawer = null, opener = null, position = null, desktopMembers = true, desktopMembersRequested = false;
   const isolation = new Map();
   const originalRoles = new Map(panels.map(panel => [panel, panel.getAttribute('role')]));
   const visible = node => {
@@ -2201,7 +2230,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     }
   };
   const layout = () => {
-    const hasRoster = eligible();
+    const hasRoster = eligible() || (small.matches ? drawer === roster && opener === draft : desktopMembersRequested);
     navToggle.hidden = !small.matches;
     navToggle.setAttribute('aria-expanded', String(drawer === navigation));
     membersToggle.hidden = !hasRoster;
@@ -2239,8 +2268,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     notify();
   }
   function openDrawer(panel, trigger) {
-    if (!small.matches || panel === roster && !eligible()) return;
-    if (drawer === panel) { closeDrawer(); return; }
+    if (!small.matches || drawer === panel) return;
     closeDrawer(false);
     // Details and completion keep their native behavior with the drawers closed.
     if (details) details.open = false;
@@ -2252,13 +2280,29 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     backdrop.hidden = false; sizeDrawer(); layout(); isolate(panel);
     focus(focusable(panel)[0]) || focus(panel); notify();
   }
-  navToggle.addEventListener('click', () => openDrawer(navigation, navToggle));
-  membersToggle.addEventListener('click', () => {
-    if (small.matches) openDrawer(roster, membersToggle);
+  function showDesktopMembers(open, requested = false) {
+    const saved = capture();
+    desktopMembers = open; desktopMembersRequested = requested;
+    layout(); restore(saved); notify();
+  }
+  function revealMembers(trigger) {
+    if (small.matches) openDrawer(roster, trigger);
     else {
-      const saved = capture(); desktopMembers = !desktopMembers;
-      layout(); restore(saved); notify();
+      showDesktopMembers(true, trigger === draft);
+      if (trigger === draft && focus(membersHeading)) revealFocus(membersHeading, roster);
     }
+  }
+  if (roster) window.SudaRevealMembers = revealMembers;
+  navToggle.addEventListener('click', () => {
+    if (drawer === navigation) closeDrawer();
+    else openDrawer(navigation, navToggle);
+  });
+  membersToggle.addEventListener('click', () => {
+    if (drawer === roster) closeDrawer();
+    else if (!small.matches && desktopMembers) {
+      showDesktopMembers(false);
+      if (membersToggle.hidden) focus(draft);
+    } else revealMembers(membersToggle);
   });
   backdrop.addEventListener('click', () => closeDrawer());
   document.addEventListener('keydown', event => {
@@ -2307,7 +2351,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   }
   const refresh = () => {
     const active = document.activeElement;
-    if (drawer === roster && !eligible()) closeDrawer();
+    if (drawer === roster && opener !== draft && !eligible()) closeDrawer();
     layout();
     if (active && !visible(active) && (active === membersToggle || roster?.contains(active))) fallbackFocus();
     if (drawer && !drawer.contains(document.activeElement) && !document.querySelector('dialog:modal'))
@@ -2315,8 +2359,17 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     notify();
     revealFocus(document.activeElement, drawer || (!small.matches && !roster?.hidden ? roster : null));
   };
-  for (const name of ['roster', 'roster-stale', 'conversation-scope', 'disconnected', 'resume', 'transport'])
+  for (const name of ['roster', 'roster-stale', 'conversation-scope', 'disconnected', 'resume'])
     document.addEventListener('sudagureum:' + name, refresh);
+  document.addEventListener('sudagureum:transport', event => {
+    if (!event.detail.startsWith('Session expired')) { refresh(); return; }
+    const composerDrawer = drawer === roster && opener === draft;
+    const focusExpiry = composerDrawer || desktopMembersRequested && roster.contains(document.activeElement);
+    desktopMembersRequested = false;
+    if (composerDrawer) closeDrawer(false);
+    else refresh();
+    if (focusExpiry && !focus(document.getElementById('live-status')) && !focus(draft)) fallbackFocus();
+  });
   small.addEventListener('change', () => {
     const active = document.activeElement;
     closeDrawer(); layout();

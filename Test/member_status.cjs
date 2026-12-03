@@ -1,6 +1,7 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),readline=require('node:readline');
 const {chromium}=require('playwright');
+const {submitNames}=require('./drawer_lifecycle.cjs');
 const {expect:baseExpect}=require('playwright/test');
 const expect=baseExpect.configure({timeout:15000});
 
@@ -70,6 +71,18 @@ async function initialCase(browser, width, mode, fixture, records) {
         records.push({label:width+' '+mode+' native service errors',errors:await page.evaluate(()=>window.rosterProbe.errors)});
         assert.equal(await status.evaluate(n=>!!n.closest('.workspace-composer')),true);
         if(process.env.SUDA_TEST_ARTIFACTS)await page.screenshot({path:path.join(process.env.SUDA_TEST_ARTIFACTS,width+'-'+mode+'-initial.png')});
+        const requestAttempts = () => page.evaluate(() => window.rosterProbe.attempts);
+        const openAttempts = await requestAttempts(), wire = await fixture('wire-counts');
+        await submitNames(page, mode === 'delayed' ? 'Enter' : 'Space');
+        await expect(panel).toBeVisible(); await expect(status).toHaveText(text);
+        assert.equal(await status.evaluate(node => !!node.closest('#workspace-roster')), true);
+        await expect(page.locator('.member-row')).toHaveCount(0);
+        await expect(page.locator(width <= 760 ? '#workspace-roster-close' : '#members-heading')).toBeFocused();
+        assert.equal(await requestAttempts(), openAttempts, '/names requested an additional roster');
+        assert.deepEqual(await fixture('wire-counts'), wire);
+        if (width <= 760) {
+            await page.keyboard.press('Escape'); await expect(page.locator('#draft')).toBeFocused();
+        }
         await release(page);await expect.poll(()=>page.evaluate(()=>window.SudaRoster.current)).toBe(true);
         await expect(members).toBeVisible();await expect(page.locator('.member-row')).not.toHaveCount(0);
         await expect(page.locator('.workspace-composer #members-status')).toHaveCount(0);
@@ -87,6 +100,14 @@ async function initialCase(browser, width, mode, fixture, records) {
             await bounds(page,width+' '+mode+' stale drawer',records);
             await page.keyboard.press('Escape');await expect(status).toBeVisible();
         }
+        const staleAttempts = await requestAttempts();
+        await submitNames(page, 'Enter');
+        await expect(panel).toBeVisible(); await expect(status).toHaveText('Updating channel members.');
+        await expect(page.locator('.member-row button:enabled')).toHaveCount(0);
+        assert.equal(await requestAttempts(), staleAttempts, '/names refreshed the stale roster');
+        if (width <= 760) {
+            await page.keyboard.press('Escape'); await expect(page.locator('#draft')).toBeFocused();
+        }
         await release(page);await expect.poll(()=>page.evaluate(()=>window.SudaRoster.current)).toBe(true);
         await expect(page.locator('.workspace-composer #members-status')).toHaveCount(0);
         assert.equal(await log.evaluate(n=>n.scrollTop),saved,'Status changes moved history passage');
@@ -97,7 +118,14 @@ async function initialCase(browser, width, mode, fixture, records) {
         } else await page.locator('#workspace-catalog a').filter({hasText:'SavedPeer'}).click();
         await expect(page.locator('#composer')).toHaveAttribute('data-kind','peer');
         await expect(page.locator('#members-status')).toHaveCount(0);await expect(page.locator('#workspace-members-toggle')).toHaveCount(0);
-        await expect(page.locator('#workspace-roster')).toHaveCount(0);assert.deepEqual(errors,[]);
+        await expect(page.locator('#workspace-roster')).toHaveCount(0);
+        const peerAttempts = await requestAttempts();
+        for (const key of ['Enter', 'Space']) {
+            await submitNames(page, key);
+            await expect(page.locator('#send-status')).toHaveText('Members are available in channel conversations.');
+            await expect(page.locator('#draft')).toHaveValue('/names');
+        }
+        assert.equal(await requestAttempts(), peerAttempts); assert.deepEqual(errors,[]);
     } finally {await page.close();}
 }
 const lines=readline.createInterface({input:process.stdin}),input=lines[Symbol.asyncIterator]();

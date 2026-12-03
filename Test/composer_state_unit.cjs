@@ -132,5 +132,51 @@ function fixture(kind = 'channel', saved = null) {
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(pending.ids.get('draft').value, 'newer edit');
   assert.ok(pending.requests.every(r => r.op === 'submission.get'), 'Recovery only looks up saved results');
+  const attempt = {id: 'held-chat', text: 'recoverable chat', revision: 1,
+    server: 'server-1', conversation: '9007199254740999', operation: 'submission.send'};
+  const local = fixture('channel', {draft: '', revision: 1, pending: attempt, lastAttempt: {id: 'previous-attempt'}});
+  const submit = () => local.ids.get('composer').fire('submit');
+  const stored = () => JSON.parse(local.storage.get(local.storageKey));
+  let reveals = 0;
+  local.window.SudaRevealMembers = opener => { assert.equal(opener, local.ids.get('draft')); ++reveals; };
+  for (const state of ['IRC unavailable', 'WSS disconnected']) {
+    if (state === 'IRC unavailable') await local.account('stopped');
+    else await local.event('disconnected');
+    for (const text of ['ordinary chat', '//names']) {
+      await local.draft(text); assert.equal(local.ids.get('send').disabled, true);
+      await submit(); assert.equal(stored().draft, text);
+    }
+    await local.draft('/NaMeS ');
+    assert.equal(local.ids.get('send').disabled, false, state);
+    await submit();
+    assert.equal(stored().draft, '');
+    assert.deepEqual(stored().pending, attempt);
+    assert.deepEqual(stored().lastAttempt, {id: 'previous-attempt'});
+  }
+  assert.equal(reveals, 2);
+  await local.draft('/names Extra'); await submit();
+  assert.equal(stored().draft, '/names Extra');
+  assert.match(local.ids.get('send-status').textContent, /without arguments/);
+  assert.equal(reveals, 2);
+  local.window.SudaRevealMembers = () => { void local.draft('newer edit while focusing the roster'); };
+  await local.draft('/names'); await submit();
+  assert.equal(stored().draft, 'newer edit while focusing the roster');
+  assert.deepEqual(stored().pending, attempt);
+  assert.deepEqual(local.requests, []);
+  await local.event('transport', 'Session expired. Sign in again to continue.');
+  await local.draft('/names');
+  assert.equal(local.ids.get('send').disabled, true);
+  await submit();
+  assert.equal(stored().draft, '/names');
+  assert.deepEqual(stored().pending, attempt);
+  assert.equal(reveals, 2);
+  assert.deepEqual(local.requests, []);
+
+  await peer.event('disconnected'); await peer.draft('/names');
+  assert.equal(peer.ids.get('send').disabled, false);
+  await peer.ids.get('composer').fire('submit');
+  assert.match(peer.ids.get('send-status').textContent, /available in channel conversations/);
+  assert.equal(peer.ids.get('draft').value, '/names');
+  assert.deepEqual(peer.requests, []);
   console.log('PASS: account/conversation agreement, state notices, command gates, generation/epoch retirement, WSS-only outage, draft/pending recovery, DM and rejoin focus');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,5 +1,6 @@
 """Check retained roster refresh, long-drawer focus and nested dismissal in Chrome."""
 import argparse
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,12 @@ from stage3_auth import web_server
 from stage3_browser import seeded_archive
 from stage3_history import prepare
 from stage3_setup import PASSWORD
+
+
+def wire_command(line):
+    if line.startswith('@'):
+        _, _, line = line.partition(' ')
+    return line.lstrip().partition(' ')[0].upper()
 
 
 class LifecycleIrc(SendingIrc):
@@ -33,7 +40,13 @@ class LifecycleIrc(SendingIrc):
             self.send(conn, f':local 366 Collector {channel} :End\r\n'.encode())
 
     def command(self, conn, name, arguments):
-        if name == 'join':
+        if name == 'wire-counts':
+            with self.changed:
+                counts = Counter(wire_command(line) for nick, line in self.frames if nick == 'Collector')
+            return {operation: counts[operation] for operation in ('NAMES', 'PRIVMSG')}
+        if name == 'message':
+            self.send(conn, f':Alpha!test@local PRIVMSG #send :{arguments[0]}\r\n'.encode())
+        elif name == 'join':
             nickname = arguments[0]
             self.members.append(nickname)
             self.send(conn, f':{nickname}!test@local JOIN :#send\r\n'.encode())
@@ -83,8 +96,8 @@ def run(args, root):
                 try:
                     for line in process.stdout:
                         name, *arguments = json.loads(line)
-                        irc.command(conn, name, arguments)
-                        process.stdin.write('null\n')
+                        result = irc.command(conn, name, arguments)
+                        process.stdin.write(json.dumps(result) + '\n')
                         process.stdin.flush()
                     check(process.wait(timeout=10) == 0, 'Drawer lifecycle browser cases failed')
                 finally:
@@ -92,7 +105,7 @@ def run(args, root):
                         process.kill()
     finally:
         irc.close()
-    print('PASS: real retained JOIN refresh, stale actions, long-drawer Tab/Shift+Tab, nested Escape, WHOIS, scope loss and WSS')
+    print('PASS: real retained JOIN refresh, stale actions, long-drawer Tab/Shift+Tab, nested Escape, WHOIS, scope loss, WSS outages, session revocation, /names recovery and covered-log reads')
 
 
 if __name__ == '__main__':
