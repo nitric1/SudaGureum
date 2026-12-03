@@ -155,19 +155,10 @@ async function failures(page) {
     await expect(failed.filter({has: page.locator('.submission-warning')})).toHaveAttribute('data-submission-id', failedId);
     await expect(failed.and(page.locator('[data-send-state="sent"]'))).toHaveCount(1);
     assert.equal((await fixture('writes')).filter(line => line === 'PRIVMSG #send :moderated reply').length, 2);
-    await page.reload(); await expect(send).toBeEnabled();
+    await savedFailureFallback(page, failedId);
+    await expect(send).toBeEnabled();
     await expect(failed).toHaveCount(2);
     await expect(failed.filter({has: page.locator('.submission-warning')})).toHaveAttribute('data-submission-id', failedId);
-    const staticContext = await page.context().browser().newContext({
-        storageState: await page.context().storageState(), ignoreHTTPSErrors: true, javaScriptEnabled: false
-    });
-    try {
-        const staticPage = await staticContext.newPage(); await staticPage.goto(page.url());
-        const archivedFailure = staticPage.locator('tr[data-archive-id][data-submission-id="' + failedId + '"]');
-        await expect(archivedFailure).toHaveCount(1);
-        await expect(archivedFailure.locator('p[data-submission-id="' + failedId + '"]')).toBeVisible();
-        await expect(archivedFailure).toContainText('Channel is moderated');
-    } finally { await staticContext.close(); }
 
     // Lose the WSS result after IRC received it. Conversation delivery is lost with it.
     await draft.fill('interrupted reply');
@@ -221,6 +212,63 @@ async function failures(page) {
     assert.equal(await page.evaluate(() => window.socketProbe.connections.length), connections);
     assert.ok(!(await fixture('writes')).includes('PRIVMSG #send :lost before reaching the server'));
 
+}
+
+async function savedFailureFallback(page, archivedId) {
+    const body = 'stored attempt with no archive <message>';
+    const diagnostic = 'IRC refused before writing & archiving';
+    const attemptId = await fixture('save-refused-attempt', body, diagnostic);
+    const archived = 'tr[data-submission-id="' + archivedId + '"]';
+    const attempt = '#history-attempts tr[data-submission-id="' + attemptId + '"]';
+    const visibleArchive = (view) => view.locator(archived + ':visible');
+    const checkUnenhancedHistory = async view => {
+        await expect(visibleArchive(view)).toHaveCount(1);
+        await expect(visibleArchive(view)).toHaveAttribute('data-archive-id', /^[1-9][0-9]*$/);
+        await expect(visibleArchive(view).locator('p[data-submission-id="' + archivedId + '"]')).toBeVisible();
+        await expect(visibleArchive(view).locator('.submission-detail')).toContainText('Channel is moderated');
+        await expect(view.locator('#history-attempts ' + archived)).toHaveCount(1);
+        await expect(view.locator(attempt)).toHaveCount(1);
+        await expect(view.locator(attempt)).toBeHidden();
+    };
+
+    const staticContext = await page.context().browser().newContext({
+        storageState: await page.context().storageState(), ignoreHTTPSErrors: true, javaScriptEnabled: false
+    });
+    try {
+        const staticPage = await staticContext.newPage(); await staticPage.goto(page.url());
+        await checkUnenhancedHistory(staticPage);
+        const details = staticPage.locator('#saved-send-attempts');
+        const saved = details.locator('li').filter({hasText: body});
+        await expect(saved).toBeHidden();
+        await details.locator('summary').click();
+        await expect(saved).toBeVisible();
+        await expect(saved.locator('pre')).toHaveText(body);
+        await expect(saved.locator('p')).toContainText(diagnostic);
+        await checkUnenhancedHistory(staticPage);
+    } finally { await staticContext.close(); }
+
+    let resume;
+    const hydration = new Promise(resolve => { resume = resolve; });
+    await page.route('**/history.js', async route => { await hydration; await route.continue(); }, {times: 1});
+    try {
+        await page.reload({waitUntil: 'commit'});
+        await readySocket(page, 'account.open');
+        await expect(page.locator('#history-attempts')).toHaveAttribute('hidden', '');
+        await checkUnenhancedHistory(page);
+        await expect(page.locator('#saved-send-attempts')).toHaveCount(0);
+    } finally { resume(); }
+    await expect(page.locator(archived)).toHaveCount(1);
+    await expect(visibleArchive(page).locator('.submission-warning')).toBeVisible();
+    const savedAttempt = page.locator(attempt);
+    await expect(savedAttempt).toHaveCount(1);
+    await expect(savedAttempt).toHaveAttribute('data-send-state', 'failed');
+    await expect(savedAttempt.locator('.submission-warning')).toBeVisible();
+    await expect(savedAttempt.locator('pre')).toHaveText(body);
+    await expect(savedAttempt.locator('.submission-detail')).toContainText(diagnostic);
+    await expect(page.locator('#send')).toBeEnabled();
+    assert.equal(await page.evaluate(() => window.socketProbe.requests.filter(request => request.op === 'account.open').length), 1);
+    await savedAttempt.getByRole('button', {name: 'Use text as draft'}).click();
+    await expect(page.locator('#draft')).toHaveValue(body);
 }
 
 async function localAttemptInExactContext(page) {

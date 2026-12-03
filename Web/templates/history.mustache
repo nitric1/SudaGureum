@@ -83,8 +83,16 @@
     <caption>{{caption}} (up to 100 on initial load)</caption>
     <thead><tr><th>Received (UTC)</th><th>Nickname</th><th>Message</th></tr></thead>
     <tbody>{{#messages}}{{> history_row}}{{/messages}}</tbody>
-    <tbody id="history-attempts">{{#attempts}}<tr data-submission-id="{{submission_id}}"><td></td><td><span class="history-nickname"></span></td><td><pre>{{text}}</pre><p data-submission-id="{{submission_id}}" class="submission-detail" role="status">{{status}}</p></td></tr>{{/attempts}}</tbody>
+    <tbody id="history-attempts" hidden>{{#attempts}}<tr data-submission-id="{{submission_id}}"><td></td><td><span class="history-nickname"></span></td><td><pre>{{text}}</pre><p data-submission-id="{{submission_id}}" class="submission-detail" role="status">{{status}}</p></td></tr>{{/attempts}}</tbody>
   </table>
+{{#has_attempts}}
+  <noscript>
+    <details id="saved-send-attempts">
+      <summary>Saved send attempts</summary>
+      <ul>{{#attempts}}<li><p>{{status}}</p><pre>{{text}}</pre></li>{{/attempts}}</ul>
+    </details>
+  </noscript>
+{{/has_attempts}}
         </div>
         <div class="workspace-composer">
           <button id="new-messages" type="button" hidden>New messages (0)</button>

@@ -273,10 +273,10 @@ function colorNickname(label) {
     document.dispatchEvent(new CustomEvent('sudagureum:channel-controls'));
 
   };
-  document.addEventListener('sudagureum:account', event => {
+  const applyAccount = data => {
     if (stopped) return;
-    selectedServer = event.detail.state.servers.find(server => server.key === form.dataset.server) || null;
-    accountEpoch = event.detail.epoch;
+    selectedServer = data.state.servers.find(server => server.key === form.dataset.server) || null;
+    accountEpoch = data.epoch;
     const connected = selectedServer?.connection.state === 'connected';
     const lostReady = serverReady && !connected;
     serverReady = connected;
@@ -289,7 +289,8 @@ function colorNickname(label) {
       subscribeConversation();
     }
     updateSend();
-  });
+  };
+  document.addEventListener('sudagureum:account', event => applyAccount(event.detail));
   document.addEventListener('sudagureum:conversation-scope', event => {
     if (event.detail.server !== form.dataset.server || event.detail.conversation !== conversation) return;
     expectedSelection = event.detail.generation;
@@ -847,6 +848,8 @@ function colorNickname(label) {
     if (!row.dataset.archiveId && state === 'sent') { row.remove(); continue; }
     registerSubmission(row, {id, state, detail: state === 'failed' ? text.slice('Send failed: '.length) : ''}, detail);
   }
+  // Saved attempts can repeat an archived submission in the server-rendered data.
+  attemptBody.hidden = false;
   refreshEmpty();
   if (following) scrollToEnd();
   const renderGap = gap => {
@@ -970,6 +973,8 @@ function colorNickname(label) {
   });
   const subscribeConversation = () => window.SudaLive.subscribe('conversation', {server: form.dataset.server, conversation}, applyConversation,
     conversationPosition || {server: form.dataset.server, conversation, epoch: 'https', message: cursor, submission: sendRevision, gap: collectionCursor, send: '0'});
+  // The catalog can receive the account snapshot while the history script is still loading.
+  if (window.SudaLive.accountSnapshot) applyAccount(window.SudaLive.accountSnapshot);
   subscribeConversation();
   window.addEventListener('online', () => queueRead());
   const resizedReading = () => {

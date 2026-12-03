@@ -13,7 +13,7 @@ import tempfile
 import time
 import uuid
 
-from fixture_sql import connect_archive, seed_config, seed_gap, seed_logs
+from fixture_sql import connect_archive, seed_config, seed_gap, seed_logs, seed_submission
 from archive_schema import current_archive_schema
 from stage1_integration import check
 from stage1_send import Peer, SendingIrc
@@ -83,6 +83,12 @@ def browser(mode, irc, peer, values, archive, channel, heading_color):
                     result = [line for nick, line in irc.wire_messages() if nick == 'Collector']
                 elif command == 'allow-moderated':
                     irc.allow_moderated = True
+                elif command == 'save-refused-attempt':
+                    result = uuid.uuid4().hex
+                    with closing(connect_archive(archive)) as db:
+                        seed_submission(db, values['user_id'], values['irc_server_name'], values['irc_channel'],
+                                        result, args[0], 2, args[1])
+                        db.commit()
                 elif command == 'irc':
                     from stage2_integration import ping
                     irc.send(irc.collector(), ('\r\n'.join(args) + '\r\n').encode())

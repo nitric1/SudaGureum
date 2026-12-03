@@ -4,7 +4,7 @@
   const subscriptions = new Map(), requests = new Map();
   const compare = (a, b) => a.length - b.length || a.localeCompare(b);
   let socket = null, timer = null, serial = 0, failures = 0, stopped = false, expired = false;
-  let epoch = null, unreadRevision = '0', probe = null, connectionVersion = 0;
+  let epoch = null, accountSnapshot = null, unreadRevision = '0', probe = null, connectionVersion = 0;
   const emit = (name, detail) => document.dispatchEvent(new CustomEvent('sudagureum:' + name, {detail}));
   const status = text => emit('transport', text);
   const cancelRequests = () => {
@@ -12,7 +12,7 @@
     requests.clear();
   };
   const stop = () => {
-    stopped = true; ++connectionVersion; clearTimeout(timer); cancelRequests(); if (probe) probe.abort();
+    stopped = true; accountSnapshot = null; ++connectionVersion; clearTimeout(timer); cancelRequests(); if (probe) probe.abort();
     const old = socket; socket = null; if (old) old.close(1000);
   };
   const failSession = () => { expired = true; stop(); status('Session expired. Sign in again to continue.'); };
@@ -23,6 +23,7 @@
       if (selected.epoch === data.epoch && compare(data.revision, selected.revision || '0') <= 0) return;
       if (epoch !== data.epoch) { epoch = data.epoch; unreadRevision = '0'; }
       selected.apply(data);
+      accountSnapshot = data;
       emit('account', data);
       selected.epoch = data.epoch; selected.revision = data.revision;
     } else {
@@ -40,6 +41,7 @@
     const id = String(++serial), params = {...selected.params, generation: selected.generation};
     if (kind === 'conversation' && selected.position) params.position = selected.position;
     if (kind === 'conversation') emit('conversation-scope', params);
+    else if (kind === 'account') accountSnapshot = null;
     requests.set(id, kind); socket.send(JSON.stringify({type: 'request', id, op: kind + '.open', params}));
   };
   const reconnect = () => {
@@ -82,7 +84,7 @@
     };
     current.onclose = async () => {
       if (socket !== current || stopped) return;
-      socket = null; cancelRequests(); status('Live updates paused. Reconnecting…');
+      socket = null; accountSnapshot = null; cancelRequests(); status('Live updates paused. Reconnecting…');
       emit('disconnected', null);
       // Browsers hide an upgrade's HTTP status. Probe only after a failed transport, never while idle.
       const controller = new AbortController(); probe = controller;
@@ -114,6 +116,7 @@
       else if (!socket && !stopped) { clearTimeout(timer); timer = setTimeout(reconnect, 0); }
     },
     get epoch() { return epoch; },
+    get accountSnapshot() { return accountSnapshot; },
     get unreadRevision() { return unreadRevision; },
     acceptUnread(revision) {
       if (compare(revision, unreadRevision) < 0) return false;
