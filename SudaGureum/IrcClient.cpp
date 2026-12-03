@@ -228,6 +228,7 @@ namespace SudaGureum
 
         std::string noticeSelfUserhost_, noticeFallbackUserhost_;
         bool conservativeNoticeReceipts_ = false, noticeServicesSaturated_ = false;
+        uint64_t noticeSequence_ = 0;
         std::string expectedAccount_, welcomeServer_;
         Whois whois_;
         asio::steady_timer whoisTimer_;
@@ -305,6 +306,20 @@ namespace SudaGureum
 
     struct IrcClient::PendingWrite
     {
+        struct NoticeWrite
+        {
+            explicit NoticeWrite(asio::io_context &ioc) : timer_(ioc) {}
+            asio::steady_timer timer_;
+            Whois::Clock::time_point deadline_;
+            IrcMessage command_;
+            std::function<bool()> authorized_;
+            std::function<std::optional<int64_t>(const std::string &)> resolveChannel_;
+            std::function<void(NoticeWriteResult)> completed_;
+            std::optional<int64_t> channel_;
+            uint64_t membership_ = 0, mappingGeneration_ = 0;
+            std::string caseMapping_;
+        };
+        std::optional<NoticeWrite> notice_;
         bool noticeFeedbackAmbiguous_ = false;
         std::string line_;
         bool startup_ = false;
@@ -1552,6 +1567,139 @@ namespace SudaGureum
             args.caseMapping_ == caseMapping() && validPeerTarget(args.peer_);
     }
 
+    void IrcClient::submitNotice(std::string target, std::string text, std::string attempt, Whois::Clock::time_point deadline,
+        std::function<bool()> authorized, std::function<std::optional<int64_t>(const std::string &)> resolveChannel,
+        std::function<void(NoticeWriteResult)> completed)
+    {
+        if(!attempt_ || closed_ || quitReady_ || attempt_->writeFailed_ || attempt_->echoScope_ != attempt ||
+            connectionInfo().state_ != ConnectionInfo::Connected)
+        {
+            completed({NoticeOutcome::Rejected, "unavailable"});
+            return;
+        }
+        const auto channel = validNoticeChannel(target);
+        auto command = IrcMessage("NOTICE", {target, std::move(text)});
+        auto line = encodeMessage(command) + "\r\n";
+        command.prefix_ = nickname_;
+        if((!channel && !validPeerTarget(target)) || !validNoticeText(command.params_[1]) ||
+            protectedNotice(command, target) || line.size() > 512)
+        {
+            completed({NoticeOutcome::Rejected, "invalid_content"});
+            return;
+        }
+
+        auto message = std::make_shared<PendingWrite>();
+        message->line_ = std::move(line); message->attempt_ = attempt_; message->target_ = std::move(target);
+        auto &notice = message->notice_.emplace(ioc_);
+        notice.command_ = std::move(command); notice.authorized_ = std::move(authorized);
+        notice.resolveChannel_ = std::move(resolveChannel);
+        notice.mappingGeneration_ = mappingGeneration_;
+        try
+        {
+            if(!notice.authorized_() || Whois::Clock::now() >= deadline)
+            {
+                completed({NoticeOutcome::Rejected, "stale_scope"});
+                return;
+            }
+            if(channel)
+            {
+                notice.channel_ = notice.resolveChannel_(message->target_);
+                notice.membership_ = noticeMembership(message->target_);
+                if(!notice.channel_ || *notice.channel_ <= 0 || !notice.membership_)
+                {
+                    completed({NoticeOutcome::Rejected, "notice_destination_unavailable"});
+                    return;
+                }
+            }
+        }
+        catch(const std::exception &)
+        {
+            completed({NoticeOutcome::Rejected, "unavailable"});
+            return;
+        }
+        constexpr size_t maxPendingNotices = 16;
+        {
+            std::lock_guard<std::mutex> lock(bufferWriteLock_);
+            const auto queued = std::ranges::count_if(bufferToWrite_, [](const auto &item) { return bool(item->notice_); });
+            const auto active = activeWrite_ && activeWrite_->notice_ ? 1 : 0;
+            if(static_cast<size_t>(queued + active) < maxPendingNotices)
+            {
+                notice.completed_ = std::move(completed);
+                bufferToWrite_.push_back(message);
+            }
+        }
+        if(!notice.completed_) { completed({NoticeOutcome::Rejected, "notice_busy"}); return; }
+        notice.deadline_ = deadline;
+        notice.timer_.expires_at(deadline);
+        notice.timer_.async_wait([self = weak_from_this(), queued = std::weak_ptr<PendingWrite>(message)](const auto &ec)
+        {
+            if(ec) return;
+            const auto client = self.lock();
+            const auto write = queued.lock();
+            if(!client || !write) return;
+            {
+                std::lock_guard<std::mutex> lock(client->bufferWriteLock_);
+                const auto found = std::ranges::find(client->bufferToWrite_, write);
+                if(found == client->bufferToWrite_.end()) return;
+                client->bufferToWrite_.erase(found);
+            }
+            client->completeNotice(*write, NoticeOutcome::Rejected, "notice_expired");
+        });
+        write();
+    }
+
+    uint64_t IrcClient::noticeMembership(const std::string &target) const
+    {
+        uint64_t membership = 0;
+        for(const auto &[channel, state] : channels_)
+        {
+            if(!sameChannel(channel, target)) continue;
+            if(membership) return 0;
+            membership = state.topicMembership_;
+        }
+        if(std::ranges::any_of(departingChannels_, [&](const auto &name) { return sameChannel(name, target); })) return 0;
+        return membership;
+    }
+
+    const char *IrcClient::prepareNotice(PendingWrite &message)
+    {
+        auto &notice = *message.notice_;
+        if(Whois::Clock::now() >= notice.deadline_) return "notice_expired";
+        if(message.attempt_ != attempt_ || !attempt_->registered_ || quitReady_ ||
+            connectionInfo().state_ != ConnectionInfo::Connected || notice.mappingGeneration_ != mappingGeneration_)
+            return "stale_scope";
+        try
+        {
+            notice.command_.prefix_ = nickname_;
+            if(notice.channel_ && (!validNoticeChannel(message.target_) ||
+                noticeMembership(message.target_) != notice.membership_ ||
+                notice.resolveChannel_(message.target_) != notice.channel_)) return "stale_scope";
+            if((!notice.channel_ && !validPeerTarget(message.target_)) || protectedNotice(notice.command_, message.target_))
+                return "invalid_content";
+            if(!notice.authorized_()) return "stale_scope";
+        }
+        catch(const std::exception &) { return "unavailable"; }
+        if(Whois::Clock::now() >= notice.deadline_) return "notice_expired";
+
+        auto &sequence = attempt_->noticeSequence_;
+        if((attempt_->labelsEnabled_ && sequence == std::numeric_limits<uint64_t>::max()) ||
+            !reserveNoticeDispatch(message.target_, false)) return "notice_busy";
+        notice.caseMapping_ = caseMapping();
+        if(attempt_->labelsEnabled_)
+            message.line_ = "@label=notice-" + compactHex(attempt_->echoScope_) + "-" + std::to_string(++sequence) + " " + message.line_;
+        return nullptr;
+    }
+
+    void IrcClient::completeNotice(PendingWrite &message, NoticeOutcome outcome, const char *error)
+    {
+        auto &notice = *message.notice_;
+        notice.timer_.cancel();
+        auto completed = std::move(notice.completed_);
+        if(completed)
+            completed({outcome, error, std::move(message.nickname_), std::move(message.target_),
+                std::move(notice.caseMapping_), notice.channel_});
+    }
+
     bool IrcClient::reserveNoticeDispatch(const std::string &wireTarget, bool startup)
     {
         const auto mapping = caseMapping();
@@ -1604,10 +1752,24 @@ namespace SudaGureum
 
     bool IrcClient::noticeFeedback(const IrcMessage &message, const std::string &label)
     {
+        const auto &command = message.command_;
+        const bool labeledResponse = boost::iequals(command, "NOTICE") || command == "ACK" ||
+            command == "FAIL" || command == "WARN" || command == "NOTE" || command == "716" ||
+            (command.size() == 3 && command[0] >= '4' && command[0] <= '5');
+        if(labeledResponse && !label.empty() && attempt_->noticeSequence_)
+        {
+            const auto prefix = "notice-" + compactHex(attempt_->echoScope_) + "-";
+            if(label.starts_with(prefix))
+            {
+                uint64_t sequence = 0;
+                const auto parsed = std::from_chars(label.data() + prefix.size(), label.data() + label.size(), sequence);
+                if(parsed.ec == std::errc{} && parsed.ptr == label.data() + label.size() &&
+                    sequence && sequence <= attempt_->noticeSequence_) return true;
+            }
+        }
         if(boost::iequals(message.command_, "FAIL") && !message.params_.empty() && boost::iequals(message.params_.front(), "NOTICE"))
             return true;
         if(!label.empty()) return false;
-        const auto &command = message.command_;
         if(command != "401" && command != "403" && command != "404" && command != "407" &&
             command != "413" && command != "414" && command != "415" && command != "442" &&
             command != "716") return false;
@@ -1967,7 +2129,16 @@ namespace SudaGureum
 
         while(message)
         {
-            if(message->control_)
+            if(message->notice_)
+            {
+                if(const auto error = prepareNotice(*message)) completeNotice(*message, NoticeOutcome::Rejected, error);
+                else
+                {
+                    message->notice_->timer_.cancel();
+                    break;
+                }
+            }
+            else if(message->control_)
             {
                 if(attempt->control_ != message->control_) {} // Retired before reaching the wire.
                 else if(!validControlScope(message->control_)) finishControl("stale");
@@ -2122,11 +2293,15 @@ namespace SudaGureum
         }
         if(activeWrite_ && activeWrite_->callback_)
             activeWrite_->callback_(WriteOutcome::Unknown, activeWrite_->nickname_, "Send outcome unknown");
+        if(activeWrite_ && activeWrite_->notice_) completeNotice(*activeWrite_, NoticeOutcome::Unconfirmed);
         activeWrite_.reset();
         {
             std::lock_guard<std::mutex> lock(bufferWriteLock_);
             for(auto &write : bufferToWrite_)
+            {
+                if(write->notice_) completeNotice(*write, NoticeOutcome::Rejected, "unavailable");
                 if(write->callback_) write->callback_(WriteOutcome::Failed, {}, "Connection closed before sending.");
+            }
             bufferToWrite_.clear();
         }
         cancelJoinRequests();
@@ -2226,6 +2401,8 @@ namespace SudaGureum
 
         auto message = std::move(activeWrite_);
         const bool complete = !ec && message && bytesTransferred == message->line_.size();
+        if(message && message->notice_)
+            completeNotice(*message, complete ? NoticeOutcome::Written : NoticeOutcome::Unconfirmed);
         if(message && message->callback_)
         {
             message->callback_(complete ? WriteOutcome::Written : WriteOutcome::Unknown,

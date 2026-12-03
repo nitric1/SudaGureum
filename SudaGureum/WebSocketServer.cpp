@@ -272,6 +272,12 @@ namespace SudaGureum
             catch(const std::exception &) { error(request, "unavailable"); }
             return;
         }
+        if(request.valid_ && request.operation_ == "irc.notice")
+        {
+            try { noticeRequest(request); }
+            catch(const std::exception &) { error(request, "unavailable"); }
+            return;
+        }
         if(request.valid_ && (request.operation_ == "irc.nick" || request.operation_ == "irc.away" || request.operation_ == "channel.topic" ||
             request.operation_ == "channel.role" || request.operation_ == "channel.invite" || request.operation_ == "channel.kick"))
         {
@@ -850,6 +856,58 @@ namespace SudaGureum
                 self->result(delivery->request_, {buffer.GetString(), buffer.GetSize()}, std::nullopt, {}, {}, delivery);
             });
         }, member);
+    }
+
+    void WebSocketConnection::noticeRequest(const SudaGureumRequest &request)
+    {
+        const auto deadline = Whois::Clock::now() + std::chrono::seconds(8);
+        rapidjson::Document envelope;
+        if(request.parameters_.empty() || envelope.Parse<rapidjson::kParseIterativeFlag |
+            rapidjson::kParseValidateEncodingFlag>(request.parameters_.c_str()).HasParseError())
+        { error(request, "invalid_request"); return; }
+        const auto &params = envelope["params"];
+        std::set<std::string> fields;
+        for(auto member = params.MemberBegin(); member != params.MemberEnd(); ++member)
+            if(!fields.emplace(member->name.GetString(), member->name.GetStringLength()).second || !member->value.IsString())
+            { error(request, "invalid_request"); return; }
+        if(fields != std::set<std::string>{"server", "conversation", "generation", "target", "text"})
+        { error(request, "invalid_request"); return; }
+        int64_t source = 0;
+        if(!counter(params["conversation"], source) || source <= 0) { error(request, "invalid_request"); return; }
+        auto value = [&](const char *key) { return std::string(params[key].GetString(), params[key].GetStringLength()); };
+        if(!conversationObserver_ || source != conversationId_ || value("server") != server_ || value("generation") != generation_)
+        { error(request, "stale_scope"); return; }
+        const auto session = session_;
+        const auto selected = selectionCurrent_;
+        const std::weak_ptr<WebSocketConnection> weak = shared_from_this();
+        auto response = request;
+        response.parameters_.clear();
+        user_->sendNotice(server_, source, value("target"), value("text"), deadline, [session, selected]
+        {
+            const auto owner = UserSessions::instance().get(session.sessionKey_);
+            return *selected && owner && owner->userId_ == session.userId_;
+        }, [weak, response = std::move(response)](IrcClient::NoticeOutcome outcome, const char *failure,
+            std::optional<int64_t> destination, std::optional<int64_t> message)
+        {
+            if(auto self = weak.lock()) asio::post(self->strand_, [self, response, outcome, failure, destination, message]
+            {
+                if(!self->validSession() || self->closing_) return;
+                if(outcome == IrcClient::NoticeOutcome::Rejected)
+                {
+                    self->error(response, failure);
+                    return;
+                }
+                rapidjson::StringBuffer buffer;
+                rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+                json.StartObject();
+                json.Key("state"); json.String(outcome == IrcClient::NoticeOutcome::Written ? "written" : "unconfirmed");
+                json.Key("history_saved"); json.Bool(message.has_value());
+                json.Key("destination"); if(destination) json.String(std::to_string(*destination)); else json.Null();
+                json.Key("message"); if(message) json.String(std::to_string(*message)); else json.Null();
+                json.EndObject();
+                self->result(response, {buffer.GetString(), buffer.GetSize()});
+            });
+        });
     }
 
     void WebSocketConnection::submissionRequest(const SudaGureumRequest &request)

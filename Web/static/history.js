@@ -171,6 +171,8 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   // Only fresh, matching views of both streams permit dispatch.
   const selectedReady = () => !!selection && serverReady && accountEpoch === conversationEpoch && !retiredChannelJoin;
   const messageReady = () => selectedReady() && available;
+  let noticePosting = false;
+  const noticeReady = () => !!selection && serverReady && accountEpoch === conversationEpoch;
   const channelReady = () => selectedReady() && channelControlJoin;
   const joinTypes = () => serverReady ? selectedServer?.connection?.channel_types : null;
   const isJoinCommand = text => /^\/join(?=[\x00-\x20\s\p{White_Space}]|$)/iu.test(text);
@@ -293,6 +295,16 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
       if (names.length !== 1 || !validNick(names[0])) throw new Error('Enter one valid destination nickname.');
       return {operation: 'peer.query', nickname: names[0]};
     }
+    if (command === 'notice') {
+      const parts = /^ *([^ ]+) ([\s\S]+)$/.exec(argument);
+      const types = joinTypes() ?? '#&+!';
+      const channelTarget = parts && parts[1].length > 1 && types.includes(parts[1][0]);
+      if (!parts || (!channelTarget && !validNick(parts[1])) || /[\x00-\x20\x7f,\s*?:]/u.test(parts[1]) || /[\0\r\n\x01]/.test(parts[2]) ||
+          /[\uD800-\uDFFF]/u.test(parts[1] + parts[2]) ||
+          new TextEncoder().encode('NOTICE ' + parts[1] + ' :' + parts[2] + '\r\n').length > 512)
+        throw new Error('Enter /notice Nick text or /notice #channel text within the IRC byte limit.');
+      return {operation: 'irc.notice', target: parts[1], text: parts[2]};
+    }
     if (command === 'msg') {
       const parts = /^ *([^ ]+) ([\s\S]+)$/.exec(argument);
       if (!parts || !validNick(parts[1]) || !validSend(parts[2], false, parts[1]))
@@ -375,7 +387,8 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     const control = /^\/(?:nick|away|query|msg)(?: |$)/i.test(draft.value);
     const localTopic = /^\/topic *$/i.test(draft.value), channelControl = /^\/(?:topic|mode|invite|kick)(?: |$)/i.test(draft.value);
     const partCommand = /^\/part(?: |$)/i.test(draft.value);
-    const ready = isWhoisCommand(draft.value) || (isJoinCommand(draft.value) ? typeof joinTypes() === 'string' : !pending && (partCommand ||
+    const noticeCommand = /^\/notice(?: |$)/i.test(draft.value);
+    const ready = noticeCommand ? !pending && !noticePosting && noticeReady() : isWhoisCommand(draft.value) || (isJoinCommand(draft.value) ? typeof joinTypes() === 'string' : !pending && (partCommand ||
       (localTopic ? kind === 'channel' : channelControl ? channelReady() : control ? selectedReady() : messageReady())));
     send.disabled = stopped || (!matchLocalCommand(draft.value) && (controlPosting || joinPosting || !ready));
     const peerOpen = document.getElementById('peer-open');
@@ -440,6 +453,8 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
         if (!hasLeaveMembership(leaveForm?.elements.channel?.value)) return 'No membership to leave in this view.';
         return leaveForm.dataset.membershipRevision ? 'Available for the saved membership.' : 'Refresh the channel before leaving.';
       }
+      if (readiness === 'notice') return noticePosting ? 'Wait for the current notice write.' :
+        noticeReady() ? 'Available here.' : 'Requires a ready IRC connection and live web session.';
       if (readiness === 'topic' && !channelReady()) return 'View the last known topic here. Editing requires a joined channel.';
       if (!selectedReady()) return 'Requires a ready IRC connection and live web session.';
       if (readiness === 'send' && !messageReady()) return 'Sending is unavailable in this conversation.';
@@ -1028,6 +1043,40 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
           'Channel command unconfirmed. Keep your draft; it will not be replayed.'));
       } catch (error) { if (!stopped) show(error.message); }
       finally { save(); updateSend(); }
+      return;
+    }
+    if (parsed.operation === 'irc.notice') {
+      if (noticePosting || !noticeReady()) return;
+      const attempt = {text: draft.value, revision, generation: selection};
+      let dispatched = false;
+      noticePosting = true; updateSend(); show('Writing notice…');
+      try {
+        const result = await window.SudaLive.request('irc.notice', {server: form.dataset.server, conversation,
+          generation: attempt.generation, target: parsed.target, text: parsed.text}, () => { dispatched = true; });
+        if (stopped) return;
+        if (selection !== attempt.generation || result.state === 'unconfirmed') {
+          show('Notice outcome unconfirmed. Your draft is ready for an explicit retry.');
+        } else if (!result.history_saved) {
+          show('Notice written to IRC. History could not be saved. Delivery is unconfirmed.');
+        } else {
+          if (revision === attempt.revision && draft.value === attempt.text) draft.value = '';
+          show('Notice written to IRC. Delivery is unconfirmed. ');
+          const link = node('a', 'Open notice history for ' + parsed.target);
+          link.href = '/history?' + new URLSearchParams({conversation: result.destination, message: result.message});
+          feedback.append(link);
+        }
+      } catch (error) {
+        if (!stopped) show(error.code ? ({
+          unknown_operation: 'This service does not support sending notices.',
+          invalid_content: 'The notice target or text was rejected.',
+          notice_destination_unavailable: 'The notice destination requires one joined channel.',
+          notice_busy: 'The IRC notice queue or protection limit is full.',
+          notice_expired: 'The notice expired before it was written.',
+          stale_scope: 'The IRC notice selection changed before dispatch.',
+          unavailable: 'The IRC connection is unavailable.'
+        }[error.code] || 'The notice request was rejected.') : dispatched ?
+          'Notice outcome unconfirmed. Your draft is ready for an explicit retry.' : 'Live connection unavailable.');
+      } finally { noticePosting = false; save(); updateSend(); }
       return;
     }
     if (parsed.operation.startsWith('irc.')) {

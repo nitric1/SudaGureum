@@ -67,6 +67,7 @@ namespace SudaGureum
         void pumpMembers();
         void releaseMembersCursor();
         void openAccount(const SudaGureumRequest &request);
+        void noticeRequest(const SudaGureumRequest &request);
         void submissionRequest(const SudaGureumRequest &request);
         struct ControlDelivery
         {

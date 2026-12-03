@@ -3,6 +3,8 @@
 #include "Archive.h"
 #include "SudaGureum.h"
 #include "User.h"
+#include "Session.h"
+#include "WebSocketServer.h"
 
 // Include the implementation once here so the test accessor can install a controlled transport
 // in the private connection attempt. IrcSend excludes its separate translation unit.
@@ -249,6 +251,243 @@ namespace SudaGureum
             socket->readCallback_ = {};
             client->forceClose();
             std::cout << "PASS: NOTICE service protection preserves legacy startup beyond capacity\n";
+        }
+
+        static void writeNoticeOutcomes(IrcClientPool &pool)
+        {
+            auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 988));
+            auto attempt = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");
+            auto socket = std::make_shared<ControlledSocket>();
+            client->attempt_ = attempt; attempt->socket_ = socket;
+            attempt->registered_ = true; client->closed_ = false; client->connected_ = true; client->nickname_ = "Collector";
+            client->updateConnection(IrcClient::ConnectionInfo::Connected);
+            client->channels_["#send"].topicMembership_ = 1;
+            client->read();
+            bool authorized = true;
+            std::vector<IrcClient::NoticeWriteResult> outcomes;
+            auto resolve = [](const std::string &target) -> std::optional<int64_t>
+                { return target == "#send" ? std::optional<int64_t>(42) : std::nullopt; };
+            auto submit = [&](const std::string &target, std::string text, auto deadline)
+            {
+                client->submitNotice(target, std::move(text), attempt->echoScope_, deadline, [&] { return authorized; },
+                    resolve, [&](auto result) { outcomes.push_back(std::move(result)); });
+            };
+            using Outcome = IrcClient::NoticeOutcome;
+            const auto deadline = Whois::Clock::now() + std::chrono::seconds(8);
+            client->sendMessage(IrcMessage("PING", {"hold"}));
+            submit("#send", "stale selection", deadline);
+            authorized = false; socket->complete();
+            check(outcomes.size() == 1 && outcomes.back().outcome_ == Outcome::Rejected && socket->writes_ == 1,
+                "NOTICE with stale source selection was dispatched");
+            authorized = true;
+            client->sendMessage(IrcMessage("PING", {"hold-membership"}));
+            submit("#send", "stale membership", deadline);
+            ++client->channels_["#send"].topicMembership_;
+            socket->complete();
+            check(outcomes.size() == 2 && outcomes.back().outcome_ == Outcome::Rejected && socket->writes_ == 2,
+                "NOTICE with stale membership was dispatched");
+
+            client->sendMessage(IrcMessage("PING", {"hold-deadline"}));
+            submit("#send", "expired", deadline);
+            const auto queued = client->bufferToWrite_.front();
+            queued->notice_->deadline_ = Whois::Clock::now();
+            socket->complete();
+            check(outcomes.size() == 3 && outcomes.back().outcome_ == Outcome::Rejected &&
+                std::string_view(outcomes.back().error_) == "notice_expired" && socket->writes_ == 3,
+                "Expired NOTICE was dispatched");
+
+            std::vector<std::string> incoming;
+            client->onNotice += [&](const auto &receipt) { incoming.push_back(receipt.text_); };
+            attempt->labelsEnabled_ = true;
+            submit("#send", "same", deadline);
+            check(socket->write_.starts_with("@label=notice-") && socket->write_.ends_with(" NOTICE #send :same\r\n"),
+                "Notice did not get a distinct negotiated label and one wire line");
+            const auto label = socket->write_.substr(0, socket->write_.find(' '));
+            socket->receive(label + " :Collector!u@h NOTICE #send :same\r\n"
+                ":Collector!u@h NOTICE #send :same\r\n"
+                ":Other!p@local NOTICE #send :same\r\n");
+            check(outcomes.size() == 3 && incoming == std::vector<std::string>{"same"}, "Early echo affected NOTICE results");
+            socket->complete();
+            check(outcomes.size() == 4 && outcomes.back().outcome_ == Outcome::Written && outcomes.back().channel_ == 42,
+                "Complete NOTICE did not settle exactly once");
+            socket->receive(label + " :local 403 Collector #send :notice error\r\n"
+                ":Collector!u@h NOTICE #send :same\r\n");
+            check(outcomes.size() == 4 && incoming.size() == 1, "Late NOTICE evidence changed the outcome or echoed");
+            submit("Peer", "second", deadline);
+            socket->complete({}, true);
+            check(outcomes.size() == 5 && outcomes.back().outcome_ == Outcome::Unconfirmed && !client->attempt_,
+                "Short NOTICE write did not settle once as unconfirmed");
+            socket->readCallback_ = {};
+
+            auto closed = std::shared_ptr<IrcClient>(new IrcClient(pool, 987));
+            attempt = std::make_shared<IrcClient::Attempt>(closed->ioc_, nullptr, "localhost");
+            socket = std::make_shared<ControlledSocket>();
+            closed->attempt_ = attempt; attempt->socket_ = socket;
+            attempt->registered_ = true; closed->closed_ = false; closed->nickname_ = "Collector";
+            closed->updateConnection(IrcClient::ConnectionInfo::Connected);
+            for(int i = 0; i < 2; ++i)
+                closed->submitNotice("Peer", "close", attempt->echoScope_, deadline, [] { return true; }, resolve,
+                    [&](auto result) { outcomes.push_back(std::move(result)); });
+            closed->forceClose();
+            socket->complete(std::make_error_code(std::errc::connection_reset));
+            check(outcomes.size() == 7 && outcomes[5].outcome_ == Outcome::Unconfirmed &&
+                outcomes[6].outcome_ == Outcome::Rejected && socket->writes_ == 1,
+                "Connection loss did not distinguish active and queued notices");
+            std::cout << "PASS: NOTICE pre-wire cancellation, early/labeled echoes, full/short writes and connection loss\n";
+        }
+
+        static void noticeBackpressure(IrcClientPool &pool)
+        {
+            auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 986));
+            auto attempt = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");
+            auto socket = std::make_shared<ControlledSocket>();
+            client->attempt_ = attempt; attempt->socket_ = socket;
+            attempt->registered_ = true; client->closed_ = false; client->nickname_ = "Collector";
+            client->updateConnection(IrcClient::ConnectionInfo::Connected);
+            using Outcome = IrcClient::NoticeOutcome;
+            std::optional<IrcClient::NoticeWriteResult> result;
+            const auto deadline = Whois::Clock::now() + std::chrono::seconds(8);
+            auto submit = [&](std::string target)
+            {
+                result.reset();
+                client->submitNotice(std::move(target), "bounded", attempt->echoScope_, deadline, [] { return true; }, {},
+                    [&](auto received) { result = std::move(received); });
+            };
+            for(int i = 0; i < 64; ++i)
+            {
+                submit("Peer" + std::to_string(i));
+                socket->complete();
+                check(result && result->outcome_ == Outcome::Written, "Trackable target was refused");
+            }
+            submit("Overflow");
+            check(socket->writes_ == 64 && result && result->outcome_ == Outcome::Rejected &&
+                std::string_view(result->error_) == "notice_busy", "Target overflow reached IRC");
+            for(int i = 1; i < 32; ++i)
+            {
+                client->procMessage(IrcMessage(client->nickname_ + "!u@h", "NICK", {"Alias" + std::to_string(i)}));
+                submit("Peer0");
+                socket->complete();
+            }
+            client->procMessage(IrcMessage(client->nickname_ + "!u@h", "NICK", {"AliasOverflow"}));
+            submit("Peer0");
+            check(socket->writes_ == 95 && result && result->outcome_ == Outcome::Rejected &&
+                std::string_view(result->error_) == "notice_busy", "Alias overflow reached IRC");
+            client->forceClose();
+            std::cout << "PASS: interactive NOTICE preserves attempt alias and destination capacity\n";
+        }
+
+        static std::pair<std::shared_ptr<IrcClient>, std::shared_ptr<ControlledSocket>> noticeTransport(IrcClientPool &pool)
+        {
+            auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 984));
+            auto socket = std::make_shared<ControlledSocket>();
+            client->attempt_ = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");
+            client->attempt_->socket_ = socket;
+            client->attempt_->registered_ = true; client->attempt_->labelsEnabled_ = true;
+            client->closed_ = false; client->connected_ = true; client->nickname_ = "Collector";
+            client->channels_["#trace["].topicMembership_ = 1;
+            client->updateConnection(IrcClient::ConnectionInfo::Connected);
+            client->read();
+            return {client, socket};
+        }
+
+        static size_t pollNoticeWorker(IrcClient &client)
+        {
+            client.ioc_.restart();
+            return client.ioc_.poll();
+        }
+
+        class NoticeFeedbackLog final : public spdlog::sinks::base_sink<std::mutex>
+        {
+        public:
+            bool leaked_ = false;
+
+        private:
+            void sink_it_(const spdlog::details::log_msg &message) override
+            {
+                const std::string_view text(message.payload.data(), message.payload.size());
+                leaked_ |= text.find("private-notice-feedback-716") != text.npos;
+            }
+            void flush_() override {}
+        };
+
+        static void interleaveNoticeReplies(IrcClient &client, ControlledSocket &socket, const std::string &noticeLabel)
+        {
+            socket.receive(":local 005 Collector CASEMAPPING=ascii :supported\r\n");
+            auto &channel = client.channels_.at("#trace[");
+            channel.rosterState_ = "ready";
+            IrcClient::Participant peer("Peer{");
+            peer.token_ = "member";
+            channel.participants_.emplace(client.nicknameKey("Peer{"), std::move(peer));
+            const auto attempt = client.attempt_;
+            auto member = std::make_shared<IrcClient::WhoisScope>();
+            member->channel_ = "#trace["; member->attempt_ = attempt->echoScope_;
+            member->nickname_ = "Peer{"; member->memberToken_ = "member";
+            member->membership_ = 1; member->mappingGeneration_ = client.mappingGeneration_;
+            member->accepted_ = Whois::Clock::now(); member->valid_ = [] { return true; };
+            std::optional<Whois::Result> whois;
+            client.requestWhois(member, [&](auto data) { whois = std::move(data); });
+            check(socket.write_.ends_with(" WHOIS Peer{\r\n"), "Same-target WHOIS did not dispatch");
+            const auto whoisLabel = socket.write_.substr(0, socket.write_.find(' '));
+            socket.complete();
+
+            auto invite = std::make_shared<IrcClient::ControlScope>();
+            invite->command_ = "INVITE"; invite->argument_ = "Peer{"; invite->channel_ = "#trace[";
+            invite->attempt_ = attempt->echoScope_; invite->membership_ = 1;
+            invite->accepted_ = Whois::Clock::now(); invite->valid_ = [] { return true; };
+            std::string invitation;
+            client.requestControl(invite, [&](std::string result) { invitation = std::move(result); });
+            check(socket.write_.ends_with(" INVITE Peer{ #trace[\r\n"), "Same-target INVITE did not dispatch");
+            const auto inviteLabel = socket.write_.substr(0, socket.write_.find(' '));
+            socket.complete();
+
+            std::vector<IrcClient::WriteOutcome> chat;
+            client.submitChannelMessage("#trace[", "ordinary chat",
+                [](const auto &, auto, const auto &) { return true; },
+                [&](auto outcome, const auto &, const auto &) { chat.push_back(outcome); });
+            pollNoticeWorker(client);
+            check(socket.write_.ends_with(" PRIVMSG #trace[ :ordinary chat\r\n"), "Same-target chat did not dispatch");
+            const auto chatLabel = socket.write_.substr(0, socket.write_.find(' '));
+            socket.complete();
+            check(socket.write_.starts_with("PING :"), "Missing chat barrier");
+            socket.complete();
+
+            client.join("#trace{");
+            check(socket.write_ == "JOIN :#trace{\r\n", "Mapping-equivalent independent JOIN did not dispatch");
+            socket.complete();
+            size_t refusals = 0, receivedFeedback = 0;
+            const boost::signals2::scoped_connection refusal(client.onJoinRefusal.connect([&](const auto &) { ++refusals; }));
+            const boost::signals2::scoped_connection feedback(client.onServerMessage.connect([&](const auto &) { ++receivedFeedback; }));
+            const auto log = std::make_shared<NoticeFeedbackLog>();
+            Log::instance().sinks().push_back(log);
+            socket.receive(noticeLabel + " :local 716 Collector Peer{ :private-notice-feedback-716\r\n"
+                ":local 401 Collector Peer{ :delayed peer feedback\r\n"
+                ":local 404 Collector #trace{ :delayed channel feedback\r\n"
+                ":local 403 Collector #trace{ :delayed join feedback\r\n");
+            std::erase(Log::instance().sinks(), log);
+            check(!whois && invitation.empty() && refusals == 0 && receivedFeedback == 0 && !log->leaked_ &&
+                chat == std::vector{IrcClient::WriteOutcome::Written},
+                "Shared NOTICE feedback reached another IRC request or diagnostics");
+            socket.receive(whoisLabel + " :local 311 Collector Peer{ user host * :Full Name\r\n" +
+                whoisLabel + " :local 318 Collector Peer{ :end\r\n" +
+                inviteLabel + " :local 341 Collector Peer{ #trace[\r\n");
+            check(whois && whois->error_.empty() && whois->nickname_ == "Peer{" && invitation == "confirmed",
+                "Verified WHOIS or INVITE evidence could not finish its own request");
+            size_t joined = 0, left = 0;
+            const boost::signals2::scoped_connection join(client.onJoinChannel.connect([&](const auto &) { ++joined; }));
+            const boost::signals2::scoped_connection part(client.onPartChannel.connect([&](const auto &) { ++left; }));
+            socket.receive(":Collector!test@local JOIN :#trace{\r\n");
+            check(joined == 1, "Protected JOIN did not honor observed self JOIN");
+            if(socket.writeCallback_) socket.complete(); // Automatic roster request.
+            check(client.part("#trace[", "leaving"), "Same-target PART did not enter the IRC write queue");
+            socket.complete();
+            socket.receive(":local 442 Collector #trace[ :delayed ambiguous feedback\r\n");
+            check(left == 0 && chat.size() == 1, "Delayed NOTICE feedback finished PART or chat");
+            socket.receive(chatLabel + " :local ACK\r\n");
+            check(chat == std::vector{IrcClient::WriteOutcome::Written, IrcClient::WriteOutcome::Sent} && left == 0,
+                "Verified chat ACK did not finish only that write");
+            socket.receive(":Collector!test@local PART #trace[ :confirmed\r\n");
+            check(left == 1, "Protected PART did not honor observed self PART");
+
         }
 
         static void queuedControl(IrcClientPool &pool)
@@ -637,6 +876,8 @@ namespace SudaGureum
             startupNoticeProtection(pool);
             startupNoticeAttribution(pool);
             startupNoticeServiceCapacity(pool);
+            writeNoticeOutcomes(pool);
+            noticeBackpressure(pool);
             queuedControl(pool);
             controlBarrier(pool);
             controlAttribution(pool);
@@ -940,6 +1181,140 @@ namespace SudaGureum
             return 0;
         }
     };
+
+    struct WebSocketConnectionTestAccess
+    {
+        class NoticeResponseSocket final : public BufferedWriterSocketBase
+        {
+        public:
+            explicit NoticeResponseSocket(asio::any_io_executor executor) : executor_(std::move(executor)) {}
+            asio::any_io_executor executor_;
+            std::vector<std::vector<uint8_t>> frames_;
+
+            void asyncHandshakeAsServer(std::function<void(const std::error_code &)>) override
+            { throw std::logic_error("Unexpected WebSocket handshake in the controlled fixture"); }
+            void asyncConnect(asio::ip::tcp::resolver::results_type,
+                std::function<void(const std::error_code &, asio::ip::tcp::endpoint)>) override
+            { throw std::logic_error("Unexpected network connect in the controlled fixture"); }
+            void asyncReadSome(const asio::mutable_buffer &, std::function<void(const std::error_code &, size_t)>) override {}
+            void asyncWrite(const asio::const_buffer &, std::function<void(const std::error_code &, size_t)>) override
+            { throw std::logic_error("Unexpected raw WebSocket write in the controlled fixture"); }
+            void asyncWrite(const asio::mutable_buffer &, std::function<void(const std::error_code &, size_t)>) override
+            { throw std::logic_error("Unexpected raw WebSocket write in the controlled fixture"); }
+            void asyncWrite(std::vector<uint8_t> data, std::function<void(const std::error_code &, size_t)> done) override
+            {
+                const auto size = data.size();
+                frames_.push_back(std::move(data));
+                asio::post(executor_, [done = std::move(done), size] { done({}, size); });
+            }
+            std::error_code close() override { return {}; }
+        };
+
+        static rapidjson::Document noticeAnswer(const NoticeResponseSocket &socket, std::string_view id)
+        {
+            rapidjson::Document found;
+            for(const auto &frame : socket.frames_)
+            {
+                const size_t header = frame[1] == 126 ? 4 : frame[1] == 127 ? 10 : 2;
+                rapidjson::Document envelope;
+                envelope.Parse(reinterpret_cast<const char *>(frame.data() + header), frame.size() - header);
+                check(envelope.IsObject(), "Invalid WebSocket result JSON");
+                if(!envelope.HasMember("id") || !envelope["id"].IsString() || envelope["id"].GetString() != id) continue;
+                check(found.IsNull(), "NOTICE emitted more than one correlated result");
+                found.Swap(envelope);
+            }
+            return found;
+        }
+
+        static void noticeResults()
+        {
+            IrcClientPool pool;
+            auto [irc, transport] = IrcClientTestAccess::noticeTransport(pool);
+            UserServerInfo profile;
+            profile.name_ = "notice-fixture"; profile.displayName_ = "Notice fixture";
+            profile.host_ = "127.0.0.1"; profile.port_ = 1; profile.encoding_ = "UTF-8";
+            profile.channels_ = {"#trace["}; profile.nicknames_ = {"Collector"};
+            UserServerInfoSet profiles; profiles.insert(profile);
+            const auto user = std::make_shared<User>("notice-fixture-owner", pool, profiles);
+            const auto saved = user->servers_.begin()->catalog_.channels_.front().id_;
+            user->servers_.modify(user->servers_.begin(), [&](auto &server) {
+                server.ircClient_ = irc; server.desiredConnection_ = true;
+            });
+            user->memberships_[{profile.name_, "#trace["}] = {User::MembershipInfo::Joined, {}};
+            user->collectingChannels_.insert({profile.name_, "#trace["});
+
+            asio::io_context context;
+            auto strand = asio::make_strand(context);
+            const auto session = UserSessions::instance().alloc(user->userId());
+            const auto socket = std::make_shared<NoticeResponseSocket>(strand);
+            const auto web = std::shared_ptr<WebSocketConnection>(new WebSocketConnection(strand, socket, session));
+            web->user_ = user; web->server_ = profile.name_; web->generation_ = "view"; web->conversationId_ = saved;
+            web->conversationObserver_ = user->archive().observe(profile.name_, saved, [] {});
+            web->selectionCurrent_->store(true);
+            const auto flush = [&]
+            {
+                for(int i = 0; i < 12; ++i)
+                {
+                    context.restart();
+                    const auto webWork = context.poll();
+                    if(!IrcClientTestAccess::pollNoticeWorker(*irc) && !webWork) return;
+                }
+                throw std::runtime_error("Controlled IRC and WSS queues did not quiesce");
+            };
+            const auto send = [&](const char *id, const char *target)
+            {
+                SudaGureumRequest request;
+                request.valid_ = true; request.id_ = id; request.operation_ = "irc.notice";
+                request.parameters_ = std::format(
+                    R"({{"params":{{"server":"{}","conversation":"{}","generation":"view","target":"{}","text":"hello"}}}})",
+                    profile.name_, saved, target);
+                asio::post(strand, [web, request] { web->dispatch(request); });
+                flush();
+            };
+            send("peer", "Peer[");
+            check(transport->write_.ends_with(" NOTICE Peer[ :hello\r\n"), "Peer notice failed to reach real dispatch");
+            const auto peerLabel = transport->write_.substr(0, transport->write_.find(' '));
+            transport->complete(); flush();
+            send("channel", "#trace[");
+            check(transport->write_.ends_with(" NOTICE #trace[ :hello\r\n"), "Channel notice failed to reach real dispatch");
+            transport->complete(); flush();
+            IrcClientTestAccess::interleaveNoticeReplies(*irc, *transport, peerLabel);
+
+            send("short-notice", "ShortPeer");
+            check(transport->write_.ends_with(" NOTICE ShortPeer :hello\r\n") &&
+                noticeAnswer(*socket, "short-notice").IsNull(), "WSS settled the notice before IRC completion");
+            const auto writes = transport->writes_;
+            transport->complete({}, true);
+            flush();
+            const auto result = noticeAnswer(*socket, "short-notice");
+            check(result.IsObject() && result.HasMember("data") && std::string_view(result["type"].GetString()) == "result",
+                "Short IRC write lost its WSS result");
+            const auto &data = result["data"];
+            check(data.MemberCount() == 4 && std::string_view(data["state"].GetString()) == "unconfirmed" &&
+                data["history_saved"].IsFalse() && data["destination"].IsNull() && data["message"].IsNull(),
+                "Short IRC write reported the wrong WSS outcome");
+            const auto address = *PeerAddress::from("ShortPeer", "ascii");
+            check(!user->archive().peerConversation(profile.name_, address) && transport->writes_ == writes,
+                "Unconfirmed NOTICE created history or was dispatched again");
+            auto [replacement, replacementSocket] = IrcClientTestAccess::noticeTransport(pool);
+            user->servers_.modify(user->servers_.begin(), [&](auto &server) { server.ircClient_ = replacement; });
+            IrcClientTestAccess::pollNoticeWorker(*replacement);
+            check(replacementSocket->writes_ == 0 && !noticeAnswer(*socket, "short-notice").IsNull(),
+                "A new IRC attempt replayed a NOTICE or changed its result");
+            clientCleanup(web, strand, context, session);
+            transport->readCallback_ = {};
+            replacementSocket->readCallback_ = {};
+            std::cout << "PASS: live WSS adapter returned one unconfirmed result after a short IRC write; no row or replay\n";
+        }
+
+        static void clientCleanup(const std::shared_ptr<WebSocketConnection> &web,
+            const asio::strand<asio::io_context::executor_type> &strand, asio::io_context &context, const UserSession &session)
+        {
+            asio::post(strand, [web] { web->stop(); });
+            context.restart(); context.poll();
+            UserSessions::instance().remove(session.sessionKey_);
+        }
+    };
 }
 
 int NATIVE_MAIN_NAME(int argc, native_char_t **argv)
@@ -951,7 +1326,9 @@ int NATIVE_MAIN_NAME(int argc, native_char_t **argv)
     }
     try
     {
-        return SudaGureum::IrcClientTestAccess::run();
+        const auto result = SudaGureum::IrcClientTestAccess::run();
+        if(!result) SudaGureum::WebSocketConnectionTestAccess::noticeResults();
+        return result;
     }
     catch(const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

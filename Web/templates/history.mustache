@@ -85,6 +85,10 @@
             <h4><code>/msg Nick text</code></h4>
             <p>Send private text to one nickname on the current server. The send and its recovery belong to the destination conversation. Requires a ready IRC connection and live web session.</p>
           </li>
+          <li data-command="notice" data-readiness="notice">
+            <h4><code>/notice Nick text</code> or <code>/notice #channel text</code></h4>
+            <p>Send one notice to an eligible nickname or joined channel on the current server. Requires a ready IRC connection and live web session. History follows the destination. A completed write leaves recipient delivery unconfirmed.</p>
+          </li>
           <li data-command="nick" data-readiness="server">
             <h4><code>/nick NewNick</code></h4>
             <p>Change your nickname on the current server. Requires a ready IRC connection and live web session. The change waits for IRC confirmation.</p>

@@ -264,6 +264,19 @@ namespace SudaGureum
 
         // not channel-specific
         void privmsg(const std::string &target, const std::string &message);
+        enum class NoticeOutcome { Rejected, Written, Unconfirmed };
+        struct NoticeWriteResult
+        {
+            NoticeOutcome outcome_;
+            const char *error_ = nullptr;
+            std::string sender_, target_, caseMapping_;
+            std::optional<int64_t> channel_;
+        };
+        // Runs on the IRC worker. Authorization and saved channel resolution run again at dispatch.
+        void submitNotice(std::string target, std::string text, std::string attempt, Whois::Clock::time_point deadline,
+            std::function<bool()> authorized, std::function<std::optional<int64_t>(const std::string &)> resolveChannel,
+            std::function<void(NoticeWriteResult)> completed);
+
         enum class WriteOutcome { Sent, Failed, Unknown, Written };
         using SubmissionCallback = std::function<void(WriteOutcome, const std::string &, const std::string &)>;
         using SubmissionStartCallback = std::function<bool(const std::string &, int64_t, const std::string &)>;
@@ -353,6 +366,9 @@ namespace SudaGureum
         bool validNoticeChannel(const std::string &target) const;
         bool protectedNotice(const IrcMessage &message, const std::string &otherParty) const;
         void receiveNotice(const IrcMessage &message);
+        uint64_t noticeMembership(const std::string &target) const;
+        const char *prepareNotice(PendingWrite &message);
+        void completeNotice(PendingWrite &message, NoticeOutcome outcome, const char *error = nullptr);
         bool reflectsCredential(const IrcMessage &message, bool privateFieldsOnly = false) const;
         void readyForChannels();
         void writeStartupOrJoin();

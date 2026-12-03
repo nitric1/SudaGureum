@@ -17,7 +17,7 @@ async function fixture(operation) {
   return JSON.parse(next.value);
 }
 
-const commands = ['query', 'msg', 'nick', 'away', 'me', 'topic', 'mode', 'invite', 'kick',
+const commands = ['query', 'msg', 'notice', 'nick', 'away', 'me', 'topic', 'mode', 'invite', 'kick',
   'join', 'part', 'whois', 'names', 'help', '//'];
 
 async function savedDraft(page) {
@@ -84,6 +84,7 @@ async function run() {
     await expect(entry('names')).toContainText('Available here.');
     await expect(entry('join')).toContainText('protected Join or Retry form');
     await expect(entry('kick')).toContainText('explicit confirmation');
+    await expect(entry('notice')).toContainText('Available here.');
     await expect(draft).toHaveValue('');
     await close('button');
     await expect(draft).toBeFocused();
@@ -225,6 +226,9 @@ async function run() {
     const ircOffline = await snapshot();
     await submit('/help WHOIS');
     await expect(entry('whois')).toContainText('Channel conversations only.');
+    await close();
+    await submit('/help notice');
+    await expect(entry('notice')).toContainText('Requires a ready IRC connection and live web session.');
     await close();
     assert.deepEqual(await snapshot(), ircOffline);
 

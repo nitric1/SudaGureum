@@ -178,5 +178,36 @@ function fixture(kind = 'channel', saved = null) {
   assert.match(peer.ids.get('send-status').textContent, /available in channel conversations/);
   assert.equal(peer.ids.get('draft').value, '/names');
   assert.deepEqual(peer.requests, []);
+  const notice = fixture('channel');
+  await notice.scope(); await notice.account(); notice.delivery('archived', false);
+  await notice.draft('/NoTiCe Alice one');
+  assert.equal(notice.ids.get('send').disabled, false, 'NOTICE uses IRC readiness independent of the source channel');
+  const noticeForm = notice.ids.get('composer'), noticeStatus = notice.ids.get('send-status');
+  let finish;
+  notice.window.SudaLive.request = (op, params, dispatched) => {
+    notice.requests.push({op, params: JSON.parse(JSON.stringify(params))});
+    dispatched();
+    return new Promise(resolve => { finish = resolve; });
+  };
+  const pendingNotice = noticeForm.fire('submit');
+  assert.equal(notice.ids.get('send').disabled, true, 'Only one composer NOTICE can be in flight');
+  await notice.draft('newer edit');
+  finish({state: 'written', history_saved: true, destination: '201', message: '501'});
+  await pendingNotice;
+  assert.equal(notice.ids.get('draft').value, 'newer edit');
+  assert.equal(noticeStatus.children.at(-1).href, '/history?conversation=201&message=501');
+  assert.deepEqual(notice.requests, [{op: 'irc.notice', params: {server: 'server-1', conversation: '9007199254740999',
+    generation: 'view-1', target: 'Alice', text: 'one'}}]);
+  await notice.draft('/notice Alice two');
+  const unknownNotice = noticeForm.fire('submit');
+  finish({state: 'unconfirmed', history_saved: false, destination: null, message: null});
+  await unknownNotice;
+  assert.match(noticeStatus.textContent, /outcome unconfirmed/);
+  assert.equal(notice.ids.get('draft').value, '/notice Alice two');
+  assert.equal(JSON.parse(notice.storage.get(notice.storageKey)).pending, null);
+  await notice.event('disconnected');
+  await noticeForm.fire('submit');
+  assert.equal(notice.requests.length, 2, 'The offline composer cannot replay a notice');
+  console.log('PASS: scoped NOTICE request, duplicate gate, destination link, newer drafts, and unconfirmed outcome');
   console.log('PASS: account/conversation agreement, state notices, command gates, generation/epoch retirement, WSS-only outage, draft/pending recovery, DM and rejoin focus');
 })().catch(error => { console.error(error); process.exitCode = 1; });

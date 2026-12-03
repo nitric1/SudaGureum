@@ -11,6 +11,7 @@ Use the signed-in account catalog to find a conversation, follow its history, ac
 | conversation.open | Open or resume one selected conversation. |
 | conversation.read | Acknowledge its displayed read position. |
 | submission.send / submission.action / submission.get | Send plain text or an action, or recover a durable submission. |
+| irc.notice | Write a notice to an eligible explicit destination on the selected server. |
 | irc.nick / irc.away | Change the selected server connection's nickname or away status. |
 | peer.ensure | Find or create a private conversation by nickname or current member token on the selected server. |
 | mentions.since | Read bounded mention recovery pages. |
@@ -605,6 +606,23 @@ Persist the account, server, kind, conversation ID, submission ID and original i
 ```
 
 An absent, failed or unknown attempt keeps the text available for explicit editing. For an action, restore the original `/me` input. For a plain payload starting with a slash, escape it as literal composer text. Lookup never retransmits the message.
+
+## Send a notice
+
+After a successful `conversation.open`, request `irc.notice` on the same signed-in WSS connection. Supply exactly `server`, `conversation`, `generation`, `target` and `text` as strings. The first three identify the originating selection. The destination is a single eligible nickname or unambiguously joined channel on that server. A nickname can receive a notice without sharing a channel. The notice body is one nonempty UTF-8 line. NUL, CR, LF, CTCP delimiters, credential material and target lists, masks and status prefixes are rejected. The IRC command portion can use up to 512 bytes including CRLF. Negotiated IRCv3 message tags use their separate framing allowance.
+
+```json
+{"type":"request","id":"notice-1","op":"irc.notice","params":{"server":"network-a","conversation":"11","generation":"view-1","target":"Alice","text":"Change of plans"}}
+{"type":"result","id":"notice-1","data":{"state":"written","history_saved":true,"destination":"12","message":"151"}}
+```
+
+| Local outcome | `state` | `history_saved` | `destination` and `message` |
+| --- | --- | --- | --- |
+| Entire socket write completed and the archive row committed | `"written"` | `true` | Positive decimal strings for the destination conversation and notice archive row |
+| Entire socket write completed and archiving failed | `"written"` | `false` | Both `null` |
+| Dispatched with an uncertain complete write | `"unconfirmed"` | `false` | Both `null` |
+
+A request can be rejected before dispatch with a correlated error, including `invalid_content`, `stale_scope`, `notice_destination_unavailable`, `notice_busy`, `notice_expired` or `unavailable`. A result confirms only a local outcome. Recipient delivery remains unconfirmed. A dropped socket or missing response can leave the client uncertain even if the row committed. An explicit new request is a new write. Keep the draft on rejection or when the outcome cannot be confirmed. Notice writes create no durable submission to look up or replay.
 
 ## Open a peer by nickname
 

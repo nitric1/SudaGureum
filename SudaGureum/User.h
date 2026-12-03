@@ -166,6 +166,10 @@ namespace SudaGureum
             std::optional<ConversationKind> expectedKind = std::nullopt) const;
         std::optional<ConversationRecord> conversation(int64_t conversationId,
             std::optional<ConversationKind> expectedKind = std::nullopt) const;
+        using NoticeCallback = std::function<void(IrcClient::NoticeOutcome, const char *, std::optional<int64_t>, std::optional<int64_t>)>;
+        void sendNotice(const std::string &serverName, int64_t source, std::string target, std::string text,
+            Whois::Clock::time_point deadline, std::function<bool()> authorized, NoticeCallback completed);
+
         using PeerEnsureCallback = std::function<void(std::optional<ConversationRecord>, const char *)>;
         void ensurePeer(const std::string &serverName, std::string nickname, IrcClient::PeerAvailability scope,
             std::function<bool()> authorized, PeerEnsureCallback completed, std::shared_ptr<IrcClient::WhoisScope> member = {});

@@ -844,6 +844,88 @@ namespace SudaGureum
         return record;
     }
 
+    void User::sendNotice(const std::string &serverName, int64_t source, std::string target, std::string text,
+        Whois::Clock::time_point deadline, std::function<bool()> authorized, NoticeCallback completed)
+    {
+        std::shared_ptr<IrcClient> client;
+        {
+            std::lock_guard<std::mutex> lock(serversLock_);
+            const auto server = servers_.find(serverName);
+            if(server != servers_.end() && server->name_ == serverName && server->desiredConnection_)
+                client = server->ircClient_.lock();
+        }
+        const auto scope = client ? client->peerAvailability() : IrcClient::PeerAvailability{};
+        if(!client || !scope.ready_)
+        {
+            completed(IrcClient::NoticeOutcome::Rejected, "unavailable", {}, {});
+            return;
+        }
+        client->dispatch([self = shared_from_this(), serverName, source, target = std::move(target), text = std::move(text),
+            attempt = scope.attempt_, deadline, authorized = std::move(authorized), completed = std::move(completed)](IrcClient &irc)
+        {
+            const auto containsSavedKey = [self, serverName, target, text]
+                { return self->noticeContainsSavedKey(serverName, target, text); };
+            if(authorized() && containsSavedKey())
+            {
+                completed(IrcClient::NoticeOutcome::Rejected, "invalid_content", {}, {});
+                return;
+            }
+            const auto current = [&irc, self, serverName, source, authorized, containsSavedKey]
+            {
+                if(!authorized() || containsSavedKey()) return false;
+                const auto owner = self->serverInfo(&irc);
+                return owner && owner->name_ == serverName && owner->desiredConnection_ && self->conversation(serverName, source);
+            };
+            const auto resolve = [&irc, self, serverName](const std::string &destination) -> std::optional<int64_t>
+            {
+                const auto owner = self->serverInfo(&irc);
+                if(!owner || owner->name_ != serverName || !owner->desiredConnection_) return {};
+                std::optional<ChannelRecord> match;
+                for(const auto &record : owner->catalog_.channels_)
+                {
+                    if(!record.desiredMembership_ || !irc.sameChannel(record.channel_, destination)) continue;
+                    if(match) return {};
+                    match = record;
+                }
+                if(!match) return {};
+                std::lock_guard<std::mutex> lock(self->collectionStateLock_);
+                const auto membership = self->memberships_.find({serverName, match->channel_});
+                if(membership == self->memberships_.end() || membership->second.state_ != MembershipInfo::Joined ||
+                    !self->collectingChannels_.contains({serverName, match->channel_})) return {};
+                return match->id_;
+            };
+            auto archiveText = text;
+            irc.submitNotice(std::move(target), std::move(text), attempt, deadline, current, resolve,
+                [self, serverName, body = std::move(archiveText), completed = std::move(completed)](IrcClient::NoticeWriteResult outcome)
+            {
+                std::optional<int64_t> destination, message;
+                if(outcome.outcome_ == IrcClient::NoticeOutcome::Written)
+                {
+                    try
+                    {
+                        LogLine line{std::chrono::system_clock::now(), outcome.sender_, LogLine::NOTICE, body};
+                        line.incoming_ = false;
+                        if(outcome.channel_)
+                        {
+                            message = self->archive_.insert(serverName, *outcome.channel_, line);
+                            if(message) destination = outcome.channel_;
+                        }
+                        else if(const auto address = PeerAddress::from(outcome.target_, outcome.caseMapping_))
+                        {
+                            const auto saved = self->archive_.insertPeerMessage(serverName, *address, line);
+                            destination = saved.first.id_; message = saved.second;
+                        }
+                    }
+                    catch(const std::exception &)
+                    {
+                        Log::instance().error("Notice archive write failed for user {}", self->userId_);
+                    }
+                }
+                completed(outcome.outcome_, outcome.error_, destination, message);
+            });
+        });
+    }
+
     void User::ensurePeer(const std::string &serverName, std::string nickname, IrcClient::PeerAvailability scope,
         std::function<bool()> authorized, PeerEnsureCallback completed, std::shared_ptr<IrcClient::WhoisScope> member)
     {
