@@ -196,3 +196,5 @@ The [0.8 product plan](Docs/product-plan-0.8.md) and [implementation plan](Docs/
 The [0.9 product plan](Docs/product-plan-0.9.md) and [implementation plan](Docs/implementation-plan-0.9.md) cover composer commands, channel operations and saved private conversations.
 
 The [0.10 product plan](Docs/product-plan-0.10.md) and [implementation plan](Docs/implementation-plan-0.10.md) cover replacing the web pages served by the 0.9 service.
+
+The proposed [0.11 product plan](Docs/product-plan-0.11.md) covers composer commands for managing channels, looking up members, getting help and exchanging IRC notices.
