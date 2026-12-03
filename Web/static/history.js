@@ -229,6 +229,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     availability.hidden = !availability.textContent;
   };
   const leaveForm = document.getElementById('leave-channel');
+  const isWhoisCommand = text => /^\/whois(?: |$)/i.test(text);
   const parseComposer = text => {
     if (!text.startsWith('/')) return {operation: 'submission.send', payload: text};
     if (text.startsWith('//')) return {operation: 'submission.send', payload: text.slice(1)};
@@ -250,6 +251,11 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     if (command === 'part') {
       if (!/^ *$/.test(argument)) throw new Error('Use /part without arguments.');
       return {operation: 'channel.part'};
+    }
+    if (command === 'whois') {
+      const names = argument.split(' ').filter(Boolean);
+      if (names.length !== 1 || !validNick(names[0])) throw new Error('Use /whois Nick with one valid nickname.');
+      return {operation: 'members.whois', nickname: names[0]};
     }
     if (command === 'mode') {
       const parts = /^([+-][vo]) +([^ ]+)$/.exec(argument);
@@ -304,12 +310,17 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   };
   const memberForCommand = nickname => {
     const snapshot = window.SudaRoster?.snapshot;
-    if (!validNick(nickname) || !window.SudaRoster?.current || !snapshot || snapshot.state !== 'ready' ||
-        snapshot.server !== form.dataset.server || snapshot.channel !== channel || snapshot.generation !== selection)
-      throw new Error('Wait for current channel members before selecting this nickname.');
-    const key = text => foldIrcNickname(text, snapshot.case_mapping);
-    const member = snapshot.members.find(member => key(member.nickname) === key(nickname));
-    if (!member) throw new Error('Select a current channel member.');
+    if (!validNick(nickname)) throw new Error('Enter one valid nickname.');
+    if (!snapshot || snapshot.state !== 'ready' || snapshot.server !== form.dataset.server ||
+        snapshot.channel !== channel || snapshot.generation !== selection) {
+      const loading = document.getElementById('channel-members')?.dataset.state === 'loading';
+      throw new Error(loading ? 'Channel members are loading. Try again when ready.' : 'Live channel members are unavailable.');
+    }
+    if (!window.SudaRoster.current) throw new Error('Channel members are updating. Try again when ready.');
+    const key = foldIrcNickname(nickname, snapshot.case_mapping);
+    const matches = snapshot.members.filter(member => foldIrcNickname(member.nickname, snapshot.case_mapping) === key);
+    if (matches.length !== 1) throw new Error(matches.length ? 'This nickname matches multiple channel members.' : 'This nickname is not in the current channel roster.');
+    const [member] = matches;
     return {membership: snapshot.membership, member: member.member, nickname: member.nickname};
   };
   let cursor = table.dataset.cursor, sendRevision = table.dataset.revision, collectionCursor = collection?.dataset.cursor || '0';
@@ -344,8 +355,8 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     const control = /^\/(?:nick|away|query|msg)(?: |$)/i.test(draft.value);
     const localTopic = /^\/topic *$/i.test(draft.value), channelControl = /^\/(?:topic|mode|invite|kick)(?: |$)/i.test(draft.value);
     const partCommand = /^\/part(?: |$)/i.test(draft.value);
-    const ready = isJoinCommand(draft.value) ? typeof joinTypes() === 'string' : !pending && (partCommand ||
-      (localTopic ? kind === 'channel' : channelControl ? channelReady() : control ? selectedReady() : messageReady()));
+    const ready = isWhoisCommand(draft.value) || (isJoinCommand(draft.value) ? typeof joinTypes() === 'string' : !pending && (partCommand ||
+      (localTopic ? kind === 'channel' : channelControl ? channelReady() : control ? selectedReady() : messageReady())));
     send.disabled = stopped || controlPosting || joinPosting || !ready;
     const peerOpen = document.getElementById('peer-open');
     if (peerOpen) peerOpen.disabled = stopped || controlPosting || !!pending || !selectedReady();
@@ -761,7 +772,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   };
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (stopped || controlPosting || joinPosting || pending && !isJoinCommand(draft.value)) return;
+    if (stopped || controlPosting || joinPosting || (pending && !isJoinCommand(draft.value) && !isWhoisCommand(draft.value))) return;
     let parsed;
     try { parsed = parseComposer(draft.value); }
     catch (error) { show(error.message); return; }
@@ -777,6 +788,22 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
       joinPosting = true; updateSend(); save();
       document.body.append(join);
       join.submit();
+      return;
+    }
+    if (parsed.operation === 'members.whois') {
+      try {
+        if (kind !== 'channel') throw new Error('Use /whois in a channel to look up one of its members.');
+        if (!selectedReady()) throw new Error('Wait for the live connection before using /whois.');
+        if (!channelReady()) throw new Error('Join this channel and wait for its members before using /whois.');
+        const {member} = memberForCommand(parsed.nickname);
+        const attempt = {text: draft.value, revision};
+        show('');
+        await window.SudaWhois(member, draft, message => {
+          if (!ownsDraft(attempt, draft.value, revision)) return;
+          if (message) { show(message); return; }
+          draft.value = ''; ++revision; save(); updateSend();
+        });
+      } catch (error) { show(error.message); }
       return;
     }
     if (parsed.operation === 'peer.query') {
@@ -1451,10 +1478,10 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   };
   const sameScope = (binding, roster) => {
     const controls = window.SudaChannelControls?.binding;
-    return binding && roster && keys.every(key => binding[key] === roster[key]) &&
-      (!controls || controls.join === binding.join);
+    return binding && roster?.state === 'ready' && controls && keys.every(key => binding[key] === roster[key]) &&
+      ['server', 'channel', 'generation', 'join'].every(key => controls[key] === binding[key]);
   };
-  const hasMember = (binding, roster) => sameScope(binding, roster) && roster.state !== 'unavailable' &&
+  const hasMember = (binding, roster) => sameScope(binding, roster) &&
     roster.members.some(member => member.member === binding.member && member.nickname === binding.nickname);
   const messages = {
     whois_busy: 'Another lookup is still pending. Try again after it finishes.',
@@ -1467,13 +1494,19 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     whois_timeout: 'The lookup timed out.',
     whois_overflow: 'The lookup response exceeded its limit.'
   };
+  const retire = () => {
+    const onComplete = pending ? selected?.onComplete : null;
+    clear();
+    onComplete?.(messages.whois_stale);
+  };
   const apply = () => {
     const roster = window.SudaRoster?.snapshot;
-    if (!selected || !hasMember(selected, roster)) { clear(); return; }
+    if (!hasMember(selected, roster)) { retire(); return; }
     // A complete older snapshot may remain visible while S1 fetches a newer one.
     // Keep the selection/details, but never apply a new private reply until that
     // refresh confirms the same token in the same scope.
     if (!current() || !deferred) { if (current()) reveal(); return; }
+    const onComplete = deferred.error ? null : selected.onComplete;
     if (deferred.error) status.textContent = messages[deferred.error] || 'The lookup could not be completed.';
     else {
       const identity = deferred.data.whois;
@@ -1488,18 +1521,20 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
       details.replaceChildren(fragment);
     }
     deferred = null; pending = false; clearTimeout(deadline); deadline = null; reveal();
+    onComplete?.();
   };
-  const lookup = async (token, trigger = null) => {
-    const history = trigger?.matches('.history-nickname');
-    const destination = history ? chat : home;
+  const lookup = async (token, trigger = null, onComplete = null) => {
+    const inChat = trigger?.matches('.history-nickname, #draft');
+    const destination = inChat ? chat : home;
     const show = text => {
       if (destination && panel.parentElement !== destination)
-        destination.insertBefore(panel, history ? null : list);
-      if (chat) panel.classList.toggle('history-member-whois', history);
-      if (close) close.hidden = !history;
+        destination.insertBefore(panel, inChat ? null : list);
+      if (chat) panel.classList.toggle('history-member-whois', inChat);
+      if (close) close.hidden = !inChat;
       opener = trigger;
       panel.hidden = false; status.textContent = text;
-      if (history) {
+      if (inChat) {
+        panel.scrollTop = 0;
         close.focus({preventScroll: true});
         visibility();
       } else reveal(token);
@@ -1517,13 +1552,16 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     if (!member) { clear(); return; }
     if (pending) {
       if (selected?.member !== member.member) { clear(); show(messages.whois_busy); }
-      else if (history || trigger && panel.parentElement !== destination) show(status.textContent);
+      else {
+        if (onComplete) selected.onComplete = onComplete;
+        if (inChat || trigger && panel.parentElement !== destination) show(status.textContent);
+      }
       return;
     }
     clear();
     const action = serial, binding = Object.fromEntries(keys.map(key => [key, roster[key]]));
     binding.member = member.member; binding.nickname = member.nickname; binding.join = window.SudaChannelControls.binding.join;
-    selected = binding; pending = true; show('Looking up ' + member.nickname + '…');
+    selected = {...binding, onComplete}; pending = true; show('Looking up ' + member.nickname + '…');
     deadline = setTimeout(() => {
       if (action !== serial) return;
       ++serial; pending = false; deferred = null; details.replaceChildren(); status.textContent = messages.whois_timeout; reveal();
@@ -1534,11 +1572,11 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
         membership: binding.membership, member: binding.member
       });
       if (action !== serial) return;
-      if (!['server', 'channel', 'generation', 'membership', 'member'].every(key => result[key] === binding[key])) { clear(); return; }
+      if (!['server', 'channel', 'generation', 'membership', 'member'].every(key => result[key] === binding[key])) { retire(); return; }
       deferred = {data: result}; apply();
     } catch (error) {
       if (action !== serial) return;
-      if (error.code === 'whois_stale') { clear(); return; }
+      if (error.code === 'whois_stale') { retire(); return; }
       deferred = {error: error.code || 'unavailable'}; apply();
     }
   };
@@ -1568,10 +1606,10 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     // and cleared/unavailable snapshots still invalidate immediately.
     if (['server', 'channel', 'generation', 'membership', 'mapping_generation', 'availability_generation']
         .some(key => scope[key] !== undefined && scope[key] !== selected[key]) ||
-        !hasMember(selected, window.SudaRoster?.snapshot)) clear();
+        !hasMember(selected, window.SudaRoster?.snapshot)) retire();
   });
   for (const event of ['conversation-scope', 'disconnected', 'resume'])
-    document.addEventListener('sudagureum:' + event, clear);
+    document.addEventListener('sudagureum:' + event, retire);
   document.addEventListener('sudagureum:transport', event => { if (event.detail.startsWith('Session expired')) clear(); });
   window.addEventListener('pagehide', clear);
   document.querySelectorAll('form[action="/logout"]').forEach(form => form.addEventListener('submit', clear));
@@ -2035,7 +2073,6 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   if (!root || !navigation || !header || !log || !form || !('inert' in HTMLElement.prototype)) return;
   const membersStatus = document.getElementById('members-status');
   const membersStatusHome = membersStatus?.parentElement;
-  const membersStatusNext = membersStatus?.nextElementSibling;
   const small = matchMedia('(max-width:760px)');
   const button = (id, label, target) => {
     const node = document.createElement('button');
@@ -2177,8 +2214,10 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
       // Keep one live region visible while the unavailable/collapsed panel cannot show it.
       const contextual = roster.hidden && !window.SudaRoster?.current;
       const home = contextual ? form.parentElement : membersStatusHome;
-      if (membersStatus.parentElement !== home)
-        home.insertBefore(membersStatus, contextual ? document.getElementById('composer-notices') : membersStatusNext);
+      if (membersStatus.parentElement !== home) {
+        const next = contextual ? document.getElementById('composer-notices') : home.querySelector('#member-whois, #members-list');
+        home.insertBefore(membersStatus, next);
+      }
     }
   };
   function closeDrawer(returnFocus = true) {

@@ -418,17 +418,20 @@ def account_server_scope_case(executable, directory, certs):
     print("PASS: two real installation accounts serially, two same-channel networks each, public/native IDs, foreign token/session and switched-socket isolation")
 
 
-def browser_case(executable, directory, certs, channel):
+def browser_case(executable, directory, certs, channel, *, composer=False):
     irc = WhoisIrc(True)
     try:
         values = prepare(executable, directory, irc, certs, "#send")
         with web_server(executable, directory, irc, values) as conn:
             cookie = login(values)
             cid = joined_id(join(cookie, csrf(cookie), "#send"))
-            names(irc, conn, "#send", ["Peer", "Other"])
+            if composer:
+                irc.send(conn, b":local 005 Collector CASEMAPPING=rfc1459 :supported\r\n")
+            names(irc, conn, "#send", ["[Peer]" if composer else "Peer", "Other"])
             env = dict(os.environ, SUDA_TEST_USER=values["user_id"], SUDA_TEST_PASSWORD=PASSWORD,
                        SUDA_TEST_COOKIE=cookie, SUDA_TEST_CHANNEL=cid)
-            with subprocess.Popen(["node", str(Path(__file__).with_suffix(".cjs")), channel],
+            script = Path(__file__).with_name("whois_composer.cjs" if composer else "whois_wss.cjs")
+            with subprocess.Popen(["node", str(script), channel],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env) as process:
                 try:
                     for line in process.stdout:
@@ -437,7 +440,12 @@ def browser_case(executable, directory, certs, channel):
                         if command == "count":
                             result = len(irc.queries)
                         elif command == "reply":
-                            irc.reply(args[0], batch=True)
+                            irc.reply(args[0], kind=args[1] if len(args) > 1 else "success", batch=True)
+                        elif command == "target":
+                            result = irc.query(args[0])[2]
+                        elif command == "names":
+                            names(irc, conn, "#send", args)
+                            ping(irc, conn, "Collector", "names-" + uuid4().hex)
                         elif command == "irc":
                             irc.send(conn, ("\r\n".join(args) + "\r\n").encode())
                             ping(irc, conn, "Collector", "browser-" + uuid4().hex)
@@ -451,15 +459,20 @@ def browser_case(executable, directory, certs, channel):
         no_saved_details(directory, values)
     finally:
         irc.close()
-    print("PASS: normal Chrome private details, held provisional refresh, different-row selection, stale token/reply, storage and reconnect")
+    if composer:
+        print("PASS: composer WHOIS token, desktop/mobile details and focus, readiness, retired reply and draft recovery")
+    else:
+        print("PASS: normal Chrome private details, held provisional refresh, different-row selection, stale token/reply, storage and reconnect")
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("executable", type=Path)
     parser.add_argument("--browser-channel")
-    parser.add_argument("--case", action="append", choices=["plain", "labelled", "startup", "expiry", "feedback-plain", "feedback-labelled", "scope", "browser"])
+    parser.add_argument("--case", action="append", choices=["plain", "labelled", "startup", "expiry", "feedback-plain", "feedback-labelled", "scope", "browser", "composer"])
     args = parser.parse_args()
+    if args.case and {"browser", "composer"}.intersection(args.case) and not args.browser_channel:
+        parser.error("--browser-channel is required for the browser and composer cases")
     with tempfile.TemporaryDirectory(prefix="suda-whois-") as tmp:
         root = Path(tmp)
         certs = root / "certificates"; certs.mkdir(); certificate(certs, "openssl")
@@ -474,6 +487,7 @@ def main():
         ]
         if args.browser_channel:
             cases.append(("browser", lambda d: browser_case(args.executable.resolve(), d, certs, args.browser_channel)))
+            cases.append(("composer", lambda d: browser_case(args.executable.resolve(), d, certs, args.browser_channel, composer=True)))
         for name, run in cases:
             if args.case and name not in args.case:
                 continue
