@@ -1939,3 +1939,110 @@
   window.visualViewport?.addEventListener('scroll', resized, {passive: true});
   document.body.dataset.workspaceEnhanced = 'true'; layout(); notify();
 })();
+
+(() => {
+  const overlay = document.getElementById('history-nickname-overlay');
+  if (!overlay) return;
+  const log = document.getElementById('history-log');
+  const table = document.getElementById('history-messages');
+  const selector = '.history-nickname';
+  const clipped = label => label.scrollWidth > label.clientWidth;
+  let hovered = null, focused = null, dismissed = null, frame = 0;
+
+  const refresh = () => {
+    frame = 0;
+    if (hovered && !hovered.parentElement?.matches(':hover')) hovered = null;
+    const label = hovered || focused;
+    if (!label?.isConnected || label === dismissed || !clipped(label)) {
+      overlay.hidden = true;
+      return;
+    }
+
+    const viewport = window.visualViewport, margin = 8;
+    const left = (viewport?.offsetLeft ?? 0) + margin;
+    const top = (viewport?.offsetTop ?? 0) + margin;
+    const right = left + (viewport?.width ?? document.documentElement.clientWidth) - 2 * margin;
+    const bottom = top + (viewport?.height ?? document.documentElement.clientHeight) - 2 * margin;
+    const anchor = label.getBoundingClientRect(), scrollport = log.getBoundingClientRect();
+    if (right <= left || bottom <= top ||
+        anchor.bottom <= Math.max(top, scrollport.top + log.clientTop) ||
+        anchor.top >= Math.min(bottom, scrollport.top + log.clientTop + log.clientHeight) ||
+        anchor.right <= left || anchor.left >= right) {
+      overlay.hidden = true;
+      return;
+    }
+
+    overlay.textContent = label.textContent;
+    overlay.style.maxWidth = Math.min(512, right - left) + 'px';
+    overlay.style.maxHeight = bottom - top + 'px';
+    overlay.hidden = false;
+    const bounds = overlay.getBoundingClientRect();
+    const y = anchor.bottom + bounds.height + 4 <= bottom ? anchor.bottom + 4 : anchor.top - bounds.height - 4;
+    overlay.style.left = Math.max(left, Math.min(anchor.right - bounds.width, right - bounds.width)) + 'px';
+    overlay.style.top = Math.max(top, Math.min(y, bottom - bounds.height)) + 'px';
+  };
+  const schedule = () => { if (!frame) frame = requestAnimationFrame(refresh); };
+  const sizes = new ResizeObserver(entries => {
+    for (const {target} of entries) {
+      if (clipped(target)) target.tabIndex = 0;
+      else target.removeAttribute('tabindex');
+    }
+    if (hovered || focused) schedule();
+  });
+  for (const label of table.querySelectorAll(selector)) sizes.observe(label);
+
+  // Archive refreshes and local attempts can move or replace rows.
+  const labelsIn = node => {
+    if (!(node instanceof Element)) return [];
+    return node.matches(selector) ? [node] : node.querySelectorAll(selector);
+  };
+  new MutationObserver(records => {
+    for (const record of records) {
+      for (const node of record.removedNodes)
+        for (const label of labelsIn(node)) sizes.unobserve(label);
+      for (const node of record.addedNodes)
+        for (const label of labelsIn(node)) sizes.observe(label);
+    }
+    if (hovered && !hovered.isConnected) hovered = null;
+    if (focused && !focused.isConnected) focused = null;
+    if (!overlay.hidden || hovered || focused) schedule();
+  }).observe(table, {childList: true, subtree: true});
+
+  const labelInCell = target => target instanceof Element
+    ? target.closest('td:nth-child(2)')?.querySelector(selector) ?? null : null;
+  table.addEventListener('pointerover', event => {
+    if (event.pointerType === 'touch') return;
+    const label = labelInCell(event.target);
+    if (hovered === label) return;
+    hovered = label;
+    dismissed = null;
+    schedule();
+  });
+  table.addEventListener('pointerout', event => {
+    if (!hovered || labelInCell(event.relatedTarget) === hovered) return;
+    hovered = null;
+    schedule();
+  });
+  table.addEventListener('focusin', event => {
+    if (!event.target.matches(selector)) return;
+    focused = event.target;
+    dismissed = null;
+    schedule();
+  });
+  table.addEventListener('focusout', event => {
+    if (event.target !== focused) return;
+    focused = null;
+    schedule();
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !overlay.hidden) {
+      dismissed = hovered || focused;
+      overlay.hidden = true;
+    }
+  }, true);
+  const moved = () => { if (hovered || focused) schedule(); };
+  document.addEventListener('scroll', moved, {capture: true, passive: true});
+  window.addEventListener('resize', moved);
+  window.visualViewport?.addEventListener('resize', moved);
+  window.visualViewport?.addEventListener('scroll', moved, {passive: true});
+})();
