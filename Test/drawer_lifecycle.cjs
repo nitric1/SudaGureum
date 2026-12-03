@@ -41,12 +41,15 @@ async function focusCases(page) {
         await page.keyboard.press('Escape'); await expect(trigger).toBeFocused();
     }
     await members.click();
-    await page.keyboard.press('Shift+Tab'); const opener = page.locator(':focus');
-    const label = await opener.getAttribute('aria-label'); assert.match(label,/Actions for/);
+    await page.keyboard.press('Shift+Tab');
+    const label = await page.locator(':focus').getAttribute('aria-label'); assert.match(label,/Actions for/);
+    const opener = roster.getByRole('button',{name:label,exact:true});
     await opener.press('Enter');
     const menu = page.locator('.member-menu[open]');
     await expect(menu).toHaveCount(1);
-    await page.keyboard.press('Tab'); await focusedInside(page,roster);
+    await expect(menu.locator('[role=menuitem]:enabled').first()).toBeFocused();
+    await page.keyboard.press('Tab'); await focusedInside(page,roster); await expect(menu).toHaveCount(0);
+    await opener.press('Space'); await expect(menu).toHaveCount(1);
     await page.keyboard.press('Escape'); await expect(menu).toHaveCount(0);
     await expect(page.getByRole('button',{name:label,exact:true})).toBeFocused();
     await expect(roster).toHaveAttribute('aria-modal','true');

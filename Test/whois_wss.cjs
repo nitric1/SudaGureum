@@ -23,7 +23,7 @@ async function fixture(command, ...args) {
       await expect(page.locator('.member-whois')).toHaveCount(3);
       await expect(page.locator('#members-status')).toHaveClass('visually-hidden');
       await expect(page.locator('.member-whois').first()).toBeHidden();
-      await expect(page.locator('.member-menu details')).toHaveCount(0);
+      await expect(page.locator('#members-list .member-menu details')).toHaveCount(0);
     }
     assert.equal(await fixture('count'), 0);
     const action = (page, nick) => page.locator('.member-row').filter({has: page.locator('.member-nickname', {hasText: new RegExp('^' + nick + '$')})}).getByRole('menuitem', {name: 'Look up ' + nick, exact: true, includeHidden: true});
@@ -110,6 +110,98 @@ async function fixture(command, ...args) {
     await first.waitForFunction(count => window.socketProbe.connections.length > count && window.SudaRoster?.current, connections);
     assert.equal(await fixture('count'), 3);
     await expect(first.locator('#whois-details')).toBeEmpty();
+    // The archived sender uses the current case-mapped token for this channel.
+    await first.bringToFront();
+    await first.setViewportSize({width: 390, height: 650});
+    const roster = first.locator('#workspace-roster'), history = first.locator('#history-log');
+    await expect(roster).toBeHidden();
+    await fixture('irc', ':pEeR!u@h PRIVMSG #send :nickname menu history');
+    const nick = history.getByRole('button', {name: 'Actions for pEeR in history', exact: true});
+    await expect(nick).toBeVisible();
+    await nick.scrollIntoViewIfNeeded();
+    const scroll = () => history.evaluate(log => log.scrollTop);
+    const before = await scroll(), url = first.url();
+    await nick.hover();
+    await expect(nick).toHaveCSS('text-decoration-line', 'underline');
+    await nick.click();
+    const historyMenu = history.getByRole('menu', {name: 'Actions for Peer', exact: true});
+    const historyLookup = historyMenu.getByRole('menuitem', {name: 'Look up Peer', exact: true});
+    await expect(historyLookup).toBeFocused();
+    await expect(historyMenu).toContainText('Current member: Peer');
+    await expect(historyMenu.getByRole('menuitem', {name: 'Kick', exact: true})).toBeVisible();
+    await historyLookup.press('Escape');
+    await expect(nick).toBeFocused();
+    await expect(historyMenu).toBeHidden();
+    assert.equal(await scroll(), before);
+    assert.equal(first.url(), url);
+    await nick.press('Space');
+    const token = await first.evaluate(() => window.SudaRoster.snapshot.members.find(member => member.nickname === 'Peer').member);
+    await historyLookup.press('Enter');
+    const chatDetails = first.locator('.workspace-chat #member-whois');
+    const closeDetails = chatDetails.getByRole('button', {name: 'Close member details'});
+    await expect(chatDetails).toBeVisible();
+    await expect(closeDetails).toBeFocused();
+    await expect(roster).toBeHidden();
+    await expect.poll(() => fixture('count')).toBe(4);
+    const requestParams = await first.evaluate(() => window.socketProbe.requests.filter(r => r.op === 'members.whois').at(-1).params);
+    assert.equal(requestParams.member, token);
+    assert.equal(requestParams.server, await first.locator('#composer').getAttribute('data-server'));
+    assert.equal(requestParams.channel, process.env.SUDA_TEST_CHANNEL);
+    await fixture('reply', 3);
+    await expect(chatDetails.locator('dl')).toContainText('lookup-private-account');
+    await expect(closeDetails).toBeFocused();
+    await closeDetails.press('Escape');
+    await expect(nick).toBeFocused();
+    await expect(chatDetails).toBeHidden();
+    assert.equal(await scroll(), before);
+
+    await first.waitForTimeout(1100);
+    await nick.press('Enter');
+    await historyLookup.press('Enter');
+    await expect(closeDetails).toBeFocused();
+    await expect.poll(() => fixture('count')).toBe(5);
+    await closeDetails.press('Escape');
+    await expect(nick).toBeFocused();
+    const draft = first.locator('#draft');
+    await draft.focus();
+    await fixture('reply', 4);
+    await first.waitForFunction(() => window.socketProbe.latest['members.whois']?.id ===
+      window.socketProbe.requests.filter(r => r.op === 'members.whois').at(-1).id);
+    await expect(chatDetails).toBeHidden();
+    await expect(chatDetails.locator('dl')).toBeEmpty();
+    await expect(draft).toBeFocused();
+
+    await nick.click();
+    await fixture('irc', ':Peer!u@h PART #send', ':Peer!other@h JOIN #send');
+    await expect(historyMenu).toBeHidden();
+    await expect(nick).toBeFocused();
+    await first.waitForFunction(old => window.SudaRoster.current &&
+      window.SudaRoster.snapshot.members.some(m => m.nickname === 'Peer' && m.member !== old), token);
+    assert.equal(await fixture('count'), 5);
+
+    await fixture('irc', ':Peer!other@h PART #send');
+    await first.waitForFunction(() => window.SudaRoster.current &&
+      !window.SudaRoster.snapshot.members.some(m => m.nickname === 'Peer'));
+    await nick.click();
+    await expect(history.getByRole('menuitem', {name: 'Message pEeR', exact: true})).toBeEnabled();
+    await expect(history.getByRole('menuitem')).toHaveCount(1);
+    await Promise.all([
+      first.waitForURL(target => target.searchParams.get('conversation') !== process.env.SUDA_TEST_CHANNEL),
+      history.getByRole('menuitem', {name: 'Message pEeR', exact: true}).click()
+    ]);
+    const destination = first.locator('#composer');
+    await expect(destination).toHaveAttribute('data-kind', 'peer');
+    const address = await destination.getAttribute('data-target');
+    const server = await destination.getAttribute('data-server');
+    assert.equal(server, requestParams.server);
+    assert.equal(address.toLowerCase(), 'peer');
+    await fixture('irc', ':' + address + '!u@h PRIVMSG Collector :nickname menu private');
+    const dm = history.getByRole('button', {name: 'Actions for ' + address + ' in history', exact: true});
+    await dm.click();
+    await expect(history.getByRole('menuitem')).toHaveCount(1);
+    await history.getByRole('menuitem', {name: 'Reply to ' + address, exact: true}).click();
+    await expect(first.locator('#draft')).toBeFocused();
+    assert.equal(await fixture('count'), 5);
     await context.close();
   } finally { await browser.close(); }
 })().then(() => { process.stdin.destroy(); }).catch(error => { console.error(error); process.exitCode = 1; process.stdin.destroy(); });

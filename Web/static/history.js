@@ -9,6 +9,64 @@ function colorNickname(label) {
   label.dataset.nicknameColor = ircNicknameColors[(hash ^ (hash >>> 16)) & 7];
 }
 
+function foldIrcNickname(text, mapping) {
+  if (!['ascii', 'rfc1459', 'rfc1459-strict', 'strict-rfc1459'].includes(mapping)) return text;
+  return text.replace(/[A-Z\[\]\\^]/g, character => {
+    if (character >= 'A' && character <= 'Z') return character.toLowerCase();
+    if (mapping === 'ascii') return character;
+    if (character === '^') return mapping === 'rfc1459' ? '~' : character;
+    return {'[': '{', ']': '}', '\\': '|'}[character];
+  });
+}
+
+function memberMenu(nickname, history = false) {
+  const menu = document.createElement('details');
+  menu.className = 'member-menu';
+  const trigger = document.createElement('summary');
+  trigger.className = history ? 'history-nickname' : 'member-nickname';
+  trigger.textContent = nickname;
+  if (!history) trigger.title = nickname;
+  trigger.setAttribute('role', 'button');
+  trigger.setAttribute('aria-label', 'Actions for ' + nickname + (history ? ' in history' : ''));
+  trigger.setAttribute('aria-haspopup', 'menu');
+  trigger.setAttribute('aria-expanded', 'false');
+  const options = document.createElement('div');
+  options.setAttribute('role', 'menu');
+  options.setAttribute('aria-label', 'Actions for ' + nickname);
+  menu.append(trigger, options);
+  return menu;
+}
+
+function memberMenuOptions(options, nickname, kind = 'roster') {
+  if (kind !== 'roster') {
+    const description = document.createElement('p');
+    description.className = 'member-menu-context';
+    description.setAttribute('role', 'presentation');
+    description.textContent = (kind === 'current' ? 'Current member: ' : kind === 'reply' ? 'Private conversation with ' : 'Message address: ') + nickname;
+    options.append(description);
+  }
+  const add = (label, name, action) => {
+    const button = document.createElement('button');
+    button.type = 'button'; button.tabIndex = -1;
+    button.textContent = label; button.setAttribute('role', 'menuitem');
+    if (name) button.setAttribute('aria-label', name);
+    if (action) button.dataset.channelAction = action;
+    button.disabled = true;
+    options.append(button);
+    return button;
+  };
+  if (kind === 'reply') {
+    add('Reply', 'Reply to ' + nickname).className = 'member-reply';
+    return;
+  }
+  if (kind !== 'address')
+    add('WHOIS', 'Look up ' + nickname).className = 'member-whois';
+  add('Message', 'Message ' + nickname).className = 'member-message';
+  if (kind === 'address') return;
+  for (const [action, label] of [['+v', 'Grant voice'], ['-v', 'Revoke voice'], ['+o', 'Grant operator'], ['-o', 'Revoke operator'], ['kick', 'Kick']])
+    add(label, '', action);
+}
+
 (() => {
   const form = document.getElementById('composer');
   if (!form) return;
@@ -226,11 +284,7 @@ function colorNickname(label) {
     if (!validNick(nickname) || !window.SudaRoster?.current || !snapshot || snapshot.state !== 'ready' ||
         snapshot.server !== form.dataset.server || snapshot.channel !== channel || snapshot.generation !== selection)
       throw new Error('Wait for current channel members before selecting this nickname.');
-    const key = text => {
-      if (!['ascii', 'rfc1459', 'rfc1459-strict', 'strict-rfc1459'].includes(snapshot.case_mapping)) return text;
-      return text.replace(/[A-Z\[\]\\^]/g, c => c >= 'A' && c <= 'Z' ? c.toLowerCase() : snapshot.case_mapping === 'ascii' ? c :
-        c === '^' ? snapshot.case_mapping === 'rfc1459' ? '~' : c : {'[': '{', ']': '}', '\\': '|'}[c]);
-    };
+    const key = text => foldIrcNickname(text, snapshot.case_mapping);
     const member = snapshot.members.find(member => key(member.nickname) === key(nickname));
     if (!member) throw new Error('Select a current channel member.');
     return {membership: snapshot.membership, member: member.member, nickname: member.nickname};
@@ -317,7 +371,7 @@ function colorNickname(label) {
   const logCovered = () => {
     if (document.body.dataset.historyCovered === 'true' || log.closest('[inert]')) return true;
     const bounds = visibleLog();
-    return Array.from(document.querySelectorAll('dialog[open], #workspace-details[open] .details-content, .member-menu[open] [role="menu"], #nickname-completion:not([hidden])'))
+    return Array.from(document.querySelectorAll('dialog[open], #workspace-details[open] .details-content, .member-menu[open] [role="menu"], #member-whois.history-member-whois:not([hidden]), #nickname-completion:not([hidden])'))
       .some(panel => !panel.hidden && overlaps(panel.getBoundingClientRect(), bounds));
   };
   // Auto-follow, arrival indicators and read acknowledgements share the same visible end.
@@ -621,6 +675,7 @@ function colorNickname(label) {
   const memberCurrent = binding => {
     const roster = window.SudaRoster?.snapshot;
     return window.SudaRoster?.current && roster &&
+      (!Object.hasOwn(binding, 'join') || channelControlJoin === binding.join) &&
       ['server', 'channel', 'generation', 'membership', 'mapping_generation', 'availability_generation'].every(key => roster[key] === binding[key]) &&
       roster.members.some(member => member.member === binding.member && member.nickname === binding.nickname);
   };
@@ -643,6 +698,7 @@ function colorNickname(label) {
     } finally { controlPosting = false; updateSend(); }
   };
   window.SudaPeers = Object.freeze({
+    validNickname: validNick,
     get busy() { return stopped || controlPosting || !!pending || !selectedReady(); },
     async open(binding) {
       const peer = await ensurePeer(binding);
@@ -1045,31 +1101,11 @@ function colorNickname(label) {
     if (snapshot !== null) publish(null);
     const focused = list.contains(document.activeElement);
     list.replaceChildren(); count.textContent = '';
-    if (focused) document.getElementById('draft').focus();
+    if (focused) document.getElementById('draft').focus({preventScroll: true});
     panel.dataset.state = state; panel.dataset.membership = '0'; panel.dataset.revision = '0';
     status.className = '';
     status.textContent = state === 'loading' ? 'Loading members.' : 'Live members unavailable.';
   };
-  // WHOIS and Message share the same native disclosure as moderation actions.
-  list.addEventListener('click', event => {
-    const button = event.target.closest('.member-whois, .member-message');
-    const menu = button?.closest('.member-menu');
-    if (!menu || button.disabled) return;
-    menu.querySelector('summary').focus(); menu.open = false;
-  });
-  list.addEventListener('focusout', event => {
-    const menu = event.target.closest('.member-menu');
-    if (menu?.open && !menu.contains(event.relatedTarget)) menu.open = false;
-  });
-  list.addEventListener('toggle', event => {
-    const opened = event.target;
-    if (!opened.matches('.member-menu') || !opened.open) return;
-    for (const menu of list.querySelectorAll('.member-menu[open]')) if (menu !== opened) menu.open = false;
-  }, true);
-  document.addEventListener('click', event => {
-    if (event.target.closest('.member-menu')) return;
-    for (const menu of list.querySelectorAll('.member-menu[open]')) menu.open = false;
-  });
   const reset = () => {
     ++version; scope = null; rosterScope = null; joined = null; pending = handled = '0'; unsupported = false; failures = 0;
     clearTimeout(retry); retry = null; clear();
@@ -1100,27 +1136,12 @@ function colorNickname(label) {
           if (currentVersion !== version) return;
           for (const member of members.slice(offset, offset + 128)) {
             const row = document.createElement('li'); row.className = 'member-row'; row.dataset.nickname = member.nickname; row.dataset.member = member.member;
-            const nick = document.createElement('span'); nick.className = 'member-nickname'; nick.textContent = member.nickname; nick.title = member.nickname;
-            colorNickname(nick);
-            const actions = document.createElement('span'); actions.className = 'member-actions';
-            const whois = document.createElement('button'); whois.type = 'button'; whois.className = 'member-whois';
-            whois.textContent = 'WHOIS'; whois.setAttribute('aria-label', 'Look up ' + member.nickname); whois.setAttribute('role', 'menuitem');
-            const message = document.createElement('button'); message.type = 'button'; message.className = 'member-message';
-            message.textContent = 'Message'; message.setAttribute('aria-label', 'Message ' + member.nickname); message.disabled = true; message.setAttribute('role', 'menuitem');
-            const menu = document.createElement('details'); menu.className = 'member-menu';
-            const summary = document.createElement('summary'); summary.textContent = '⋮'; summary.title = 'Actions for ' + member.nickname;
-            summary.setAttribute('role', 'button'); summary.setAttribute('aria-label', 'Actions for ' + member.nickname);
-            summary.setAttribute('aria-haspopup', 'menu');
-            const options = document.createElement('div'); options.setAttribute('role', 'menu');
-            options.setAttribute('aria-label', 'Actions for ' + member.nickname); options.append(whois, message);
-            for (const [action, label] of [['+v', 'Grant voice'], ['-v', 'Revoke voice'], ['+o', 'Grant operator'], ['-o', 'Revoke operator'], ['kick', 'Kick']]) {
-              const button = document.createElement('button'); button.type = 'button'; button.setAttribute('role', 'menuitem');
-              button.dataset.channelAction = action; button.textContent = label; button.disabled = true; options.append(button);
-            }
-            menu.append(summary, options); actions.append(menu);
+            const menu = memberMenu(member.nickname);
+            colorNickname(menu.firstElementChild);
+            memberMenuOptions(menu.lastElementChild, member.nickname);
             const prefix = document.createElement('span'); prefix.className = 'member-prefix';
             prefix.textContent = typeof member.prefix === 'string' ? member.prefix : '';
-            row.append(prefix, nick, actions); fragment.append(row);
+            row.append(prefix, menu); fragment.append(row);
           }
           await new Promise(resolve => setTimeout(resolve, 0));
         }
@@ -1132,7 +1153,7 @@ function colorNickname(label) {
       list.replaceChildren(fragment);
       if (focusedMember) {
         const replacement = Array.from(list.children).find(row => row.dataset.member === focusedMember);
-        (replacement?.querySelector('summary') || document.getElementById('draft')).focus();
+        (replacement?.querySelector('summary') || document.getElementById('draft')).focus({preventScroll: true});
       }
       panel.dataset.state = first.state; panel.dataset.membership = first.membership; panel.dataset.revision = first.revision;
       count.textContent = first.count === null ? '' : '(' + first.count + ')';
@@ -1210,15 +1231,6 @@ function colorNickname(label) {
     return source?.current && snapshot?.state === 'ready' && snapshot.server === form.dataset.server &&
       snapshot.channel === form.elements.conversation.value ? snapshot : null;
   };
-  const fold = (text, mapping) => {
-    if (!['ascii', 'rfc1459', 'rfc1459-strict', 'strict-rfc1459'].includes(mapping)) return text;
-    return text.replace(/[A-Z\[\]\\^]/g, character => {
-      if (character >= 'A' && character <= 'Z') return character.toLowerCase();
-      if (mapping === 'ascii') return character;
-      if (character === '^') return mapping === 'rfc1459' ? '~' : character;
-      return {'[': '{', ']': '}', '\\': '|'}[character];
-    });
-  };
   const fragment = () => {
     const caret = draft.selectionStart;
     if (caret === null || caret !== draft.selectionEnd) return null;
@@ -1295,8 +1307,8 @@ function colorNickname(label) {
     if (event.key !== 'Tab' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
     const snapshot = roster(), part = fragment();
     if (!snapshot || !part) return;
-    const prefix = fold(part.text, snapshot.case_mapping);
-    const matches = snapshot.members.map(member => member.nickname).filter(nick => fold(nick, snapshot.case_mapping).startsWith(prefix));
+    const prefix = foldIrcNickname(part.text, snapshot.case_mapping);
+    const matches = snapshot.members.map(member => member.nickname).filter(nick => foldIrcNickname(nick, snapshot.case_mapping).startsWith(prefix));
     if (!matches.length || (matches.length === 1 && matches[0] === part.text)) return;
     event.preventDefault();
     const saved = {snapshot, value: draft.value, start: part.start, end: part.end, matches, active: 0};
@@ -1329,6 +1341,10 @@ function colorNickname(label) {
   const panel = document.getElementById('member-whois'), list = document.getElementById('members-list');
   if (!panel || !list) return;
   const status = document.getElementById('whois-status'), details = document.getElementById('whois-details');
+  const close = document.getElementById('whois-close');
+  const chat = close && document.querySelector('.workspace-chat'), home = panel.parentElement;
+  let opener = null;
+  const visibility = () => document.dispatchEvent(new CustomEvent('sudagureum:visibility'));
   const current = () => {
     const roster = window.SudaRoster, binding = window.SudaChannelControls?.binding;
     return roster?.current && binding &&
@@ -1339,6 +1355,7 @@ function colorNickname(label) {
   };
   // Keep one bounded output at the roster's visible edge, without taking focus from Actions.
   const reveal = (member = selected?.member) => {
+    if (panel.parentElement !== home) return;
     const scroller = document.getElementById('workspace-roster');
     if (!scroller || panel.hidden || !scroller.getClientRects().length || !panel.getClientRects().length) return;
     const row = Array.from(list.children).find(row => row.dataset.member === member);
@@ -1354,9 +1371,20 @@ function colorNickname(label) {
   let serial = 0, selected = null, pending = false, deadline = null, deferred = null;
   const clear = () => {
     ++serial; selected = null; pending = false; deferred = null; clearTimeout(deadline); deadline = null;
+    const visible = !panel.hidden, focused = visible && panel.contains(document.activeElement);
     details.replaceChildren(); status.textContent = ''; panel.hidden = true;
+    if (focused) {
+      const target = opener?.isConnected && !opener.closest('[hidden], [inert]') ? opener : document.getElementById('history-log');
+      target?.focus({preventScroll: true});
+    }
+    opener = null;
+    if (visible && chat) visibility();
   };
-  const sameScope = (binding, roster) => binding && roster && keys.every(key => binding[key] === roster[key]);
+  const sameScope = (binding, roster) => {
+    const controls = window.SudaChannelControls?.binding;
+    return binding && roster && keys.every(key => binding[key] === roster[key]) &&
+      (!controls || controls.join === binding.join);
+  };
   const hasMember = (binding, roster) => sameScope(binding, roster) && roster.state !== 'unavailable' &&
     roster.members.some(member => member.member === binding.member && member.nickname === binding.nickname);
   const messages = {
@@ -1392,28 +1420,41 @@ function colorNickname(label) {
     }
     deferred = null; pending = false; clearTimeout(deadline); deadline = null; reveal();
   };
-  list.addEventListener('click', async event => {
-    const button = event.target.closest('.member-whois');
-    if (!button || !list.contains(button)) return;
-    const row = button.closest('.member-row'), roster = window.SudaRoster?.snapshot;
+  const lookup = async (token, trigger = null) => {
+    const history = trigger?.matches('.history-nickname');
+    const destination = history ? chat : home;
+    const show = text => {
+      if (destination && panel.parentElement !== destination)
+        destination.insertBefore(panel, history ? null : list);
+      if (chat) panel.classList.toggle('history-member-whois', history);
+      if (close) close.hidden = !history;
+      opener = trigger;
+      panel.hidden = false; status.textContent = text;
+      if (history) {
+        close.focus({preventScroll: true});
+        visibility();
+      } else reveal(token);
+    };
+    const roster = window.SudaRoster?.snapshot;
     // A click is still a new selection while rows are provisional. Retire the
     // previous action before refusing to issue a replacement network request.
     if (!current() || !roster) {
-      if (selected && row.dataset.member !== selected.member) {
-        clear(); panel.hidden = false; status.textContent = 'Members are updating. Select the member again when ready.'; reveal(row.dataset.member);
+      if (selected && token !== selected.member) {
+        clear(); show('Members are updating. Select the member again when ready.');
       }
       return;
     }
-    const member = roster.members.find(member => member.member === row.dataset.member);
+    const member = roster.members.find(member => member.member === token);
     if (!member) { clear(); return; }
     if (pending) {
-      if (selected?.member !== member.member) { clear(); panel.hidden = false; status.textContent = messages.whois_busy; reveal(row.dataset.member); }
+      if (selected?.member !== member.member) { clear(); show(messages.whois_busy); }
+      else if (history || trigger && panel.parentElement !== destination) show(status.textContent);
       return;
     }
     clear();
     const action = serial, binding = Object.fromEntries(keys.map(key => [key, roster[key]]));
-    binding.member = member.member; binding.nickname = member.nickname;
-    selected = binding; pending = true; panel.hidden = false; status.textContent = 'Looking up ' + member.nickname + '…'; reveal();
+    binding.member = member.member; binding.nickname = member.nickname; binding.join = window.SudaChannelControls.binding.join;
+    selected = binding; pending = true; show('Looking up ' + member.nickname + '…');
     deadline = setTimeout(() => {
       if (action !== serial) return;
       ++serial; pending = false; deferred = null; details.replaceChildren(); status.textContent = messages.whois_timeout; reveal();
@@ -1430,6 +1471,18 @@ function colorNickname(label) {
       if (action !== serial) return;
       if (error.code === 'whois_stale') { clear(); return; }
       deferred = {error: error.code || 'unavailable'}; apply();
+    }
+  };
+  window.SudaWhois = lookup;
+  list.addEventListener('click', event => {
+    const button = event.target.closest('.member-whois');
+    if (!button || !list.contains(button)) return;
+    lookup(button.closest('.member-row').dataset.member, button.closest('details')?.querySelector('summary'));
+  });
+  close?.addEventListener('click', clear);
+  if (chat) panel.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && panel.parentElement === chat) {
+      event.preventDefault(); clear();
     }
   });
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => reveal()).observe(panel);
@@ -1542,49 +1595,56 @@ function colorNickname(label) {
     return scope && window.SudaRoster?.current && roster?.state === 'ready' &&
       ['server', 'channel', 'generation'].every(key => scope[key] === roster[key]) ? roster : null;
   };
+  const keys = ['server', 'channel', 'generation', 'membership', 'mapping_generation', 'availability_generation'];
+  const capture = (roster, member) => member && {
+    ...Object.fromEntries(keys.map(key => [key, roster[key]])), join: window.SudaChannelControls.binding.join,
+    member: member.member, nickname: member.nickname
+  };
   const target = row => {
-    const roster = snapshot(), member = roster?.members.find(member => member.member === row.dataset.member);
-    return member ? {membership: roster.membership, member: member.member, nickname: member.nickname} : null;
+    const roster = snapshot();
+    return capture(roster, roster?.members.find(member => member.member === row.dataset.member));
+  };
+  const forNickname = nickname => {
+    const roster = snapshot();
+    if (!roster) return null;
+    const key = value => foldIrcNickname(value, roster.case_mapping);
+    const matches = roster.members.filter(member => key(member.nickname) === key(nickname));
+    return matches.length === 1 ? capture(roster, matches[0]) : null;
   };
   const current = selected => {
     const roster = snapshot();
     return roster && selected.membership === roster.membership &&
+      (!Object.hasOwn(selected, 'join') || selected.join === window.SudaChannelControls.binding.join &&
+        keys.every(key => selected[key] === roster[key])) &&
       roster.members.some(member => member.member === selected.member && member.nickname === selected.nickname);
   };
-  window.SudaMemberActions = Object.freeze({target, current});
-  const update = () => {
-    const roster = snapshot(), controls = window.SudaChannelControls;
-    for (const button of list.querySelectorAll('[data-channel-action]'))
-      button.disabled = !roster || controls.busy || button.dataset.channelAction !== 'kick' && !roster.role_modes?.includes(button.dataset.channelAction[1]);
-    if (!window.SudaRoster?.current || controls.busy) for (const menu of list.querySelectorAll('.member-menu')) {
-      if (menu.open && menu.contains(document.activeElement)) menu.querySelector('summary').focus();
-      menu.open = false;
-    }
+  const canModerate = action => {
+    const roster = snapshot();
+    return roster && !window.SudaChannelControls.busy &&
+      (action === 'kick' || roster.role_modes?.includes(action[1]));
   };
-  list.addEventListener('click', async event => {
-    const button = event.target.closest('[data-channel-action]');
-    if (!button || button.disabled || !/^[+-][vo]$/.test(button.dataset.channelAction)) return;
-    const selected = target(button.closest('.member-row')), binding = window.SudaChannelControls.binding;
-    if (!selected) return;
-    const menu = button.closest('details'); menu.querySelector('summary').focus(); menu.open = false;
+  const update = () => {
+    for (const button of list.querySelectorAll('[data-channel-action]'))
+      button.disabled = !canModerate(button.dataset.channelAction);
+  };
+  const role = async (selected, mode) => {
+    const binding = window.SudaChannelControls.binding;
+    if (!current(selected) || !canModerate(mode)) return;
     status.textContent = 'Waiting for IRC confirmation…';
     try {
       const result = await window.SudaChannelControls.request('channel.role',
-        {membership: selected.membership, member: selected.member, mode: button.dataset.channelAction});
+        {membership: selected.membership, member: selected.member, mode});
       if (!result || !window.SudaChannelControls.binding || binding.join !== window.SudaChannelControls.binding.join) return;
-      status.textContent = result.state === 'unchanged' ? 'The member already has that role state.' : result.state === 'confirmed' ? 'IRC confirmed ' + button.dataset.channelAction + ' for ' + selected.nickname + '.' :
+      status.textContent = result.state === 'unchanged' ? 'The member already has that role state.' : result.state === 'confirmed' ? 'IRC confirmed ' + mode + ' for ' + selected.nickname + '.' :
         result.state === 'refused' ? 'IRC refused the role change.' : 'Role change unconfirmed. It will not be replayed.';
     } catch (error) { status.textContent = error.code ? error.message : 'Role change unconfirmed. It will not be replayed.'; }
-  });
-  list.addEventListener('keydown', event => {
-    const menu = event.target.closest('.member-menu'); if (!menu) return;
-    if (event.key === 'Escape') { event.preventDefault(); menu.open = false; menu.querySelector('summary').focus(); return; }
-    if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
-    const buttons = [...menu.querySelectorAll('[role="menuitem"]')].filter(button => !button.disabled); if (!buttons.length) return;
-    event.preventDefault(); menu.open = true;
-    const index = buttons.indexOf(event.target), delta = event.key === 'ArrowUp' ? -1 : 1;
-    const next = index < 0 ? (delta < 0 ? buttons.length - 1 : 0) : (index + delta + buttons.length) % buttons.length;
-    buttons[event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : next].focus();
+  };
+  window.SudaMemberActions = Object.freeze({target, forNickname, current, canModerate, role});
+  list.addEventListener('click', event => {
+    const button = event.target.closest('[data-channel-action]');
+    if (!button || button.disabled || !/^[+-][vo]$/.test(button.dataset.channelAction)) return;
+    const selected = target(button.closest('.member-row'));
+    if (selected) role(selected, button.dataset.channelAction);
   });
   for (const name of ['channel-controls', 'roster', 'roster-stale', 'conversation-scope', 'disconnected'])
     document.addEventListener('sudagureum:' + name, update);
@@ -1643,7 +1703,7 @@ function colorNickname(label) {
     retained = {key: key(selected.binding, selected.target), reason: input.value};
     if (dialog.open) dialog.close();
     const opener = selected.opener?.isConnected && !selected.opener.closest('[hidden], [inert]') ? selected.opener : document.getElementById('draft');
-    opener?.focus();
+    opener?.focus({preventScroll: true});
     selected.resolve(choice);
   };
   const update = () => {
@@ -1676,13 +1736,8 @@ function colorNickname(label) {
   document.getElementById('kick-cancel').addEventListener('click', () => finish(null));
   dialog.addEventListener('cancel', event => { event.preventDefault(); finish(null); });
   dialog.addEventListener('close', () => { if (!dialog.open) finish(null); });
-  window.SudaMemberActions = Object.freeze({...actions, confirmKick});
-  document.getElementById('members-list').addEventListener('click', async event => {
-    const button = event.target.closest('[data-channel-action="kick"]');
-    if (!button || button.disabled) return;
-    const selected = actions.target(button.closest('.member-row'));
-    if (!selected) return;
-    const menu = button.closest('details'); menu.querySelector('summary').focus(); menu.open = false;
+  const kick = async selected => {
+    if (!actions.current(selected) || !actions.canModerate('kick')) return;
     try {
       const choice = await confirmKick(selected);
       if (!choice) return;
@@ -1694,7 +1749,14 @@ function colorNickname(label) {
       status.textContent = result.state === 'confirmed' ? 'IRC confirmed the kick of ' + selected.nickname + '.' :
         result.state === 'refused' ? 'IRC refused the kick. The reason is retained for this member.' :
         'Kick unconfirmed. The reason is retained; it will not be replayed.';
-    } catch (error) { status.textContent = error.code ? error.message : error.message || 'Kick unconfirmed. It will not be replayed.'; }
+    } catch (error) { status.textContent = error.message || 'Kick unconfirmed. It will not be replayed.'; }
+  };
+  window.SudaMemberActions = Object.freeze({...actions, confirmKick, kick});
+  document.getElementById('members-list').addEventListener('click', event => {
+    const button = event.target.closest('[data-channel-action="kick"]');
+    if (!button || button.disabled) return;
+    const selected = actions.target(button.closest('.member-row'));
+    if (selected) kick(selected);
   });
   for (const name of ['channel-controls', 'roster', 'roster-stale', 'conversation-scope', 'disconnected'])
     document.addEventListener('sudagureum:' + name, update);
@@ -1722,6 +1784,174 @@ function colorNickname(label) {
   });
   for (const name of ['roster', 'roster-stale', 'channel-controls', 'conversation-scope', 'disconnected'])
     document.addEventListener('sudagureum:' + name, refresh);
+})();
+
+// The archive records a nickname, so a history menu addresses its current holder.
+(() => {
+  const table = document.getElementById('history-messages'), form = document.getElementById('composer');
+  if (!table || !form) return;
+  const log = document.getElementById('history-log');
+  const draft = document.getElementById('draft');
+  const actions = window.SudaMemberActions;
+  const peers = window.SudaPeers;
+  let open = null;
+
+  const visible = trigger => trigger.isConnected && !trigger.closest('[inert], [hidden]') &&
+    trigger.getClientRects().length;
+  const visibility = () => document.dispatchEvent(new CustomEvent('sudagureum:visibility'));
+  const dismiss = (returnFocus = false) => {
+    if (!open) return;
+    const {menu, trigger} = open;
+    open = null;
+    if (returnFocus && visible(trigger)) trigger.focus({preventScroll: true});
+    menu.open = false; trigger.setAttribute('aria-expanded', 'false');
+    if (trigger.matches('.history-nickname')) menu.lastElementChild.replaceChildren();
+    visibility();
+  };
+  const containsFocus = () => open?.menu.contains(document.activeElement);
+  const enabled = () => [...open.menu.querySelectorAll('[role="menuitem"]:enabled')];
+  const focusOption = button => {
+    button?.focus({preventScroll: true});
+    if (!button) return;
+    const options = open.menu.lastElementChild;
+    const pane = options.getBoundingClientRect(), row = button.getBoundingClientRect();
+    if (row.bottom > pane.bottom) options.scrollTop += row.bottom - pane.bottom;
+    else if (row.top < pane.top) options.scrollTop += row.top - pane.top;
+  };
+  const positionHistoryMenu = () => {
+    if (!open?.history) return;
+    const {menu, trigger} = open, box = menu.lastElementChild;
+    const anchor = trigger.getBoundingClientRect(), logRect = log.getBoundingClientRect();
+    const viewport = window.visualViewport, margin = 8;
+    const left = (viewport?.offsetLeft ?? 0) + margin, top = (viewport?.offsetTop ?? 0) + margin;
+    const right = left + (viewport?.width ?? document.documentElement.clientWidth) - 2 * margin;
+    const bottom = top + (viewport?.height ?? document.documentElement.clientHeight) - 2 * margin;
+    if (right <= left || bottom <= top || anchor.bottom <= Math.max(top, logRect.top) ||
+        anchor.top >= Math.min(bottom, logRect.bottom) || anchor.right <= left || anchor.left >= right) {
+      dismiss(containsFocus());
+      return;
+    }
+    box.style.maxWidth = right - left + 'px';
+    box.style.maxHeight = bottom - top + 'px';
+    const {width, height} = box.getBoundingClientRect();
+    const below = anchor.bottom + 4, above = anchor.top - height - 4;
+    const logTop = Math.max(top, logRect.top + log.clientTop);
+    const logBottom = Math.min(bottom, logRect.top + log.clientTop + log.clientHeight);
+    const y = below + height <= logBottom || above < logTop && below + height <= bottom ? below : above;
+    box.style.left = Math.max(left, Math.min(anchor.left, right - width)) + 'px';
+    box.style.top = Math.max(top, Math.min(y, bottom - height)) + 'px';
+  };
+  const canMessage = (nickname, kind) => {
+    if (peers.busy) return false;
+    if (kind !== 'address' || !actions) return true;
+    const controls = window.SudaChannelControls;
+    return (!controls.binding || window.SudaRoster?.current) && !actions.forNickname(nickname);
+  };
+  const refresh = () => {
+    if (!open) return;
+    const {menu, trigger, history, target, kind, nickname} = open;
+    if (!visible(trigger) || (target && !actions.current(target)) ||
+        (history && kind === 'address' && actions?.forNickname(nickname))) {
+      dismiss(containsFocus());
+      return;
+    }
+    if (!history) return;
+    for (const button of menu.querySelectorAll('[role="menuitem"]')) {
+      if (button.matches('.member-reply')) button.disabled = false;
+      else if (button.matches('.member-message')) button.disabled = !canMessage(nickname, kind);
+      else if (button.matches('.member-whois')) button.disabled = !target;
+      else button.disabled = !target || !actions.canModerate(button.dataset.channelAction);
+    }
+  };
+  const show = (menu, edge) => {
+    dismiss();
+    const trigger = menu.firstElementChild, history = trigger.matches('.history-nickname');
+    const nickname = trigger.textContent;
+    const target = history ? actions?.forNickname(nickname) : actions?.target(menu.closest('.member-row'));
+    const kind = target ? 'current' : form.dataset.kind === 'peer' && nickname === form.dataset.target ? 'reply' : 'address';
+    open = {menu, trigger, history, nickname, target, kind};
+    if (history) {
+      const address = target?.nickname ?? nickname, options = menu.lastElementChild;
+      options.setAttribute('aria-label', 'Actions for ' + address);
+      memberMenuOptions(options, address, kind);
+    }
+    menu.open = true; trigger.setAttribute('aria-expanded', 'true');
+    refresh(); positionHistoryMenu();
+    if (!open) return;
+    document.dispatchEvent(new CustomEvent('sudagureum:popup-open', {detail: menu}));
+    visibility();
+    const buttons = enabled();
+    focusOption(edge === 'last' ? buttons.at(-1) : buttons[0]);
+  };
+
+  document.addEventListener('click', event => {
+    const trigger = event.target.closest('.member-menu > summary');
+    if (trigger) {
+      event.preventDefault();
+      const menu = trigger.parentElement;
+      if (open?.menu === menu) dismiss(true);
+      else show(menu, 'first');
+      return;
+    }
+    const button = event.target.closest('.member-menu [role="menuitem"]');
+    if (!open || !button || button.disabled || !open.menu.contains(button)) return;
+    const {history, target, trigger: opener, nickname, kind} = open;
+    const action = button.dataset.channelAction;
+    dismiss(true);
+    if (!history) return; // The roster's existing handlers still receive this click.
+    if (target && !actions.current(target) || button.matches('.member-message') && !canMessage(nickname, kind)) return;
+    if (button.matches('.member-reply')) draft.focus({preventScroll: true});
+    else if (button.matches('.member-whois')) window.SudaWhois(target.member, opener);
+    else if (action === 'kick') actions.kick(target);
+    else if (action) actions.role(target, action);
+    else if (button.matches('.member-message')) {
+      peers.open(target ?? {nickname}).catch(error => {
+        document.getElementById('send-status').textContent = error.message;
+      });
+    }
+  }, true);
+  document.addEventListener('keydown', event => {
+    const menu = event.target.closest('.member-menu');
+    if (event.key === 'Escape' && open) {
+      event.preventDefault(); dismiss(true);
+      return;
+    }
+    if (event.key === 'Tab' && open && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      dismiss(containsFocus());
+      return;
+    }
+    if (!menu || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const last = event.key === 'ArrowUp' || event.key === 'End';
+    if (open?.menu !== menu) { show(menu, last ? 'last' : 'first'); return; }
+    const buttons = enabled(), index = buttons.indexOf(event.target);
+    if (!buttons.length) return;
+    const next = index < 0 ? (last ? buttons.length - 1 : 0) :
+      (index + (last ? -1 : 1) + buttons.length) % buttons.length;
+    focusOption(buttons[event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : next]);
+  }, true);
+  document.addEventListener('focusin', event => {
+    if (open && !open.menu.contains(event.target)) dismiss();
+  });
+  document.addEventListener('pointerdown', event => {
+    if (open && !open.menu.contains(event.target)) dismiss();
+  });
+  document.addEventListener('sudagureum:popup-open', event => {
+    if (open && open.menu !== event.detail) dismiss();
+  });
+  document.addEventListener('sudagureum:visibility', () => {
+    if (open && !visible(open.trigger)) dismiss();
+  });
+  const resize = () => dismiss(containsFocus());
+  window.addEventListener('resize', resize);
+  window.visualViewport?.addEventListener('resize', resize);
+  window.visualViewport?.addEventListener('scroll', positionHistoryMenu, {passive: true});
+  log.addEventListener('scroll', positionHistoryMenu, {passive: true});
+  for (const name of ['roster', 'roster-stale', 'channel-controls'])
+    document.addEventListener('sudagureum:' + name, refresh);
+  for (const name of ['conversation-scope', 'disconnected', 'resume'])
+    document.addEventListener('sudagureum:' + name, resize);
+  window.addEventListener('pagehide', () => dismiss());
 })();
 
 // Enhance the server-rendered workspace only when native focus isolation is available.
@@ -1924,7 +2154,7 @@ function colorNickname(label) {
   });
   backdrop.addEventListener('click', () => closeDrawer());
   document.addEventListener('keydown', event => {
-    if (document.querySelector('dialog:modal')) return;
+    if (event.defaultPrevented || document.querySelector('dialog:modal')) return;
     if (event.key === 'Escape') {
       if (event.target === document.getElementById('draft') &&
           document.getElementById('nickname-completion')?.hidden === false) return;
@@ -2007,13 +2237,13 @@ function colorNickname(label) {
   const table = document.getElementById('history-messages');
   const selector = '.history-nickname';
   const clipped = label => label.scrollWidth > label.clientWidth;
-  let hovered = null, focused = null, dismissed = null, frame = 0;
+  let hovered = null, focused = null, dismissed = null, frame = 0, pointer = null;
 
   const refresh = () => {
     frame = 0;
-    if (hovered && !hovered.parentElement?.matches(':hover')) hovered = null;
+    if (hovered && labelInCell(document.elementFromPoint(pointer.x, pointer.y)) !== hovered) hovered = null;
     const label = hovered || focused;
-    if (!label?.isConnected || label === dismissed || !clipped(label)) {
+    if (!label?.isConnected || label === dismissed || label.closest('[inert], .member-menu[open]') || !clipped(label)) {
       overlay.hidden = true;
       return;
     }
@@ -2045,12 +2275,21 @@ function colorNickname(label) {
   const schedule = () => { if (!frame) frame = requestAnimationFrame(refresh); };
   const sizes = new ResizeObserver(entries => {
     for (const {target} of entries) {
+      if (target.tagName === 'SUMMARY') continue;
       if (clipped(target)) target.tabIndex = 0;
       else target.removeAttribute('tabindex');
     }
     if (hovered || focused) schedule();
   });
-  const observeLabel = label => { colorNickname(label); sizes.observe(label); };
+  const observeLabel = label => {
+    if (label.tagName !== 'SUMMARY' && label.closest('tr[data-archive-id]') &&
+        window.SudaPeers?.validNickname(label.textContent)) {
+      const menu = memberMenu(label.textContent, true);
+      label.replaceWith(menu); label = menu.firstElementChild;
+    }
+    colorNickname(label); sizes.observe(label);
+  };
+
   for (const label of table.querySelectorAll(selector)) observeLabel(label);
 
   // Archive refreshes and local attempts can move or replace rows.
@@ -2075,11 +2314,15 @@ function colorNickname(label) {
     ? target.closest('td:nth-child(2)')?.querySelector(selector) ?? null : null;
   table.addEventListener('pointerover', event => {
     if (event.pointerType === 'touch') return;
+    pointer = {x: event.clientX, y: event.clientY};
     const label = labelInCell(event.target);
     if (hovered === label) return;
     hovered = label;
     dismissed = null;
     schedule();
+  });
+  table.addEventListener('pointermove', event => {
+    if (event.pointerType !== 'touch') pointer = {x: event.clientX, y: event.clientY};
   });
   table.addEventListener('pointerout', event => {
     if (!hovered || labelInCell(event.relatedTarget) === hovered) return;
@@ -2104,6 +2347,7 @@ function colorNickname(label) {
     }
   }, true);
   const moved = () => { if (hovered || focused) schedule(); };
+  document.addEventListener('sudagureum:visibility', moved);
   document.addEventListener('scroll', moved, {capture: true, passive: true});
   window.addEventListener('resize', moved);
   window.visualViewport?.addEventListener('resize', moved);

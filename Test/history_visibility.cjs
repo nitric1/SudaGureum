@@ -67,7 +67,7 @@ async function visibilityCases(page, fixture) {
     await expect(page.locator('#new-messages')).toBeHidden();
     assert.equal((await reads(page)).at(-1).params.displayed,await lastID(page));
     await draft.fill(''); await end(); await settle(page);
-    const menu=page.locator('.member-menu').first();
+    const menu=page.locator('#members-list .member-menu').first();
     await menu.evaluate(node => { node.dataset.readTestMenu='true'; });
     await menu.locator('summary').click();
     assert.equal(await overlaps('.member-menu[open] [role=menu]'),true,'Actions must actually overlap the log');
@@ -80,6 +80,33 @@ async function visibilityCases(page, fixture) {
     await expect.poll(async () => (await reads(page)).length).toBeGreaterThan(count);
     assert.equal((await reads(page)).at(-1).params.displayed,await lastID(page));
     await expect(page.locator('#new-messages')).toBeHidden();
+    await log.evaluate(node => { node.scrollTop -= 80; });
+    await settle(page);
+    const olderId = await log.evaluate(node => {
+        const top = node.getBoundingClientRect().top;
+        return Array.from(node.querySelectorAll('tr[data-archive-id]')).find(row => row.getBoundingClientRect().top > top + 10).id;
+    });
+    const olderNick = log.locator('#' + olderId + ' summary.history-nickname');
+    const olderPosition = await log.evaluate(node => node.scrollTop);
+    await olderNick.click();
+    await page.keyboard.press('Escape');
+    await expect(olderNick).toBeFocused();
+    assert.equal(await log.evaluate(node => node.scrollTop),olderPosition,'Opening and closing actions shifted older history');
+    await end(); await settle(page);
+    const historyNickname = log.locator('tr[data-archive-id]').last().locator('summary.history-nickname');
+    await historyNickname.click();
+    const historyMenu = '#history-log .member-menu[open] [role=menu]';
+    assert.equal(await overlaps(historyMenu),true,'History nickname actions must actually overlap the log');
+    count=(await reads(page)).length;
+    await fixture('messages','history nickname covered incoming'); await arrived('history nickname covered incoming');
+    await end(); await settle(page);
+    await expect(page.locator(historyMenu)).toBeVisible();
+    assert.equal((await reads(page)).length,count,'Open history nickname menu advanced read');
+    await page.keyboard.press('Escape');
+    await expect.poll(async () => (await reads(page)).length).toBeGreaterThan(count);
+    assert.equal((await reads(page)).at(-1).params.displayed,await lastID(page));
+    await expect(page.locator('#new-messages')).toBeHidden();
+    assert.ok(await log.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop <= 1), 'Dismissal lost the live end');
     // The actual incoming rows remain present exactly once throughout every covering/dismissal cycle.
     for (const text of ['ancestor-clipped incoming','completion-covered incoming','completion-dismiss incoming','actions-covered incoming']) await arrived(text);
 }

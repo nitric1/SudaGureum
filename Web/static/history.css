@@ -70,7 +70,7 @@ h1,h2,h3,h4,p { margin:0; }
 .details-content section { margin:10px 0; }
 .details-content ul,.details-content ol { padding-left:20px; }
 .workspace-content { display:flex; flex:1; min-height:0; min-width:0; }
-.workspace-chat { display:flex; flex:1; flex-direction:column; min-height:0; min-width:0; }
+.workspace-chat { position:relative; display:flex; flex:1; flex-direction:column; min-height:0; min-width:0; }
 #history-log { overflow:auto; flex:1; min-height:0; padding:8px 14px; overflow-anchor:none; scrollbar-gutter:stable; }
 #history-log > p, #history-log > section { margin:5px 0; }
 #history-messages { display:grid; grid-template-columns:38px max-content minmax(0,1fr); column-gap:9px; width:100%; border-collapse:collapse; }
@@ -131,19 +131,22 @@ tr:target { outline:2px solid #aa7419; outline-offset:-2px; background:#f3eacb; 
 .workspace-composer #members-status { margin-bottom:4px; padding-left:7px; border-left:2px solid var(--line); overflow-wrap:anywhere; }
 #members-list { list-style:none; margin:8px 0; padding:0; overflow-wrap:anywhere; }
 .member-row { display:flex; flex-wrap:nowrap; gap:4px; align-items:center; min-height:24px; font:13px var(--mono); padding:3px 0; }
-.member-nickname { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.member-nickname { display:block; inline-size:max-content; max-inline-size:100%; min-block-size:18px; align-content:center; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .member-prefix { flex:none; min-width:1ch; white-space:pre; color:var(--green); }
-.member-actions { flex:none; margin-left:auto; }
-.member-whois,.member-message { font-size:11px; padding:1px 4px; }
 #member-whois { position:sticky; top:0; z-index:1; max-height:min(18rem,35dvh); overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; border:1px solid var(--line); margin:8px 0; padding:8px; background:var(--paper); font-size:12px; }
+#member-whois.history-member-whois { position:absolute; inset:8px 16px auto auto; z-index:3; width:min(24rem,calc(100% - 32px)); margin:0; box-shadow:0 2px 8px #19383133; }
+#whois-close { margin:4px 0; }
 #whois-details { overflow-wrap:anywhere; }
 #whois-details dt { font-weight:bold; }
 #whois-details dd { margin-left:10px; white-space:pre-wrap; }
-.member-menu { display:block; }
-.member-menu > summary { display:grid; place-items:center; width:24px; min-height:24px; border-radius:3px; background:#e9eddf; color:var(--green); list-style:none; font:18px/1 var(--mono); }
+.member-menu { display:block; min-width:0; }
+.member-row > .member-menu { flex:1; }
+.member-menu > summary { list-style:none; }
 .member-menu > summary::-webkit-details-marker { display:none; }
-.member-menu[open] > summary, .member-menu > summary:hover { background:#dce6d2; }
+.member-menu > summary:hover, .member-menu > summary:focus-visible { text-decoration:underline; }
 .member-menu [role=menu] { position:fixed; top:48px; right:184px; z-index:4; width:min(14rem,calc(100vw - 24px)); max-height:calc(100dvh - 60px); overflow:auto; background:var(--paper); color:var(--ink); border:1px solid var(--line); padding:4px; }
+#history-messages .member-menu [role=menu] { inset:auto; }
+.member-menu-context { margin:0 4px 4px; color:var(--muted); font:12px/1.4 "Segoe UI",system-ui,sans-serif; text-align:start; overflow-wrap:anywhere; }
 .member-menu [role=menuitem] { display:block; width:100%; text-align:start; }
 #kick-confirm { max-width:min(460px,92vw); border:1px solid var(--line); background:var(--paper); color:var(--ink); padding:20px; overflow-wrap:anywhere; }
 #kick-confirm::backdrop { background:#152d2780; }
@@ -194,7 +197,7 @@ tr:target { outline:2px solid #aa7419; outline-offset:-2px; background:#f3eacb; 
 #channel-control-status { font-size:12px; overflow-wrap:anywhere; }
 .member-menu [role=menuitem] { font-size:12px; padding:4px 8px; }
 @media(max-width:1000px) { .member-menu [role=menu] { right:164px; } }
-@media(max-width:760px) { .member-menu > summary { width:32px; min-height:32px; } .member-menu [role=menu] { right:12px; } }
+@media(max-width:760px) { .member-nickname { min-block-size:32px; } .member-menu [role=menu] { right:12px; } }
 
 /* Drawer controls are added only after focus isolation can be enabled. */
 .workspace-drawer-close, #workspace-nav-toggle { display:none; }
