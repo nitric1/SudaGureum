@@ -1,6 +1,6 @@
 # SudaGureum 0.11 product plan
 
-**Proposed for review.** Extend the built-in composer with six commands scoped to the open conversation's server. Preserve ordinary text, case-insensitive command names, `//` for a literal slash, isolated drafts and pending-send recovery. Invalid commands produce local feedback and send nothing.
+Extend the built-in composer with six commands scoped to the open conversation's server. Preserve ordinary text, case-insensitive command names, `//` for a literal slash, isolated drafts and pending-send recovery. Invalid commands produce local feedback and send nothing.
 
 ## Commands and acceptance
 
