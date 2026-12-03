@@ -185,15 +185,15 @@ namespace SudaGureum
         return id;
     }
 
-    std::vector<LogLine> Archive::readRecentMessages(const std::string &serverName, int64_t conversationId, size_t lines)
+    std::vector<LogLine> Archive::readRecentMessages(const std::string &serverName, int64_t conversationId, size_t lines, HistoryView view)
     {
-        return ArchiveDB::instance().fetchMessages(userId_, serverName, conversationId, lines);
+        return ArchiveDB::instance().fetchMessages(userId_, serverName, conversationId, lines, std::nullopt, std::nullopt, view);
     }
 
     std::vector<LogLine> Archive::readEarlierMessages(const std::string &serverName, int64_t conversationId,
-        int64_t beforeId, size_t lines)
+        int64_t beforeId, size_t lines, HistoryView view)
     {
-        return ArchiveDB::instance().fetchMessages(userId_, serverName, conversationId, lines, beforeId);
+        return ArchiveDB::instance().fetchMessages(userId_, serverName, conversationId, lines, beforeId, std::nullopt, view);
     }
 
     void Archive::updateCollection(const std::string &serverName, int64_t conversationId,
@@ -204,15 +204,15 @@ namespace SudaGureum
     }
 
     std::vector<LogLine> Archive::readLaterMessages(const std::string &serverName, int64_t conversationId,
-        int64_t afterId, size_t lines)
+        int64_t afterId, size_t lines, HistoryView view)
     {
-        return ArchiveDB::instance().fetchMessages(userId_, serverName, conversationId, lines, std::nullopt, afterId);
+        return ArchiveDB::instance().fetchMessages(userId_, serverName, conversationId, lines, std::nullopt, afterId, view);
     }
 
     std::optional<std::vector<LogLine>> Archive::readMessageContext(const std::string &serverName, int64_t conversationId,
-        int64_t messageId, size_t beforeLines, size_t afterLines)
+        int64_t messageId, size_t beforeLines, size_t afterLines, HistoryView view)
     {
-        return ArchiveDB::instance().fetchMessageContext(userId_, serverName, conversationId, messageId, beforeLines, afterLines);
+        return ArchiveDB::instance().fetchMessageContext(userId_, serverName, conversationId, messageId, beforeLines, afterLines, view);
     }
 
     SubmissionChanges Archive::submissionChanges(const std::string &serverName, int64_t conversationId,

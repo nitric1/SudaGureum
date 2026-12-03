@@ -45,9 +45,10 @@ namespace SudaGureum
         std::vector<LogLine> fetchLogs(const std::string &userId, const std::string &serverName, int64_t conversationId,
             std::chrono::system_clock::time_point end, size_t count, bool includeEnd, bool messagesOnly = false);
         std::vector<LogLine> fetchMessages(const std::string &userId, const std::string &serverName, int64_t conversationId,
-            size_t count, std::optional<int64_t> beforeId = std::nullopt, std::optional<int64_t> afterId = std::nullopt);
+            size_t count, std::optional<int64_t> beforeId = std::nullopt, std::optional<int64_t> afterId = std::nullopt,
+            HistoryView view = HistoryView::Messages);
         std::optional<std::vector<LogLine>> fetchMessageContext(const std::string &userId, const std::string &serverName,
-            int64_t conversationId, int64_t messageId, size_t beforeCount, size_t afterCount);
+            int64_t conversationId, int64_t messageId, size_t beforeCount, size_t afterCount, HistoryView view = HistoryView::Messages);
         SubmissionChanges submissionChanges(const std::string &userId, const std::string &serverName,
             int64_t conversationId, int64_t after, size_t count);
         std::optional<int64_t> insertLog(const std::string &userId, const std::string &serverName, int64_t conversationId,
@@ -81,7 +82,7 @@ namespace SudaGureum
         std::vector<ConversationRecord> readConversationCatalog(const std::string &userId); // Caller holds lock_ and read/write transaction.
         std::vector<LogLine> fetchLogs(SQLite::Statement &query);
         std::vector<LogLine> fetchMessagesInTransaction(int64_t conversationId, size_t count, std::optional<int64_t> beforeId,
-            std::optional<int64_t> afterId, std::optional<int64_t> messageId = std::nullopt); // Caller holds lock_ and a read/write transaction.
+            std::optional<int64_t> afterId, HistoryView view, std::optional<int64_t> messageId = std::nullopt); // Caller holds lock_ and a read/write transaction.
         std::vector<ConversationUnread> readUnreadCounts(const std::string &userId, const std::optional<std::string> &serverName,
             std::optional<int64_t> conversationId = std::nullopt); // Caller holds lock_ and a read/write transaction.
         MentionSnapshot readUnreadMentions(const std::string &userId, size_t count,

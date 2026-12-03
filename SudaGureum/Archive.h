@@ -5,6 +5,7 @@
 namespace SudaGureum
 {
     enum class ConversationKind { Channel, Peer };
+    enum class HistoryView { Messages, MessagesAndNotices };
 
     struct ConversationRecord
     {
@@ -211,13 +212,14 @@ namespace SudaGureum
             std::chrono::system_clock::time_point begin, std::chrono::system_clock::time_point end);
         std::vector<LogLine> read(const std::string &serverName, int64_t conversationId,
             std::chrono::system_clock::time_point end, size_t lines, bool includeEnd);
-        std::vector<LogLine> readRecentMessages(const std::string &serverName, int64_t conversationId, size_t lines);
+        std::vector<LogLine> readRecentMessages(const std::string &serverName, int64_t conversationId, size_t lines,
+            HistoryView view = HistoryView::Messages);
         std::vector<LogLine> readEarlierMessages(const std::string &serverName, int64_t conversationId,
-            int64_t beforeId, size_t lines);
+            int64_t beforeId, size_t lines, HistoryView view = HistoryView::Messages);
         std::vector<LogLine> readLaterMessages(const std::string &serverName, int64_t conversationId,
-            int64_t afterId, size_t lines);
+            int64_t afterId, size_t lines, HistoryView view = HistoryView::Messages);
         std::optional<std::vector<LogLine>> readMessageContext(const std::string &serverName, int64_t conversationId,
-            int64_t messageId, size_t beforeLines, size_t afterLines);
+            int64_t messageId, size_t beforeLines, size_t afterLines, HistoryView view = HistoryView::Messages);
         SubmissionChanges submissionChanges(const std::string &serverName, int64_t conversationId,
             int64_t after, size_t lines);
         std::optional<int64_t> insert(const std::string &serverName, int64_t conversationId, const LogLine &logLine);

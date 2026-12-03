@@ -51,7 +51,7 @@ function fixture({source='source',kind='channel',draftText,operation='submission
  const batch=(request,extra={})=>{
   const state={send:{available:true,feedback:''},submissions:{revision:'42',changes:[]}};
   if(kind==='channel')Object.assign(state,{controls:{available:false,join:null},topic:{text:null,state:'unknown',revision:'0'},collection:{state:'collecting',gaps:[]},membership:{state:'joined',reason:''}});
-  return {server:'net',conversation:current,kind,generation:request.params.generation,mode:'snapshot',history:'after',reset:null,entries:[],more:false,state,position:{server:'net',conversation:current,epoch:'epoch',message:'10',submission:'42',gap:'0',send:'0'},...extra};
+  return {server:'net',conversation:current,kind,generation:request.params.generation,mode:'snapshot',history:'after',reset:null,entries:[],more:false,state,position:{server:'net',conversation:current,history_view:request.params.history_view,epoch:'epoch',message:'10',submission:'42',gap:'0',send:'0'},...extra};
  };
  const account=socket=>{const request=socket.sent.find(r=>r.op==='account.open');socket.reply({type:'result',id:request.id,data:{generation:request.params.generation,epoch:'epoch',revision:'1',state:{servers:[{key:'net',connection:{state:'connected'}}]}}});};
  const selected=async(socket,request=socket.sent.find(r=>r.op==='conversation.open'))=>{socket.reply({type:'result',id:request.id,data:batch(request)});await tick();};

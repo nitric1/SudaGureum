@@ -10,6 +10,7 @@ namespace SudaGureum
 {
     namespace
     {
+        const std::string MixedHistoryView = "messages_and_notices";
         template<size_t N> const char *stateName(int value, const char *const (&names)[N])
         {
             return value >= 0 && static_cast<size_t>(value) < N ? names[value] : "unknown";
@@ -982,21 +983,25 @@ namespace SudaGureum
         if(request.parameters_.empty() || envelope.Parse<rapidjson::kParseIterativeFlag>(request.parameters_.c_str()).HasParseError())
         { error(request, "invalid_request"); return; }
         const auto &params = envelope["params"];
-        if(params.MemberCount() != 3 && params.MemberCount() != 4) { error(request, "invalid_request"); return; }
+        if(params.MemberCount() < 3 || params.MemberCount() > 5) { error(request, "invalid_request"); return; }
         std::set<std::string> keys;
         for(auto iterator = params.MemberBegin(); iterator != params.MemberEnd(); ++iterator)
         {
             const auto &member = *iterator;
             const std::string key(member.name.GetString(), member.name.GetStringLength());
-            if(!keys.insert(key).second || (key == "position" ? !member.value.IsObject() :
+            if(!keys.insert(key).second ||
+                (key != "server" && key != "conversation" && key != "generation" && key != "position" && key != "history_view") ||
+                (key == "position" ? !member.value.IsObject() :
                 (!member.value.IsString() || !member.value.GetStringLength())))
             { error(request, "invalid_request"); return; }
         }
-        if(!keys.contains("server") || !keys.contains("conversation") || !keys.contains("generation") ||
-            (keys.size() == 4 && !keys.contains("position")))
+        if(!keys.contains("server") || !keys.contains("conversation") || !keys.contains("generation"))
         { error(request, "invalid_request"); return; }
         if(params["generation"].GetStringLength() > 256) { error(request, "invalid_request"); return; }
         auto value = [&](const char *key) { return std::string(params[key].GetString(), params[key].GetStringLength()); };
+        const auto historyView = keys.contains("history_view") ? HistoryView::MessagesAndNotices : HistoryView::Messages;
+        if(keys.contains("history_view") && value("history_view") != MixedHistoryView)
+        { error(request, "invalid_request"); return; }
         const auto requestedServer = value("server"), requestedChannel = value("conversation");
         int64_t id = 0;
         const auto parsed = std::from_chars(requestedChannel.data(), requestedChannel.data() + requestedChannel.size(), id);
@@ -1020,6 +1025,7 @@ namespace SudaGureum
             for(auto member = position.MemberBegin(); member != position.MemberEnd(); ++member)
                 if(!fields.emplace(member->name.GetString(), member->name.GetStringLength()).second || !member->value.IsString())
                 { error(request, "invalid_request"); return; }
+            const bool mixedPosition = fields.erase("history_view") != 0;
             if(fields != std::set<std::string>{"server", "conversation", "message", "submission", "gap", "send", "epoch"} ||
                 !counter(position["message"], after) || !counter(position["submission"], submission) ||
                 !counter(position["gap"], gap) || !counter(position["send"], send))
@@ -1027,7 +1033,9 @@ namespace SudaGureum
             auto same = [&](const char *key, const std::string &expected)
             { return std::string_view(position[key].GetString(), position[key].GetStringLength()) == expected; };
             if(!same("server", requestedServer) || !same("conversation", std::to_string(id))) reset = "conversation_mismatch";
-            else if(after && !user->archive().readMessageContext(requestedServer, id, after, 0, 0))
+            else if(mixedPosition != (historyView == HistoryView::MessagesAndNotices) ||
+                (mixedPosition && !same("history_view", MixedHistoryView))) reset = "history_view_mismatch";
+            else if(after && !user->archive().readMessageContext(requestedServer, id, after, 0, 0, historyView))
                 reset = "message_boundary_unavailable";
             else
             {
@@ -1046,7 +1054,7 @@ namespace SudaGureum
         clearConversation();
         selectionCurrent_ = std::make_shared<std::atomic<bool>>(true);
         user_ = std::move(user); server_ = requestedServer; channel_ = channel->target_;
-        conversationId_ = id; conversationKind_ = channel->kind_;
+        conversationId_ = id; conversationKind_ = channel->kind_; historyView_ = historyView;
         channelId_ = conversationKind_ == ConversationKind::Channel ? id : 0; generation_ = value("generation"); messageId_ = 0;
         submissionRevision_ = continuing ? submission : user_->archive().submissionChanges(server_, conversationId_, 0, 0).revision_;
         gapId_ = continuing ? gap : 0; sendRevision_ = 0; lastState_.clear(); initialSubmissions_.clear();
@@ -1067,8 +1075,8 @@ namespace SudaGureum
                 if(initialSubmissions_.size() == BatchSize) break;
                 initialSubmissions_.push_back(std::move(submission));
             }
-        auto entries = continuing ? user_->archive().readLaterMessages(server_, conversationId_, after, BatchSize + 1) :
-            user_->archive().readRecentMessages(server_, conversationId_, BatchSize);
+        auto entries = continuing ? user_->archive().readLaterMessages(server_, conversationId_, after, BatchSize + 1, historyView_) :
+            user_->archive().readRecentMessages(server_, conversationId_, BatchSize, historyView_);
         const bool more = entries.size() > BatchSize;
         if(more) entries.resize(BatchSize);
         messageId_ = entries.empty() ? (continuing ? after : 0) : entries.back().id_;
@@ -1397,6 +1405,7 @@ namespace SudaGureum
         json.Key("position"); json.StartObject();
         json.Key("server"); json.String(server_); json.Key("conversation"); json.String(std::to_string(conversationId_));
         json.Key("epoch"); json.String(processEpoch());
+        if(historyView_ == HistoryView::MessagesAndNotices) { json.Key("history_view"); json.String(MixedHistoryView); }
         json.Key("message"); json.String(std::to_string(messageId_));
         json.Key("submission"); json.String(std::to_string(submissionRevision_));
         json.Key("gap"); json.String(std::to_string(gapId_));
@@ -1411,7 +1420,7 @@ namespace SudaGureum
         dirty_ = false;
         try
         {
-            auto entries = user_->archive().readLaterMessages(server_, conversationId_, messageId_, BatchSize + 1);
+            auto entries = user_->archive().readLaterMessages(server_, conversationId_, messageId_, BatchSize + 1, historyView_);
             const bool more = entries.size() > BatchSize;
             if(more) entries.resize(BatchSize);
             const auto state = conversationState();

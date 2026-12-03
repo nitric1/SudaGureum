@@ -118,6 +118,7 @@ namespace SudaGureum
         std::shared_ptr<std::atomic<bool>> selectionCurrent_ = std::make_shared<std::atomic<bool>>(false);
         int64_t conversationId_ = 0, channelId_ = 0, messageId_ = 0;
         ConversationKind conversationKind_ = ConversationKind::Channel;
+        HistoryView historyView_ = HistoryView::Messages;
         int64_t submissionRevision_ = 0, gapId_ = 0;
         uint64_t sendRevision_ = 0;
         std::string lastState_, stateFingerprint_;

@@ -97,6 +97,160 @@ namespace SudaGureum
             std::cout << "PASS: Stop retires an outstanding DNS lookup before a late successful result\n";
         }
 
+        static void startupNoticeProtection(IrcClientPool &pool)
+        {
+            auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 990));
+            auto attempt = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");
+            auto socket = std::make_shared<ControlledSocket>();
+            client->attempt_ = attempt; attempt->socket_ = socket;
+            attempt->registered_ = true; attempt->welcomeServer_ = "local";
+            client->closed_ = false; client->connected_ = true; client->nickname_ = "Collector";
+            std::string startup;
+            constexpr int count = 36;
+            for(int i = 0; i < count; ++i) startup += "NOTICE Alice :hello\n";
+            attempt->startupCommands_ = StartupCommands(startup);
+            std::vector<std::string> senders;
+            client->onNotice += [&](const auto &receipt) { senders.push_back(receipt.sender_); };
+            client->read();
+            client->writeStartupOrJoin();
+            socket->receive(":Collector!u@h NOTICE Collector :hello\r\n"); // Before write completion.
+            for(int i = 0; i < count; ++i)
+            {
+                check(socket->write_ == "NOTICE Alice :hello\r\n", "Startup NOTICE wire changed");
+                const auto next = "Collector" + std::to_string(i);
+                socket->receive(":" + client->nickname_ + "!u@h NICK :" + next + "\r\n");
+                socket->complete();
+            }
+            check(attempt->noticeAliases_.size() == 32 && attempt->conservativeNoticeReceipts_ &&
+                attempt->startupWritten_ == count && client->connectionInfo().state_ == IrcClient::ConnectionInfo::Connected,
+                "Startup did not complete safely when the notice sender record filled");
+            socket->receive(":Collector!u@h NOTICE Collector35 :hello\r\n"
+                ":Collector!u@h NOTICE Collector35 :hello\r\n"
+                ":Collector33!u@h NOTICE Collector35 :hello\r\n"
+                ":Collector33 NOTICE Collector35 :hello\r\n"
+                ":Collector!different@host NOTICE Collector35 :hello\r\n"
+                ":Alice!other@host NOTICE Collector35 :hello\r\n");
+            check(senders == std::vector<std::string>{"Collector", "Alice"} && socket->writes_ == count,
+                "Own or unresolved NOTICE reached history, other user was lost, or receipt generated a reply");
+            std::vector<IrcClient::WriteOutcome> outcomes;
+            attempt->labelsEnabled_ = true;
+            auto armChat = [&](const std::string &barrier)
+            {
+                auto write = std::make_shared<IrcClient::PendingWrite>();
+                write->target_ = "Alice"; write->barrier_ = barrier; write->labeled_ = true;
+                write->callback_ = [&](auto outcome, const auto &, const auto &) { outcomes.push_back(outcome); };
+                client->awaitingResponse_ = std::move(write);
+            };
+            armChat("chat-one");
+            socket->receive(":local 401 Collector35 Alice\r\n"
+                "@label=chat-one :local ACK\r\n");
+            armChat("chat-two");
+            socket->receive(":local 401 Collector35 Alice\r\n"
+                ":local PONG local :chat-two\r\n");
+            check(outcomes == std::vector{IrcClient::WriteOutcome::Sent, IrcClient::WriteOutcome::Unknown},
+                "A shared numeric overrode a verified ACK, or an unlabelled barrier guessed reply ownership");
+
+            socket->receive(":Collector35!u@h CHGHOST changed newhost\r\n"
+                ":Collector35!changed@newhost NICK :AfterHostChange\r\n"
+                ":Collector33!u@h nOtIcE AfterHostChange :late untracked echo\r\n"
+                ":Else!other@host NOTICE AfterHostChange :no independent proof after host change\r\n");
+            check(senders.size() == 2 && attempt->noticeFallbackUserhost_.empty(),
+                "A host change forgot the identity of an unrecorded startup sender");
+            socket->readCallback_ = {};
+            client->forceClose();
+
+            client = std::shared_ptr<IrcClient>(new IrcClient(pool, 989));
+            attempt = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");
+            socket = std::make_shared<ControlledSocket>();
+            client->attempt_ = attempt; attempt->socket_ = socket;
+            attempt->registered_ = true; client->closed_ = false; client->nickname_ = "Collector";
+            startup.clear();
+            for(int i = 0; i < 65; ++i) startup += "NOTICE Peer" + std::to_string(i) + " :hello\n";
+            attempt->startupCommands_ = StartupCommands(startup);
+            client->writeStartupOrJoin();
+            for(int i = 0; i < 64; ++i) socket->complete();
+            check(socket->writes_ == 64 && !socket->writeCallback_ && attempt->noticeDestinations_.size() == 64,
+                "Untrackable startup target reached IRC");
+            client->ioc_.poll();
+            check(!client->attempt_, "Startup did not stop after exhausting target protection");
+            std::cout << "PASS: NOTICE startup alias/target bounds, early and late own echoes, proven nickname reuse\n";
+        }
+
+        static void startupNoticeAttribution(IrcClientPool &pool)
+        {
+            auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 985));
+            auto attempt = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");
+            auto socket = std::make_shared<ControlledSocket>();
+            client->attempt_ = attempt; attempt->socket_ = socket;
+            attempt->registered_ = true; attempt->labelsEnabled_ = true;
+            client->closed_ = false; client->connected_ = true; client->nickname_ = "Collector[";
+            attempt->startupCommands_ = StartupCommands("NOTICE Auth[ :AUTH startup-secret\nNOTICE #send :hello");
+            std::vector<std::string> receipts;
+            client->onNotice += [&](const auto &receipt) { receipts.push_back(receipt.text_); };
+            client->read();
+            client->writeStartupOrJoin();
+            check(socket->write_ == "NOTICE Auth[ :AUTH startup-secret\r\n", "Missing credential-directed startup write");
+            socket->complete();
+            check(socket->write_ == "NOTICE #send :hello\r\n", "Missing channel startup write");
+            socket->complete();
+            socket->receive(":local 005 Collector[ CASEMAPPING=ascii :supported\r\n"
+                ":Collector[!u@h CHGHOST user newhost\r\n"
+                ":Collector[!user@newhost NICK :Renamed\r\n"
+                ":Auth{!service@irc NOTICE Renamed :credential-service-ack\r\n"
+                ":Collector{!u@h NOTICE Renamed :old identity\r\n"
+                ":Collector{!user@newhost NOTICE Renamed :new identity before rename\r\n"
+                ":Collector{!other@different NOTICE Renamed :proven reuse\r\n");
+            check(receipts == std::vector<std::string>{"proven reuse"} && !attempt->conservativeNoticeReceipts_,
+                "Service mapping or a verified self identity was lost below the protection cap");
+
+            std::vector<IrcClient::WriteOutcome> outcomes;
+            auto chat = std::make_shared<IrcClient::PendingWrite>();
+            chat->target_ = "#send"; chat->barrier_ = "chat-label"; chat->labeled_ = true;
+            chat->callback_ = [&](auto outcome, const auto &, const auto &) { outcomes.push_back(outcome); };
+            client->awaitingResponse_ = chat;
+            client->channels_["#send"].topicMembership_ = 1;
+            check(client->part("#send", "leaving"), "Part did not enter the IRC write path");
+            socket->complete();
+            socket->receive("@label=chat-label :local 442 Renamed #send :chat refused\r\n");
+            check(outcomes == std::vector{IrcClient::WriteOutcome::Failed} &&
+                client->departingChannels_ == std::vector<std::string>{"#send"},
+                "A labeled chat rejection also completed PART");
+            socket->receive(":Renamed!user@newhost PART #send :confirmed\r\n");
+            check(client->departingChannels_.empty(), "Self PART did not confirm departure");
+            socket->readCallback_ = {};
+            client->forceClose();
+            std::cout << "PASS: NOTICE dispatch mapping, verified host changes, and labeled chat/PART ownership\n";
+        }
+
+        static void startupNoticeServiceCapacity(IrcClientPool &pool)
+        {
+            auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 983));
+            auto attempt = std::make_shared<IrcClient::Attempt>(client->ioc_, nullptr, "localhost");
+            auto socket = std::make_shared<ControlledSocket>();
+            client->attempt_ = attempt; attempt->socket_ = socket;
+            attempt->registered_ = true; client->closed_ = false;
+            client->connected_ = true; client->nickname_ = "Collector";
+            std::string startup;
+            for(int i = 0; i < 65; ++i) startup += "PRIVMSG Auth[" + std::to_string(i) + " :AUTH startup-secret\n";
+            attempt->startupCommands_ = StartupCommands(startup);
+            client->read();
+            client->writeStartupOrJoin();
+            for(int i = 0; i < 65; ++i) socket->complete();
+            check(socket->writes_ == 65 && attempt->noticeServicesSaturated_ &&
+                client->connectionInfo().state_ == IrcClient::ConnectionInfo::Connected,
+                "NOTICE receipt protection stopped a legacy PRIVMSG startup sequence");
+            std::vector<std::string> receipts;
+            client->onNotice += [&](const auto &receipt) { receipts.push_back(receipt.text_); };
+            socket->receive(":local 005 Collector CASEMAPPING=ascii :supported\r\n"
+                ":Auth{64!u@h NOTICE Collector :service acknowledgement without the token\r\n"
+                ":Other!different@host NOTICE Collector :ordinary user\r\n");
+            check(receipts == std::vector<std::string>{"ordinary user"},
+                "Service capacity leaked a credential service acknowledgement or lost unrelated notices");
+            socket->readCallback_ = {};
+            client->forceClose();
+            std::cout << "PASS: NOTICE service protection preserves legacy startup beyond capacity\n";
+        }
+
         static void queuedControl(IrcClientPool &pool)
         {
             auto client = std::shared_ptr<IrcClient>(new IrcClient(pool, 998));
@@ -480,6 +634,9 @@ namespace SudaGureum
             std::cout << "PASS: channel type validation accepts only representable IRC prefixes\n";
             IrcClientPool pool;
             stopDuringResolve(pool);
+            startupNoticeProtection(pool);
+            startupNoticeAttribution(pool);
+            startupNoticeServiceCapacity(pool);
             queuedControl(pool);
             controlBarrier(pool);
             controlAttribution(pool);

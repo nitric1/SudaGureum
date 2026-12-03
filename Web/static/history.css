@@ -103,6 +103,7 @@ h1,h2,h3,h4,p { margin:0; }
 .date-start .message-date { display:block; position:absolute; left:0; top:4px; color:var(--muted); font:11px/1.4 var(--mono); white-space:nowrap; }
 pre { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; }
 #history-messages em { color:var(--muted); }
+.notice-label { color:var(--muted); font:600 12px/1.45 var(--mono); }
 #history-messages .submission-detail, #history-messages [data-recover-id], #history-messages [data-check-id] { font-size:12px; }
 #history-messages tr[data-send-state="pending"], #history-messages tr[data-send-state="awaiting_feedback"] { background:#eeefec; }
 #history-messages tr[data-send-state="failed"], #history-messages tr[data-send-state="unknown"],

@@ -382,7 +382,7 @@ The result's `data`, and subsequent `conversation.batch` event `data`, share thi
 }
 ```
 
-Without a continuation position, the initial result contains at most 50 recent archived messages in increasing archive ID order. Subsequent events contain at most 50 later entries, including arrivals committed while the snapshot was read. Entries use stable archive IDs, receipt timestamps as decimal Unix milliseconds, `message` or `notice` kinds, and `incoming` or `outgoing` direction. Text and sender are plain UTF-8 strings, never HTML. IRC action/control text remains in `text` for the client to present. Outgoing entries associated with a submission also expose `submission`, `outcome` and `error`. An empty conversation has message position `"0"`.
+Without a continuation position, the initial result contains at most 50 recent archived messages in increasing archive ID order. Subsequent events contain at most 50 later entries, including arrivals committed while the snapshot was read. Entries use stable archive IDs, receipt timestamps as decimal Unix milliseconds, a kind, and `incoming` or `outgoing` direction. Text and sender are plain UTF-8 strings, never HTML. IRC action/control text remains in `text` for the client to present. Outgoing entries associated with a submission also expose `submission`, `outcome` and `error`. An empty conversation has message position `"0"`.
 
 Apply a complete batch before advancing its position. A successful open replaces the previous subscription; discard any event whose generation differs from the selected view. Invalid requests and unknown conversations preserve the current subscription. If a valid open fails with `unavailable`, reopen the selected conversation: the server detaches its subscription. Saved history is available for stopped or archived memberships. Opening a conversation does not mark it read.
 
@@ -404,6 +404,14 @@ Upsert `submissions.changes` by submission `id`. Each record includes `text`, `s
 
 Positions include the durable submission change revision (`submission`), last collection gap (`gap`), and process-local send change revision (`send`). These are progress markers, not counts. Initial opens include up to 50 recent unsettled/error submissions and the latest 100 collection gaps, with current high-water marks; they do not replay years of past successful sends or gaps. Displayed outgoing entries retain their own outcome context. Older history remains available through HTTPS. Topic, membership, availability, feedback, collection and outcome changes wake the subscription without requiring chat text. Identical idle state does not produce a periodic stream.
 
+### History views
+
+The default view contains only archived chat rows (type 5), including ACTION. Its position and entry format are unchanged. Add the optional top-level parameter `"history_view":"messages_and_notices"` to `conversation.open` to include archived notices (type 4) in the same ascending archive-ID order. The built-in browser uses this view for recent, earlier and exact HTTPS history and for WSS. Legacy HTTPS `/updates` remains chat-only.
+
+A mixed position has the additional string field `"history_view":"messages_and_notices"`. In this view, `position.message` names the last applied chat or notice ID in the selected conversation. A notice-only page advances this cursor. A view mismatch returns `fresh_state`, `history:"recent"` and `reset:"history_view_mismatch"`. Save the entire position and include the same top-level view when resuming, including after a service restart. IDs are stable across views. Use them to avoid displaying a row twice.
+
+A mixed entry with `kind:"notice"` includes the sender, direction, timestamp and plain body. It has no durable submission fields. Render the body literally. Notices never advance read position, change unread counts for an existing conversation, create mentions or serve as collection gap boundaries. Use the newest eligible visible chat ID for `conversation.read`. A notice ID receives `invalid_read_position`.
+
 ## Resume after a disconnect
 
 Save the complete `position` only after applying the entire batch. Include it unchanged in the next open, with a new view generation:
@@ -412,7 +420,7 @@ Save the complete `position` only after applying the entire batch. Include it un
 {"type":"request","id":"resume-1","op":"conversation.open","params":{"server":"network-a","conversation":"9007199254741011","generation":"view-2","position":{"server":"network-a","conversation":"9007199254741011","epoch":"opaque-process-epoch","message":"9007199254741020","submission":"12","gap":"0","send":"2"}}}
 ```
 
-The position object requires exactly `server`, `conversation`, `epoch`, `message`, `submission`, `gap` and `send`, all strings. Counters must be nonnegative decimal values fitting a signed 64-bit integer, except `send`, which fits an unsigned 64-bit integer. Malformed objects receive `invalid_request`. Positions are conversation-specific and are never authority for access.
+The default position object requires exactly `server`, `conversation`, `epoch`, `message`, `submission`, `gap` and `send`, all strings. Counters must be nonnegative decimal values fitting a signed 64-bit integer, except `send`, which fits an unsigned 64-bit integer. Malformed objects receive `invalid_request`. Positions are conversation-specific and are never authority for access.
 
 The first result describes how the position was handled:
 
@@ -421,9 +429,9 @@ The first result describes how the position was handled:
 | `snapshot` | `recent` | No position was supplied. Replace the displayed recent window. |
 | `resumed` | `continued` | The saved message and durable progress were usable. Upsert entries after the saved message ID. |
 | `fresh_state` | `continued` | The message boundary is valid, but some other state needs reconciliation. Keep messages and apply the missed entries and current transient state. |
-| `fresh_state` | `recent` | The position belongs to another conversation or its message boundary is unavailable. Replace the view with recent history. |
+| `fresh_state` | `recent` | The position belongs to another conversation or view, or its archive boundary is unavailable. Replace the view with recent history. |
 
-`reset` is null on an ordinary open/resume. A fresh-state result explains the reason: `conversation_mismatch`, `message_boundary_unavailable`, `durable_position_unavailable`, `process_restarted`, or `transient_position_unavailable`. To explicitly reopen current recent history, omit `position`. A fresh-state result already installs the replacement subscription. Current topic, membership, send availability/feedback and collection state are reconciled on every reconnect, even when no messages were missed.
+`reset` is null on an ordinary open/resume. A fresh-state result explains the reason: `conversation_mismatch`, `history_view_mismatch`, `message_boundary_unavailable`, `durable_position_unavailable`, `process_restarted`, or `transient_position_unavailable`. To explicitly reopen current recent history, omit `position`. A fresh-state result already installs the replacement subscription. Current topic, membership, send availability/feedback and collection state are reconciled on every reconnect, even when no messages were missed.
 
 The random process `epoch` changes on restart. `send` and topic revisions are meaningful only within that epoch. A restart resets transient continuity while preserving valid archive message, submission and gap boundaries. Missed messages continue from the saved ID even when transient state resets; saved unfinished submission outcomes are reconciled with their current records. If either durable submission/gap position is invalid, `durable_position_unavailable` takes precedence over an epoch change: clear both cached submissions and gaps and apply the returned bounded current snapshots, while retaining validated messages and continuing from their boundary. All transient state is replaced from the batch as usual.
 
@@ -449,7 +457,7 @@ After a lost send reply, reconnect and call `submission.get` using the persisted
 
 ## Acknowledge displayed reading
 
-Send this command only when the client is visible and following the conversation's live end, after it applies a complete batch and displays the message. A background client or one reading an older passage should keep receiving without acknowledging. The browser requires the last rendered message to be in the visible viewport. The server cannot determine a remote client's visibility; it enforces account, server, conversation and real-message ownership for every write.
+Send this command only when the client is visible and following the conversation's live end, after it applies a complete batch and displays the message. A background client or one reading an older passage should keep receiving without acknowledging. The browser requires the latest rendered chat row to be in the visible viewport. The server cannot determine a remote client's visibility; it enforces account, server, conversation and real-message ownership for every write.
 
 ```json
 {"type":"request","id":"read-request-1","op":"conversation.read","params":{"server":"network-a","conversation":"9007199254741011","displayed":"9007199254741020"}}

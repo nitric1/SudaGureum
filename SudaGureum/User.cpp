@@ -1143,7 +1143,7 @@ namespace SudaGureum
         ircClient.onChannelRoster += bindEvent(&User::onIrcClientChannelRoster);
         ircClient.onChannelTopic += bindEvent(&User::onIrcClientChannelTopic);
         ircClient.onChannelMessage += bindEvent(&User::onIrcClientChannelMessage);
-        ircClient.onChannelNotice += bindEvent(&User::onIrcClientChannelNotice);
+        ircClient.onNotice += bindEvent(&User::onIrcClientNotice);
         ircClient.onPersonalMessage += bindEvent(&User::onIrcClientPersonalMessage);
     }
 
@@ -1444,8 +1444,40 @@ namespace SudaGureum
         }
     }
 
-    void User::onIrcClientChannelNotice(const IrcClient::ChannelMessageArgs &args)
+    bool User::noticeContainsSavedKey(const std::string &serverName, std::string_view senderOrTarget, std::string_view text)
     {
+        std::lock_guard<std::mutex> lock(collectionStateLock_);
+        return std::ranges::any_of(membershipKeys_, [&](const auto &entry)
+        {
+            const auto &[identity, key] = entry;
+            return identity.first == serverName && !key.empty() &&
+                (senderOrTarget.find(key) != senderOrTarget.npos || text.find(key) != text.npos);
+        });
+    }
+
+    void User::onIrcClientNotice(const IrcClient::NoticeArgs &args)
+    {
+        const auto client = args.ircClient_.lock();
+        if(!client) return;
+        const auto server = serverInfo(client.get());
+        if(!server || noticeContainsSavedKey(server->name_, args.sender_, args.text_)) return;
+        LogLine line{std::chrono::system_clock::now(), args.sender_, LogLine::NOTICE, args.text_};
+        try
+        {
+            if(args.channel_)
+            {
+                const auto record = membershipRecord(*server, *client, *args.channel_);
+                if(!record || !collectingChannels_.contains({server->name_, record->channel_})) return;
+                if(!archive_.insert(server->name_, record->id_, line))
+                    Log::instance().error("Notice archive receipt failed for user {}", userId_);
+            }
+            else if(const auto address = PeerAddress::from(args.sender_, args.caseMapping_))
+                archive_.insertPeerMessage(server->name_, *address, line);
+        }
+        catch(const std::exception &)
+        {
+            Log::instance().error("Notice archive receipt failed for user {}", userId_);
+        }
     }
 
     void User::trackCollectionReceipt(const std::string &serverName, const std::string &channel, int64_t id,

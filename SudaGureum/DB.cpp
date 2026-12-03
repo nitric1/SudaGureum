@@ -864,7 +864,7 @@ CREATE TRIGGER GapBoundaryUpdated BEFORE UPDATE OF conversationId,afterMessageId
     std::pair<ConversationRecord, int64_t> ArchiveDB::insertPeerMessage(const std::string &userId,
         const std::string &serverName, const PeerAddress &address, const LogLine &line)
     {
-        if(line.logType_ != LogLine::PRIVMSG || line.mention_)
+        if((line.logType_ != LogLine::PRIVMSG && line.logType_ != LogLine::NOTICE) || line.mention_)
             throw std::invalid_argument("Invalid private message metadata");
         std::lock_guard<std::mutex> lock(lock_);
         SQLite::Transaction transaction(db_, SQLite::TransactionBehavior::IMMEDIATE);
@@ -872,7 +872,7 @@ CREATE TRIGGER GapBoundaryUpdated BEFORE UPDATE OF conversationId,afterMessageId
         const auto message = insertLogInTransaction(record.id_, line);
         if(!message) throw std::runtime_error("Private message insertion failed");
         transaction.commit();
-        if(created || line.incoming_) ++unreadRevision_;
+        if(created || (line.incoming_ && line.logType_ == LogLine::PRIVMSG)) ++unreadRevision_;
         return {std::move(record), *message};
     }
 
@@ -1338,28 +1338,28 @@ CREATE TRIGGER GapBoundaryUpdated BEFORE UPDATE OF conversationId,afterMessageId
 
 
     std::vector<LogLine> ArchiveDB::fetchMessages(const std::string &userId, const std::string &serverName,
-        int64_t conversationId, size_t count, std::optional<int64_t> beforeId, std::optional<int64_t> afterId)
+        int64_t conversationId, size_t count, std::optional<int64_t> beforeId, std::optional<int64_t> afterId, HistoryView view)
     {
         std::lock_guard<std::mutex> lock(lock_);
         SQLite::Transaction transaction(db_);
         if(!resolveConversationInTransaction(userId, serverName, conversationId)) return {};
-        auto result = fetchMessagesInTransaction(conversationId, count, beforeId, afterId);
+        auto result = fetchMessagesInTransaction(conversationId, count, beforeId, afterId, view);
         transaction.commit();
         return result;
     }
 
 
     std::optional<std::vector<LogLine>> ArchiveDB::fetchMessageContext(const std::string &userId, const std::string &serverName,
-        int64_t conversationId, int64_t messageId, size_t beforeCount, size_t afterCount)
+        int64_t conversationId, int64_t messageId, size_t beforeCount, size_t afterCount, HistoryView view)
     {
         std::lock_guard<std::mutex> lock(lock_);
         SQLite::Transaction transaction(db_);
         if(messageId <= 0 || !resolveConversationInTransaction(userId, serverName, conversationId)) return std::nullopt;
-        auto target = fetchMessagesInTransaction(conversationId, 1, std::nullopt, std::nullopt, messageId);
+        auto target = fetchMessagesInTransaction(conversationId, 1, std::nullopt, std::nullopt, view, messageId);
         if(target.empty()) return std::nullopt;
-        auto result = fetchMessagesInTransaction(conversationId, std::min(beforeCount, size_t(100)), messageId, std::nullopt);
+        auto result = fetchMessagesInTransaction(conversationId, std::min(beforeCount, size_t(100)), messageId, std::nullopt, view);
         result.push_back(std::move(target.front()));
-        auto later = fetchMessagesInTransaction(conversationId, std::min(afterCount, size_t(100)), std::nullopt, messageId);
+        auto later = fetchMessagesInTransaction(conversationId, std::min(afterCount, size_t(100)), std::nullopt, messageId, view);
         for(auto &line : later) result.push_back(std::move(line));
         transaction.commit();
         return result;
@@ -1367,14 +1367,15 @@ CREATE TRIGGER GapBoundaryUpdated BEFORE UPDATE OF conversationId,afterMessageId
 
 
     std::vector<LogLine> ArchiveDB::fetchMessagesInTransaction(int64_t conversationId, size_t count,
-        std::optional<int64_t> beforeId, std::optional<int64_t> afterId, std::optional<int64_t> messageId)
+        std::optional<int64_t> beforeId, std::optional<int64_t> afterId, HistoryView view, std::optional<int64_t> messageId)
     {
         if(!count || (beforeId && *beforeId <= 0)) return {};
         if(beforeId && afterId) throw std::invalid_argument("Ambiguous message page");
         SQLite::Statement query(db_, "SELECT l.idx, l.logTime, l.nickname, l.logType, l.message, l.incoming, l.mention,"
             " o.submissionId, o.state AS sendState, o.error AS sendError FROM Log l"
             " LEFT JOIN OutgoingSubmission o ON o.conversationId = l.conversationId AND o.archiveId = l.idx"
-            " WHERE l.conversationId = @conversation AND l.logType = 5" +
+            " WHERE l.conversationId = @conversation AND " +
+            std::string(view == HistoryView::MessagesAndNotices ? "l.logType IN (4,5)" : "l.logType = 5") +
             std::string(messageId ? " AND l.idx = @message" : "") +
             std::string(beforeId ? " AND l.idx < @before" : "") +
             std::string(afterId ? " AND l.idx > @after ORDER BY l.idx ASC" : " ORDER BY l.idx DESC") + " LIMIT @count");
@@ -1478,6 +1479,7 @@ CREATE TRIGGER GapBoundaryUpdated BEFORE UPDATE OF conversationId,afterMessageId
         query.bind(7, static_cast<int>(logLine.incoming_ && logLine.logType_ == LogLine::PRIVMSG && logLine.mention_));
         if(query.exec() != 1) throw std::runtime_error("Message insertion failed");
         const auto id = db_.getLastInsertRowid();
+        if(logLine.logType_ == LogLine::NOTICE) return id;
         SQLite::Statement activity(db_, "UPDATE CollectionState SET lastActivityTime = ? WHERE conversationId = ? AND state = ?");
         activity.bind(1, epoch); activity.bind(2, conversationId); activity.bind(3, CollectionInfo::Collecting); activity.exec();
         return id;

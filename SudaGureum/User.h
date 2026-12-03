@@ -204,7 +204,8 @@ namespace SudaGureum
         void onIrcClientChannelTopic(const IrcClient::ChannelTopicArgs &args);
         void markTopicStale(const std::string &serverName, const std::string &channel); // Caller holds collectionStateLock_.
         void onIrcClientChannelMessage(const IrcClient::ChannelMessageArgs &args);
-        void onIrcClientChannelNotice(const IrcClient::ChannelMessageArgs &args);
+        bool noticeContainsSavedKey(const std::string &serverName, std::string_view senderOrTarget, std::string_view text);
+        void onIrcClientNotice(const IrcClient::NoticeArgs &args);
         void onIrcClientPersonalMessage(const IrcClient::PersonalMessageArgs &args);
 
     private:

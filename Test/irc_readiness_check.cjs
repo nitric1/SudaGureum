@@ -52,7 +52,7 @@ async function fixture(kind,{earlier=false,pending=false}={}){
  const account=(state,revision=String(++accountRevision))=>socket.reply({type:'event',event:'account.batch',data:{generation:accountRequest.params.generation,epoch:'epoch',revision,state:{servers:[{key:server,connection:{state,diagnostic:''}}]}}});
  const opens=()=>socket.sent.filter(request=>request.op==='conversation.open');
  const batch=(open,{ready=true,join='fresh-join',send='2',membership='joined',snapshot=true}={})=>{
-  const data={server,conversation,kind,generation:open.params.generation,mode:snapshot?'snapshot':'live',history:'continued',more:false,entries:[],position:{server,conversation,epoch:'epoch',message:'9007199254741001',submission:'0',gap:'0',send},state:{send:{available:ready,feedback:''},submissions:{changes:[]}}};
+  const data={server,conversation,kind,generation:open.params.generation,mode:snapshot?'snapshot':'live',history:'continued',more:false,entries:[],position:{server,conversation,history_view:open.params.history_view,epoch:'epoch',message:'9007199254741001',submission:'0',gap:'0',send},state:{send:{available:ready,feedback:''},submissions:{changes:[]}}};
   if(kind==='channel')Object.assign(data.state,{membership:{state:membership,reason:''},topic:{text:null},controls:{available:ready,join}});
   return data;
  };

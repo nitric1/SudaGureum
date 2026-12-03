@@ -204,6 +204,14 @@ namespace SudaGureum
             int64_t echoChannelId_ = 0;
         };
 
+        struct NoticeArgs
+        {
+            std::weak_ptr<IrcClient> ircClient_;
+            std::string sender_, text_;
+            std::optional<std::string> channel_;
+            std::string caseMapping_;
+        };
+
         struct PersonalMessageArgs
         {
             std::weak_ptr<IrcClient> ircClient_;
@@ -308,7 +316,7 @@ namespace SudaGureum
         Event<const ChannelTopicArgs &> onChannelTopic;
         Event<const ChannelRosterArgs &> onChannelRoster;
         Event<const ChannelMessageArgs &> onChannelMessage;
-        Event<const ChannelMessageArgs &> onChannelNotice;
+        Event<const NoticeArgs &> onNotice;
         Event<const PersonalMessageArgs &> onPersonalMessage;
 
     private:
@@ -339,6 +347,12 @@ namespace SudaGureum
         bool privateChat(const IrcMessage &message) const;
         std::optional<PersonalMessageArgs> classifyPersonalMessage(const IrcMessage &message, const std::string &label);
         bool handleNickServReply(const IrcMessage &message);
+        bool reserveNoticeDispatch(const std::string &target, bool startup);
+        void observeNoticeIdentity(const std::string &prefix);
+        bool noticeFeedback(const IrcMessage &message, const std::string &label);
+        bool validNoticeChannel(const std::string &target) const;
+        bool protectedNotice(const IrcMessage &message, const std::string &otherParty) const;
+        void receiveNotice(const IrcMessage &message);
         bool reflectsCredential(const IrcMessage &message, bool privateFieldsOnly = false) const;
         void readyForChannels();
         void writeStartupOrJoin();
@@ -347,7 +361,7 @@ namespace SudaGureum
         void write();
         bool validWhoisScope(const std::shared_ptr<WhoisScope> &scope);
         void completeWhois(Whois::Result result);
-        void finishResponseWindow(bool timeout);
+        void finishResponseWindow(bool timeout, bool attributed = false);
         bool handleSubmissionFeedback(const IrcMessage &message, const std::string &label, bool ambiguousDeparture = false);
         void close();
         void forceClose();

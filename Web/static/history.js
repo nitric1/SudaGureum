@@ -90,7 +90,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   };
   const arrivals = document.getElementById('new-messages');
   const earlier = table.dataset.earlier === 'true';
-  let following = !earlier, unread = 0;
+  let following = !earlier, unread = 0, unreadNotices = 0, latestNoticeArrival = null;
   const log = document.getElementById('history-log');
   const visibleLog = () => {
     const view = window.visualViewport;
@@ -112,8 +112,10 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   };
   const atLiveEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight <= 8;
   const showArrivals = () => {
-    arrivals.textContent = 'New messages (' + unread + ')';
-    arrivals.hidden = unread === 0;
+    const messages = unread ? 'New messages (' + unread + ')' : '';
+    const notices = unreadNotices ? 'New notices (' + unreadNotices + ')' : '';
+    arrivals.textContent = [messages, notices].filter(Boolean).join(' · ');
+    arrivals.hidden = !unread && !unreadNotices;
   };
   const capturePosition = () => {
     const bounds = visibleLog();
@@ -514,7 +516,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   };
   // Auto-follow, arrival indicators and read acknowledgements share the same visible end.
   const rowVisible = row => {
-    if (document.visibilityState !== 'visible' || logCovered()) return false;
+    if (!row || document.visibilityState !== 'visible' || logCovered()) return false;
     const bounds = row.getBoundingClientRect(), viewport = visibleLog();
     return viewport.bottom > viewport.top && viewport.right > viewport.left &&
       bounds.bottom > viewport.top && bounds.top < viewport.bottom && bounds.bottom <= viewport.bottom + 1 &&
@@ -533,7 +535,9 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     // Local attempts may extend the scroll past the newest archived message.
     // Acknowledge that message when it is actually visible, even above the local tail.
     if (!attemptBody.lastElementChild && (!following || !atLiveEnd())) return null;
-    return visibleBoundary();
+    let row = table.tBodies[0].lastElementChild;
+    while (row?.dataset.entryKind === 'notice') row = row.previousElementSibling;
+    return row?.dataset.archiveId && rowVisible(row) ? row.dataset.archiveId : null;
   };
   const queueRead = (delay = 0) => {
     if (stopped || readRejected || reading) return;
@@ -545,6 +549,9 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
   };
   const reassessReading = () => {
     following = !earlier && atLiveEnd();
+    if (following && latestNoticeArrival && rowVisible(document.getElementById('message-' + latestNoticeArrival))) {
+      latestNoticeArrival = null; unreadNotices = 0; showArrivals();
+    }
     queueRead();
   };
   const acknowledgeDisplayed = async () => {
@@ -1093,8 +1100,10 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     return pre;
   };
   const appendMessage = message => {
+    const notice = message.kind === 'notice';
     const entry = submissionRows.get(message.submission);
     const row = entry?.row || node('tr');
+    if (notice) row.dataset.entryKind = 'notice';
     row.id = 'message-' + message.id; row.dataset.archiveId = message.id;
     if (entry) {
       entry.detached = false;
@@ -1102,7 +1111,11 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
       row.cells[1].replaceChildren(nicknameLabel(message.sender));
       row.cells[2].querySelector('pre').replaceWith(renderText(message.text, message.sender));
     } else {
-      const textCell = node('td'); textCell.append(renderText(message.text, message.sender));
+      const textCell = node('td');
+      if (notice) {
+        const label = node('span', message.direction === 'incoming' ? 'Notice · Incoming' : 'Notice · Outgoing');
+        label.className = 'notice-label'; textCell.append(label, node('pre', message.text));
+      } else textCell.append(renderText(message.text, message.sender));
       row.append(node('td', utc(message.timestamp)), nicknameCell(message.sender), textCell);
     }
     table.tBodies[0].append(row); decorateRow(row);
@@ -1176,6 +1189,7 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
         table.tBodies[0].replaceChildren(); rows.clear();
       }
       received = '0';
+      unreadNotices = 0; latestNoticeArrival = null;
       recovering = false; recoveredIncoming = 0;
     }
     if (kind === 'channel' && topic) {
@@ -1195,7 +1209,11 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
       const isNew = compareIds(message.id, received) > 0;
       if (!rows.has(message.id)) {
         if (!earlier) appendMessage(message);
-        rows.add(message.id); if (isNew && message.direction === 'incoming') ++arrived;
+        rows.add(message.id);
+        if (isNew && message.direction === 'incoming') {
+          if (message.kind === 'notice') { ++unreadNotices; latestNoticeArrival = message.id; }
+          else ++arrived;
+        }
       }
       if (isNew) received = message.id;
     }
@@ -1230,7 +1248,12 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     else restorePosition(position);
     // Avoid adding a badge while following a genuinely visible end. Existing badges
     // stay in layout until the read preflight has captured that same visible row.
-    if (followAtApply && visibleBoundary() && arrivals.hidden) unread = 0;
+    if (followAtApply && visibleBoundary()) {
+      if (arrivals.hidden) unread = 0;
+      if (latestNoticeArrival && rowVisible(document.getElementById('message-' + latestNoticeArrival))) {
+        latestNoticeArrival = null; unreadNotices = 0;
+      }
+    }
     showArrivals(); queueRead(); updateSend();
     if (selected) lookupPending();
     if (recovering) { recoveredIncoming += arrived; recovering = result.more; }
@@ -1256,8 +1279,10 @@ function memberMenuOptions(options, nickname, kind = 'roster') {
     if (pending && pending.conversation !== conversation) showDestination(pending);
     if (pending) localOutcome(pending, 'checking');
   });
-  const subscribeConversation = () => window.SudaLive.subscribe('conversation', {server: form.dataset.server, conversation}, applyConversation,
-    conversationPosition || {server: form.dataset.server, conversation, epoch: 'https', message: cursor, submission: sendRevision, gap: collectionCursor, send: '0'});
+  const historyView = 'messages_and_notices';
+  const subscribeConversation = () => window.SudaLive.subscribe('conversation', {server: form.dataset.server, conversation, history_view: historyView},
+    applyConversation, conversationPosition || {server: form.dataset.server, conversation, epoch: 'https', message: cursor,
+      submission: sendRevision, gap: collectionCursor, send: '0', history_view: historyView});
   // The catalog can receive the account snapshot while the history script is still loading.
   if (window.SudaLive.accountSnapshot) applyAccount(window.SudaLive.accountSnapshot);
   subscribeConversation();

@@ -256,19 +256,21 @@ def empty_and_recent_case(executable, directory, certificates):
                     check(messages == sorted(set(messages)), "A concurrent read duplicated or reordered messages")
             eventually(lambda: len(rows(archive)) == len(expected), "Recent messages were not archived once")
             history(cookie, expected[-100:])
-            # Mixed existing archives must filter ordinary messages before the recent LIMIT.
+            # Mixed recent history applies the LIMIT to both chat and notices within the selected conversation.
             with closing(connect_archive(archive)) as db:
 
                 now = int(time.time())
                 for index in range(120):
-                    seed_log(db, None, values['user_id'], values['irc_server_name'], values['irc_channel'], now, 'NoticeSender', 4, f'NOTICE_EXCLUDED_{index}', 1, 0)
+                    seed_log(db, None, values['user_id'], values['irc_server_name'], values['irc_channel'], now, 'NoticeSender', 4, f'ARCHIVED_NOTICE_{index}', 1, 0)
                 for user, server, channel in (("other owner", values["irc_server_name"], values["irc_channel"]),
                                               (values["user_id"], "other server", values["irc_channel"]),
                                               (values["user_id"], values["irc_server_name"], "#other")):
                     seed_log(db, None, user, server, channel, now, 'Other', 5, 'PRIVATE_OTHER_HISTORY', 1, 0)
                 db.commit()
-            _, body = history(cookie, expected[-100:])
-            check("NOTICE_EXCLUDED" not in body and "PRIVATE_OTHER_HISTORY" not in body, "Mixed archive records leaked")
+            status, _, body = request(path="/history", cookie=cookie)
+            check(status == 200 and [(row[1], row[2]) for row in MessageTable(body).rows] ==
+                  [("NoticeSender", f"Notice · IncomingARCHIVED_NOTICE_{i}") for i in range(20, 120)] and
+                  "PRIVATE_OTHER_HISTORY" not in body, "Mixed history selected or rendered the wrong rows")
             ping(irc, conn, values["irc_nickname"], "after-concurrent-history")
     finally:
         irc.close()

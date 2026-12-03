@@ -22,6 +22,43 @@ namespace SudaGureum
                 (command == "FAIL" && !message.params_.empty() && message.params_[0] == "JOIN");
         }
 
+        constexpr size_t NoticeAliasLimit = 32;
+
+        std::string_view noticeUserhost(std::string_view prefix)
+        {
+            const auto bang = prefix.find('!'), at = prefix.find('@');
+            if(bang == prefix.npos || at == prefix.npos || at <= bang + 1 || at + 1 == prefix.size() ||
+                prefix.find('!', bang + 1) != prefix.npos || prefix.find('@', at + 1) != prefix.npos ||
+                std::ranges::any_of(prefix, [](unsigned char c) { return c <= ' ' || c == 127; })) return {};
+            try { decodeUtf8(std::string(prefix)); } catch(const std::exception &) { return {}; }
+            return prefix.substr(bang);
+        }
+
+        bool validNoticeText(const std::string &body)
+        {
+            if(body.empty() || body.find_first_of(std::string_view("\0\r\n\x01", 4)) != body.npos) return false;
+            try { decodeUtf8(body); } catch(const std::exception &) { return false; }
+            return true;
+        }
+
+        std::string_view startupNoticeCredential(std::string_view body)
+        {
+            const auto start = body.find_first_not_of(' ');
+            if(start == body.npos) return {};
+            body.remove_prefix(start);
+            const auto separator = body.find(' ');
+            if(separator == body.npos) return {};
+            const auto verb = body.substr(0, separator);
+            if(!boost::iequals(verb, "IDENTIFY") && !boost::iequals(verb, "AUTH") && !boost::iequals(verb, "LOGIN") &&
+                !boost::iequals(verb, "PASS") && !boost::iequals(verb, "AUTHENTICATE")) return {};
+            const auto last = body.find_last_not_of(' ');
+            if(last <= separator) return {};
+            const auto field = body.find_last_of(' ', last);
+            const auto credential = body.substr(field + 1, last - field);
+            return boost::iequals(verb, "AUTHENTICATE") && (credential == "+" || credential == "*") ?
+                std::string_view{} : credential;
+        }
+
         std::string feedbackTarget(const IrcMessage &message)
         {
             const bool numeric = (message.command_.size() == 3 && message.command_[0] >= '4' && message.command_[0] <= '5') ||
@@ -156,6 +193,41 @@ namespace SudaGureum
         StartupCommands startupCommands_;
         size_t startupWritten_ = 0;
         std::vector<IrcMessage> startupEchoes_;
+        struct NoticeAlias { std::string nickname_, mapping_, userhost_; };
+        struct NoticeTarget
+        {
+            std::string target_, mapping_;
+
+            bool matches(std::string_view candidate, std::string_view currentMapping) const
+            {
+                return ircNicknameKey(target_, mapping_) == ircNicknameKey(candidate, mapping_) ||
+                    ircNicknameKey(target_, currentMapping) == ircNicknameKey(candidate, currentMapping);
+            }
+        };
+        std::vector<NoticeAlias> noticeAliases_;
+        std::vector<NoticeTarget> noticeDestinations_, noticeServices_;
+
+        bool reserveNoticeTargets(std::vector<NoticeTarget> &saved, const std::string &wireTarget,
+            const std::string &mapping, bool includeList)
+        {
+            constexpr size_t limit = 64;
+            std::vector<std::string> targets;
+            boost::split(targets, wireTarget, boost::is_any_of(","));
+            if(includeList && targets.size() > 1) targets.push_back(wireTarget);
+            std::vector<NoticeTarget> additions;
+            for(auto &target : targets)
+            {
+                const auto recorded = [&](const auto &old) { return old.target_ == target && old.mapping_ == mapping; };
+                if(!target.empty() && std::ranges::none_of(saved, recorded) &&
+                    std::ranges::none_of(additions, recorded)) additions.push_back({std::move(target), mapping});
+            }
+            if(saved.size() + additions.size() > limit) return false;
+            for(auto &entry : additions) saved.push_back(std::move(entry));
+            return true;
+        }
+
+        std::string noticeSelfUserhost_, noticeFallbackUserhost_;
+        bool conservativeNoticeReceipts_ = false, noticeServicesSaturated_ = false;
         std::string expectedAccount_, welcomeServer_;
         Whois whois_;
         asio::steady_timer whoisTimer_;
@@ -233,6 +305,7 @@ namespace SudaGureum
 
     struct IrcClient::PendingWrite
     {
+        bool noticeFeedbackAmbiguous_ = false;
         std::string line_;
         bool startup_ = false;
         std::shared_ptr<WhoisScope> whois_;
@@ -1479,6 +1552,167 @@ namespace SudaGureum
             args.caseMapping_ == caseMapping() && validPeerTarget(args.peer_);
     }
 
+    bool IrcClient::reserveNoticeDispatch(const std::string &wireTarget, bool startup)
+    {
+        const auto mapping = caseMapping();
+        const auto &userhost = attempt_->noticeSelfUserhost_;
+        auto &aliases = attempt_->noticeAliases_;
+        const bool newAlias = std::ranges::none_of(aliases, [&](const auto &old)
+            { return old.nickname_ == nickname_ && old.mapping_ == mapping && old.userhost_ == userhost; });
+        if(newAlias && aliases.size() >= NoticeAliasLimit && !startup) return false;
+        if(!attempt_->reserveNoticeTargets(attempt_->noticeDestinations_, wireTarget, mapping, true)) return false;
+        if(newAlias)
+        {
+            if(aliases.size() < NoticeAliasLimit) aliases.push_back({nickname_, mapping, userhost});
+            else if(!attempt_->conservativeNoticeReceipts_)
+            {
+                attempt_->conservativeNoticeReceipts_ = true;
+                attempt_->noticeFallbackUserhost_ = userhost;
+            }
+        }
+        return true;
+    }
+
+    void IrcClient::observeNoticeIdentity(const std::string &prefix)
+    {
+        const auto userhost = noticeUserhost(prefix);
+        if(userhost.empty()) return;
+        attempt_->noticeSelfUserhost_ = userhost;
+        if(attempt_->conservativeNoticeReceipts_ && attempt_->noticeFallbackUserhost_ != userhost)
+            attempt_->noticeFallbackUserhost_.clear(); // Earlier unrecorded writers can no longer be ruled out by userhost.
+        auto &aliases = attempt_->noticeAliases_;
+        std::vector<Attempt::NoticeAlias> additions;
+        for(auto &alias : aliases)
+        {
+            if(!sameChannel(alias.nickname_, nickname_) &&
+                ircNicknameKey(alias.nickname_, alias.mapping_) != ircNicknameKey(nickname_, alias.mapping_)) continue;
+            if(alias.userhost_.empty()) alias.userhost_ = userhost;
+            const auto known = [&](const auto &entry)
+                { return entry.nickname_ == alias.nickname_ && entry.mapping_ == alias.mapping_ && entry.userhost_ == userhost; };
+            if(std::ranges::none_of(aliases, known) && std::ranges::none_of(additions, known))
+                additions.push_back({alias.nickname_, alias.mapping_, std::string(userhost)});
+        }
+        if(aliases.size() + additions.size() <= NoticeAliasLimit)
+            for(auto &entry : additions) aliases.push_back(std::move(entry));
+        else
+        {
+            // Keep all known writers when a host change adds more identities than can be retained.
+            attempt_->conservativeNoticeReceipts_ = true;
+            attempt_->noticeFallbackUserhost_.clear();
+        }
+    }
+
+    bool IrcClient::noticeFeedback(const IrcMessage &message, const std::string &label)
+    {
+        if(boost::iequals(message.command_, "FAIL") && !message.params_.empty() && boost::iequals(message.params_.front(), "NOTICE"))
+            return true;
+        if(!label.empty()) return false;
+        const auto &command = message.command_;
+        if(command != "401" && command != "403" && command != "404" && command != "407" &&
+            command != "413" && command != "414" && command != "415" && command != "442" &&
+            command != "716") return false;
+        // The membership path also accepts numerics without trailing explanatory text.
+        if(message.params_.size() < 2 || message.params_[1].empty()) return false;
+        const auto &target = message.params_[1];
+        const auto mapping = caseMapping();
+        const auto owner = std::ranges::find_if(attempt_->noticeDestinations_, [&](const auto &entry)
+            { return entry.matches(target, mapping); });
+        if(owner == attempt_->noticeDestinations_.end()) return false;
+
+        // A chat response barrier cannot attribute this error. Leave any membership,
+        // WHOIS or control operation waiting for independently attributed evidence.
+        for(const auto &chat : {activeWrite_, awaitingResponse_})
+            if(chat && chat->callback_ && !chat->echoConfirmed_ && owner->matches(chat->target_, mapping))
+                chat->noticeFeedbackAmbiguous_ = true;
+        return true;
+    }
+
+    bool IrcClient::validNoticeChannel(const std::string &target) const
+    {
+        if(!validJoinTarget(target) || target.find_first_of("*?") != target.npos) return false;
+        const auto status = serverOptions_.find("STATUSMSG");
+        const std::string_view prefixes = status == serverOptions_.end() ? std::string_view("@+%&~") : status->second;
+        const std::string_view types = serverOptions_.contains("CHANTYPES") ? std::string_view(channelTypes_) : std::string_view("#&+!");
+        return prefixes.find(target.front()) == prefixes.npos || types.find(target[1]) == types.npos;
+    }
+
+    bool IrcClient::protectedNotice(const IrcMessage &message, const std::string &otherParty) const
+    {
+        if(reflectsCredential(message)) return true;
+        const auto mapping = caseMapping();
+        if(std::ranges::any_of(attempt_->noticeServices_, [&](const auto &entry) { return entry.matches(otherParty, mapping); }))
+            return true;
+        const auto contains = [&](std::string_view value)
+        {
+            return message.prefix_.find(value) != std::string::npos ||
+                std::ranges::any_of(message.params_, [&](const auto &field) { return field.find(value) != field.npos; }) ||
+                std::ranges::any_of(message.tags_, [&](const auto &tag) { return tag.second.find(value) != tag.second.npos; });
+        };
+        for(const auto &request : joinRequests_)
+            if(!request->key_.empty() && contains(request->key_)) return true;
+
+        for(const auto &line : attempt_->startupCommands_.lines())
+        {
+            const auto &args = line.message.params_;
+            if(contains(line.wire)) return true;
+            const bool chat = boost::iequals(line.message.command_, "PRIVMSG") || boost::iequals(line.message.command_, "NOTICE");
+            if(chat && args.size() == 2)
+            {
+                const auto credential = startupNoticeCredential(args[1]);
+                if(credential.empty()) continue;
+                if(contains(credential)) return true;
+                std::vector<std::string> targets;
+                boost::split(targets, args[0], boost::is_any_of(","));
+                if(std::ranges::any_of(targets, [&](const auto &target)
+                {
+                    // RFC1459 folding includes the equivalences of the narrower mappings.
+                    return sameChannel(target, otherParty) || (attempt_->noticeServicesSaturated_ &&
+                        ircNicknameKey(target, "rfc1459") == ircNicknameKey(otherParty, "rfc1459"));
+                }))
+                    return true;
+            }
+            else if(boost::iequals(line.message.command_, "JOIN") && args.size() >= 2)
+            {
+                std::vector<std::string> keys;
+                boost::split(keys, args[1], boost::is_any_of(","));
+                if(std::ranges::any_of(keys, [&](const auto &key) { return !key.empty() && contains(key); })) return true;
+            }
+            else if((boost::iequals(line.message.command_, "PASS") || boost::iequals(line.message.command_, "AUTHENTICATE")) &&
+                !args.empty() && !args.back().empty() && args.back() != "+" && args.back() != "*" && contains(args.back()))
+                return true;
+            else if(boost::iequals(line.message.command_, "OPER") && args.size() >= 2 && !args[1].empty() && contains(args[1]))
+                return true;
+            else if(boost::iequals(line.message.command_, "WEBIRC") && !args.empty() && !args[0].empty() && contains(args[0]))
+                return true;
+        }
+        return false;
+    }
+
+    void IrcClient::receiveNotice(const IrcMessage &message)
+    {
+        if(!attempt_->registered_ || !attempt_->expectedAccount_.empty() || message.params_.size() != 2 ||
+            !validNoticeText(message.params_[1])) return;
+        const auto &target = message.params_[0];
+        const auto sender = getNicknameFromPrefix(message.prefix_);
+        const auto userhost = noticeUserhost(message.prefix_);
+        if(!validPeerTarget(sender) || userhost.empty() || sameChannel(sender, attempt_->welcomeServer_) ||
+            protectedNotice(message, sender)) return;
+        const auto possibleEcho = std::ranges::any_of(attempt_->noticeAliases_, [&](const auto &alias)
+        {
+            const bool sameNick = sameChannel(sender, alias.nickname_) ||
+                ircNicknameKey(sender, alias.mapping_) == ircNicknameKey(alias.nickname_, alias.mapping_);
+            return sameNick && (alias.userhost_.empty() || alias.userhost_ == userhost);
+        });
+        if(possibleEcho || (attempt_->conservativeNoticeReceipts_ &&
+            (attempt_->noticeFallbackUserhost_.empty() || attempt_->noticeFallbackUserhost_ == userhost))) return;
+
+        const auto &body = message.params_[1];
+        if(sameChannel(target, nickname_) && Whois::validNickname(target))
+            onNotice(NoticeArgs{shared_from_this(), sender, body, std::nullopt, caseMapping()});
+        else if(validNoticeChannel(target) && findChannel(target) != channels_.end())
+            onNotice(NoticeArgs{shared_from_this(), sender, body, target, caseMapping()});
+    }
+
     bool IrcClient::privateChat(const IrcMessage &message) const
     {
         if(message.command_ != "PRIVMSG" && message.command_ != "NOTICE") return false;
@@ -1797,7 +2031,29 @@ namespace SudaGureum
             if(message->startup_)
             {
                 const auto &lines = attempt->startupCommands_.lines();
-                if(attempt->startupWritten_ < lines.size()) attempt->whois_.startup(lines[attempt->startupWritten_].message, caseMapping());
+                if(attempt->startupWritten_ < lines.size())
+                {
+                    const auto &command = lines[attempt->startupWritten_].message;
+                    const auto &args = command.params_;
+                    const bool notice = boost::iequals(command.command_, "NOTICE");
+                    const bool service = (notice || boost::iequals(command.command_, "PRIVMSG")) &&
+                        args.size() == 2 && !startupNoticeCredential(args[1]).empty();
+                    if(service && !attempt->noticeServicesSaturated_ &&
+                        !attempt->reserveNoticeTargets(attempt->noticeServices_, args[0], caseMapping(), false))
+                        attempt->noticeServicesSaturated_ = true;
+                    if(notice && !args.empty() && !reserveNoticeDispatch(args[0], true))
+                    {
+                        attempt->writeFailed_ = true;
+                        inWrite_ = false;
+                        asio::post(ioc_, [self = shared_from_this(), attempt]
+                        {
+                            if(self->attempt_ == attempt)
+                                self->failConnection(true, "Startup command destinations exceed the notice protection limit.");
+                        });
+                        return;
+                    }
+                    attempt->whois_.startup(command, caseMapping());
+                }
             }
             activeWrite_ = message;
 
@@ -2030,12 +2286,13 @@ namespace SudaGureum
         }
     }
 
-    void IrcClient::finishResponseWindow(bool timeout)
+    void IrcClient::finishResponseWindow(bool timeout, bool attributed)
     {
         auto message = std::move(awaitingResponse_);
         if(!message) return;
         responseTimer_.cancel();
-        if(message->peer_ && !message->echoConfirmed_ && timeout) message->uncertain_ = true;
+        if(!message->echoConfirmed_ && ((message->peer_ && timeout) || (message->noticeFeedbackAmbiguous_ && !attributed)))
+            message->uncertain_ = true;
         if(message->peer_ && !message->labeled_ && !message->echoConfirmed_ &&
             (timeout || message->uncertain_) && attempt_->retiredPeers_.size() < 32 &&
             !peerFeedback(message->target_, true))
@@ -2133,7 +2390,7 @@ namespace SudaGureum
         {
             const auto &line = lines[attempt_->startupWritten_];
             if(line.message.params_.size() == 2 &&
-                (boost::iequals(line.message.command_, "PRIVMSG") || boost::iequals(line.message.command_, "NOTICE")))
+                boost::iequals(line.message.command_, "PRIVMSG"))
             {
                 // Servers can echo a multi-target message as one message per recipient.
                 std::vector<std::string> targets;
@@ -2286,13 +2543,21 @@ namespace SudaGureum
             {
                 if(auto found = attempt_->responseBatches_.find(id.substr(1)); found != attempt_->responseBatches_.end())
                 {
-                    if(awaitingResponse_ && awaitingResponse_->barrier_ == found->second) finishResponseWindow(false);
+                    if(awaitingResponse_ && awaitingResponse_->barrier_ == found->second) finishResponseWindow(false, true);
                     if(attempt_->control_ && attempt_->controlLabel_ == found->second && attempt_->controlOwnEvent_)
                         finishControl(!validControlReplyScope(attempt_->control_) ? "stale" :
                             Whois::Clock::now() >= attempt_->control_->accepted_ + std::chrono::seconds(8) ? "unconfirmed" : "confirmed");
                     attempt_->responseBatches_.erase(found);
                 }
             }
+            return;
+        }
+        if(noticeFeedback(message, label)) return;
+        if(boost::iequals(message.command_, "NOTICE"))
+        {
+            auto notice = message;
+            notice.command_ = "NOTICE";
+            if(!handleNickServReply(notice)) receiveNotice(notice);
             return;
         }
         if(attempt_->whoisScope_ && !validWhoisScope(attempt_->whoisScope_)) cancelWhois(attempt_->whoisScope_);
@@ -2317,7 +2582,7 @@ namespace SudaGureum
         const auto safeFeedback = privateReply.redact_ || peerRefusal ?
             IrcMessage(message.command_, {message.params_[0], message.params_[1], "IRC feedback details omitted."}) : message;
         if(handleNickServReply(message)) return;
-        if((message.command_ == "PRIVMSG" || message.command_ == "NOTICE") && reflectsCredential(message, true)) return;
+        if(message.command_ == "PRIVMSG" && reflectsCredential(message, true)) return;
         if(controlReply(message, label)) return;
         // Use the same negotiated own/attempt/conversation/submission identity as
         // archive reconciliation. The archive still verifies the reservation;
@@ -2325,7 +2590,7 @@ namespace SudaGureum
         const auto personalEcho = classifyPersonalMessage(message, label);
         const bool runtimeEcho = personalEcho && personalEcho->ownIdentity_ &&
             personalEcho->echoConversationId_ > 0 && !personalEcho->echoSubmission_.empty();
-        if(!runtimeEcho && (message.command_ == "PRIVMSG" || message.command_ == "NOTICE") && message.params_.size() == 2 && isMyPrefix(message.prefix_))
+        if(!runtimeEcho && message.command_ == "PRIVMSG" && message.params_.size() == 2 && isMyPrefix(message.prefix_))
         {
             const auto echo = std::ranges::find_if(attempt_->startupEchoes_, [&](const auto &sent) {
                 return sent.params_.size() == 2 && boost::iequals(sent.command_, message.command_) &&
@@ -2342,7 +2607,7 @@ namespace SudaGureum
         //print(decodeUtf8(nickname_ + "<<< " + encodeMessage(message)) + L"\r\n");
         const bool reflected = !runtimeEcho && reflectsStartupCommand(message);
         if(!reflected) Log::instance().info("{}<<< {}", nickname_, messageForLog(safeFeedback));
-        if(reflected && (message.command_ == "NOTICE" || message.command_ == "PRIVMSG") &&
+        if(reflected && message.command_ == "PRIVMSG" &&
             (sameChannel(message.params_.front(), nickname_) || (isMyPrefix(message.prefix_) && privateChat(message)))) return;
         const auto display = messageForDisplay(safeFeedback);
 
@@ -2372,12 +2637,17 @@ namespace SudaGureum
         const bool pendingDeparture = std::ranges::any_of(departingChannels_, [this, &destination](const auto &entry)
             { return sameChannel(entry, destination); });
         const bool absenceNumeric = message.command_ == "442" || message.command_ == "403";
+        // JOIN and PART have no response label. On a protected target a label may
+        // settle its own operation, but cannot also answer a membership request.
+        const bool labeledNoticeTarget = absenceNumeric && !label.empty() && message.params_.size() >= 2 &&
+            std::ranges::any_of(attempt_->noticeDestinations_, [&](const auto &entry)
+                { return entry.matches(message.params_[1], caseMapping()); });
         const bool absenceFailure = message.command_ == "FAIL" && message.params_.size() >= 4 &&
             message.params_[0] == "PART" && (message.params_[1] == "NOT_ON_CHANNEL" || message.params_[1] == "NO_SUCH_CHANNEL");
         // An unlabelled not-on-channel numeric may answer PART or the preceding PRIVMSG.
         // Preserve the existing uncertainty rule instead of inventing a send rejection.
         const bool attributed = handleSubmissionFeedback(display, label, pendingDeparture && absenceNumeric && label.empty());
-        if(pendingDeparture && (absenceNumeric || absenceFailure)) leaveChannel(destination);
+        if(pendingDeparture && ((absenceNumeric && !labeledNoticeTarget) || absenceFailure)) leaveChannel(destination);
         if((message.command_.size() == 3 && message.command_[0] >= '4' && message.command_[0] <= '5') ||
             message.command_ == "716" || message.command_ == "FAIL")
         {
@@ -2460,16 +2730,23 @@ namespace SudaGureum
         }
         if(!label.empty() && awaitingResponse_ && awaitingResponse_->barrier_ == label &&
             (message.command_ == "ACK" || message.command_ == "PRIVMSG" || attributed))
-            finishResponseWindow(false);
+            finishResponseWindow(false, true);
 
         // Dictionary order; letters first.
 
+        if(message.command_ == "CHGHOST" && attempt_->registered_ && isMyPrefix(message.prefix_) &&
+            !noticeUserhost(message.prefix_).empty() && message.params_.size() == 2)
+        {
+            observeNoticeIdentity(message.prefix_);
+            observeNoticeIdentity(nickname_ + "!" + message.params_[0] + "@" + message.params_[1]);
+        }
         if(message.command_ == "JOIN")
         {
             if(message.params_.empty()) return;
             const std::string &channel = message.params_[0];
             if(isMyPrefix(message.prefix_))
             {
+                observeNoticeIdentity(message.prefix_);
                 auto request = findJoinRequest(channel);
                 if(request)
                 {
@@ -2551,6 +2828,7 @@ namespace SudaGureum
             const auto previous = getNicknameFromPrefix(message.prefix_);
             if(isMyPrefix(message.prefix_))
             {
+                observeNoticeIdentity(message.prefix_);
                 // Late numeric replies may address the newly confirmed local nick.
                 for(auto &old : attempt_->retiredControls_)
                     if(sameChannel(old.recipient_, previous)) old.recipient_ = message.params_[0];
@@ -2576,12 +2854,6 @@ namespace SudaGureum
                 changeParticipant(channel.first, channel.second, renamed.nickname_, renamed, false, false);
                 publishRoster(channel.first, channel.second);
             }
-        }
-        else if(message.command_ == "NOTICE")
-        {
-            if(message.params_.size() < 2) return;
-            onChannelNotice(ChannelMessageArgs{shared_from_this(),
-                message.params_[0], getNicknameFromPrefix(message.prefix_), message.params_[1]});
         }
         else if(message.command_ == "PART")
         {
@@ -2863,7 +3135,7 @@ namespace SudaGureum
                 transient ? "Channel is temporarily unavailable." : "The server refused this channel.";
             refuseJoin(message.params_[2], transient, reason);
         }
-        else if(message.command_ == "403" || message.command_ == "405" ||
+        else if((message.command_ == "403" && !labeledNoticeTarget) || message.command_ == "405" ||
             message.command_ == "473" || message.command_ == "474" || message.command_ == "475" ||
             message.command_ == "476" || message.command_ == "477" || message.command_ == "479" ||
             message.command_ == "489")

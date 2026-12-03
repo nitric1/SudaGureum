@@ -29,7 +29,10 @@ namespace SudaGureum
             TemplateData view("message_id", std::to_string(message.id_));
             view.set("received_at", std::format("{:%F %T}", std::chrono::floor<std::chrono::seconds>(message.time_)));
             view.set("nickname", message.nickname_);
-            const auto action = ircActionText(message.message_);
+            const bool notice = message.logType_ == LogLine::NOTICE;
+            view.set("notice", notice);
+            if(notice) view.set("direction", message.incoming_ ? "Incoming" : "Outgoing");
+            const auto action = notice ? std::nullopt : ircActionText(message.message_);
             view.set("action", action.has_value());
             view.set("message", action ? std::string(*action) : message.message_);
             if(message.sendState_)
@@ -162,14 +165,15 @@ namespace SudaGureum
             // Capture durable progress before rendering so WSS can continue from the HTTPS message boundary.
             const auto initialRevision = user->archive().submissionChanges(server.name_, record.id_, 0, 0).revision_;
             const bool earlier = beforeId || messageId;
-            const auto latest = earlier ? user->archive().readRecentMessages(server.name_, record.id_, 1) : std::vector<LogLine>{};
+            constexpr auto historyView = HistoryView::MessagesAndNotices;
+            const auto latest = earlier ? user->archive().readRecentMessages(server.name_, record.id_, 1, historyView) : std::vector<LogLine>{};
             // One extra matching row determines whether an earlier page exists.
             constexpr size_t pageSize = 100;
             std::vector<LogLine> messages;
             bool hasEarlier;
             if(messageId)
             {
-                auto passage = user->archive().readMessageContext(server.name_, record.id_, messageId, pageSize / 2, pageSize / 2);
+                auto passage = user->archive().readMessageContext(server.name_, record.id_, messageId, pageSize / 2, pageSize / 2, historyView);
                 if(!passage)
                 {
                     feedbackResponse(response, templates, 404, "Message not found in this conversation.", latestUrl, "Refresh to latest"); return;
@@ -179,8 +183,8 @@ namespace SudaGureum
             }
             else
             {
-                messages = beforeId ? user->archive().readEarlierMessages(server.name_, record.id_, beforeId, pageSize + 1) :
-                    user->archive().readRecentMessages(server.name_, record.id_, pageSize + 1);
+                messages = beforeId ? user->archive().readEarlierMessages(server.name_, record.id_, beforeId, pageSize + 1, historyView) :
+                    user->archive().readRecentMessages(server.name_, record.id_, pageSize + 1, historyView);
                 hasEarlier = messages.size() > pageSize;
             }
             if(hasEarlier) messages.erase(messages.begin());

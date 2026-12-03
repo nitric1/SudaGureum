@@ -29,6 +29,7 @@
     } else {
       // Reject an older complete delivery even when a fixture or proxy delays its application.
       const previous = selected.position;
+      if (data.position.history_view !== selected.params.history_view) return;
       if (data.mode === 'live' && previous?.epoch === data.position.epoch && ['message', 'submission', 'gap', 'send'].some(
           key => compare(data.position[key], previous[key]) < 0)) return;
       selected.apply(data);
