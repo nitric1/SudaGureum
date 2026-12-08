@@ -2,6 +2,7 @@
 
 // Definitions for Windows
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #define _VARIADIC_MAX 10
@@ -13,6 +14,7 @@
 #define _WIN32_WINNT 0x0A00
 #define _WIN32_IE 0x0A00 // Internet Explorer 11
 #define NTDDI_VERSION 0x0A000007 // Windows 10, 1903
+#endif
 
 // All inclusion listing is dictionary order; Ordering is case insensitive.
 // Standard C/C++ library & boost library #includes
