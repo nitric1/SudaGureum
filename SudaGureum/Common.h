@@ -76,6 +76,7 @@
 #include <boost/archive/iterators/transform_width.hpp>
 #include <boost/endian/conversion.hpp>
 #include <boost/locale/encoding_utf.hpp>
+#include <boost/locale/generator.hpp>
 #include <boost/multi_index_container.hpp>
 #include <boost/multi_index/hashed_index.hpp>
 #include <boost/multi_index/indexed_by.hpp>
