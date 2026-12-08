@@ -353,7 +353,21 @@ namespace SudaGureum
                 client->submitNotice(std::move(target), "bounded", attempt->echoScope_, deadline, [] { return true; }, {},
                     [&](auto received) { result = std::move(received); });
             };
-            for(int i = 0; i < 64; ++i)
+            for(int i = 0; i < 16; ++i)
+            {
+                submit("Peer" + std::to_string(i));
+                check(!result, "Pending NOTICE completed before its write");
+            }
+            submit("QueueOverflow");
+            check(socket->writes_ == 1 && result && result->outcome_ == Outcome::Rejected &&
+                std::string_view(result->error_) == "notice_busy", "Full NOTICE queue did not reject immediately");
+            for(int i = 0; i < 16; ++i)
+            {
+                socket->complete();
+                check(result && result->outcome_ == Outcome::Written && result->target_ == "Peer" + std::to_string(i),
+                    "Queued NOTICE did not complete in order");
+            }
+            for(int i = 16; i < 64; ++i)
             {
                 submit("Peer" + std::to_string(i));
                 socket->complete();

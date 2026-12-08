@@ -1619,16 +1619,18 @@ namespace SudaGureum
         }
         constexpr size_t maxPendingNotices = 16;
         {
-            std::lock_guard<std::mutex> lock(bufferWriteLock_);
+            std::unique_lock<std::mutex> lock(bufferWriteLock_);
             const auto queued = std::ranges::count_if(bufferToWrite_, [](const auto &item) { return bool(item->notice_); });
             const auto active = activeWrite_ && activeWrite_->notice_ ? 1 : 0;
-            if(static_cast<size_t>(queued + active) < maxPendingNotices)
+            if(static_cast<size_t>(queued + active) >= maxPendingNotices)
             {
-                notice.completed_ = std::move(completed);
-                bufferToWrite_.push_back(message);
+                lock.unlock();
+                completed({NoticeOutcome::Rejected, "notice_busy"});
+                return;
             }
+            notice.completed_ = std::move(completed);
+            bufferToWrite_.push_back(message);
         }
-        if(!notice.completed_) { completed({NoticeOutcome::Rejected, "notice_busy"}); return; }
         notice.deadline_ = deadline;
         notice.timer_.expires_at(deadline);
         notice.timer_.async_wait([self = weak_from_this(), queued = std::weak_ptr<PendingWrite>(message)](const auto &ec)
