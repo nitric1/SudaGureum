@@ -132,7 +132,7 @@ def websocket_case(executable, directory, certs):
                 check(a.result("unknown")["error"]["code"] == "unknown_operation", "Missing typed operation error")
                 b.send_request("same-account")
                 check(b.result("same-account")["data"] == catalog["data"], "Session sockets saw different catalogs")
-                found = {(server["key"], channel["id"], channel["name"])
+                found = {(server["key"], channel["id"], channel["target"])
                          for server in catalog["data"]["servers"] for channel in channel_conversations(server)}
                 check((values["irc_server_name"], first_channel, "#dev") in found and
                       (other_server, second_channel, "#dev") in found and first_channel != second_channel and

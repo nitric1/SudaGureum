@@ -63,8 +63,11 @@ def add_profile(cookie, token, port, archive):
     status, headers, body = request("POST", "/server/add", fields, cookie)
     check(status == 303 and headers.get("Location") == "/servers", (status, body))
     with closing(connect_archive(archive)) as db:
-        key, desired = db.execute('SELECT serverName,desiredConnection FROM ServerProfile WHERE originalProfile=0').fetchone()
-        check(desired == 0 and not db.execute("SELECT 1 FROM Conversation WHERE serverName=? AND kind='channel'", (key,)).fetchone(),
+        (user, key, desired), = db.execute(
+            "SELECT userId,serverName,desiredConnection FROM ServerProfile WHERE originalProfile=0 AND host=? AND port=?",
+            (fields["host"], port))
+        check(desired == 0 and not db.execute(
+            "SELECT 1 FROM Conversation WHERE userId=? AND serverName=? AND kind='channel'", (user, key)).fetchone(),
               "New profile was enabled or inherited channels")
     return key
 
