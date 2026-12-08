@@ -34,7 +34,7 @@ namespace SudaGureum
                 WideCharToMultiByte(CP_ACP, 0, wbuf.data(), static_cast<int>(wbuf.size()), buf.data(), static_cast<int>(len), nullptr, nullptr);
                 std::cout.write(buf.data(), buf.size());
 #else
-                std::cout << boost::locale::conv::from_utf(formatted.str(), std::locale());
+                std::cout << boost::locale::conv::from_utf(formatted.data(), formatted.data() + formatted.size(), std::locale());
 #endif
                 std::cout.flush();
             }

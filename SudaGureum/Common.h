@@ -75,6 +75,7 @@
 #include <boost/archive/iterators/binary_from_base64.hpp>
 #include <boost/archive/iterators/transform_width.hpp>
 #include <boost/endian/conversion.hpp>
+#include <boost/locale/encoding.hpp>
 #include <boost/locale/encoding_utf.hpp>
 #include <boost/locale/generator.hpp>
 #include <boost/multi_index_container.hpp>
