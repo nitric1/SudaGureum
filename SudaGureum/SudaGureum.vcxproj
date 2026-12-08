@@ -118,7 +118,7 @@
       <PreprocessorDefinitions>WIN32;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <SDLCheck>true</SDLCheck>
       <PrecompiledHeaderFile>Common.h</PrecompiledHeaderFile>
-      <AdditionalOptions>/Zm200 /Bv /utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/Zm200 /Bv /utf-8 /bigobj %(AdditionalOptions)</AdditionalOptions>
       <LanguageStandard>stdcpp20</LanguageStandard>
     </ClCompile>
     <Link>
@@ -163,7 +163,7 @@
       <OmitFramePointers>true</OmitFramePointers>
       <PrecompiledHeaderFile>Common.h</PrecompiledHeaderFile>
       <InlineFunctionExpansion>AnySuitable</InlineFunctionExpansion>
-      <AdditionalOptions>/Zm200 /Bv /utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/Zm200 /Bv /utf-8 /bigobj %(AdditionalOptions)</AdditionalOptions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <LanguageStandard>stdcpp20</LanguageStandard>
     </ClCompile>
