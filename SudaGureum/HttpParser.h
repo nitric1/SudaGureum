@@ -51,14 +51,6 @@ namespace SudaGureum
         }
     };
 
-    static int HttpParserOnUrl(http_parser *, const char *, size_t);
-    static int HttpParserOnMessageBegin(http_parser *);
-    static int HttpParserOnHeaderField(http_parser *, const char *, size_t);
-    static int HttpParserOnHeaderValue(http_parser *, const char *, size_t);
-    static int HttpParserOnHeadersComplete(http_parser *);
-    static int HttpParserOnBody(http_parser *, const char *, size_t);
-    static int HttpParserOnMessageComplete(http_parser *);
-
     class HttpParser
     {
     public:
@@ -79,6 +71,7 @@ namespace SudaGureum
         bool completeRequest();
 
     private:
+        static const http_parser_settings settings_;
         http_parser parser_;
         std::function<bool (const HttpRequest &)> currentCallback_;
         HttpRequest request_;
@@ -86,13 +79,5 @@ namespace SudaGureum
         bool inMessage_ = false;
         std::string currentHeaderName_;
         std::string currentHeaderValue_;
-
-        friend int HttpParserOnUrl(http_parser *, const char *, size_t);
-        friend int HttpParserOnMessageBegin(http_parser *);
-        friend int HttpParserOnHeaderField(http_parser *, const char *, size_t);
-        friend int HttpParserOnHeaderValue(http_parser *, const char *, size_t);
-        friend int HttpParserOnHeadersComplete(http_parser *);
-        friend int HttpParserOnBody(http_parser *, const char *, size_t);
-        friend int HttpParserOnMessageComplete(http_parser *);
     };
 }

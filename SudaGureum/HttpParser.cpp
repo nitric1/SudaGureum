@@ -6,62 +6,45 @@
 
 namespace SudaGureum
 {
-    static int HttpParserOnMessageBegin(http_parser *parser)
+    const http_parser_settings HttpParser::settings_ =
     {
-        static_cast<HttpParser *>(parser->data)->inMessage_ = true;
-        return 0;
-    }
-
-    static int HttpParserOnUrl(http_parser *parser, const char *str, size_t length)
-    {
-        static_cast<HttpParser *>(parser->data)->appendTarget(str, length);
-        return 0;
-    }
-
-    static int HttpParserOnHeaderField(http_parser *parser, const char *str, size_t length)
-    {
-        static_cast<HttpParser *>(parser->data)->appendHeaderName(str, length);
-        return 0;
-    }
-
-    static int HttpParserOnHeaderValue(http_parser *parser, const char *str, size_t length)
-    {
-        static_cast<HttpParser *>(parser->data)->appendHeaderValue(str, length);
-        return 0;
-    }
-
-    static int HttpParserOnHeadersComplete(http_parser *parser)
-    {
-        static_cast<HttpParser *>(parser->data)->completeHeaders();
-        return 0;
-    }
-
-    static int HttpParserOnBody(http_parser *parser, const char *str, size_t length)
-    {
-        return !static_cast<HttpParser *>(parser->data)->appendBody(str, length);
-    }
-
-    static int HttpParserOnMessageComplete(http_parser *parser)
-    {
-        return !static_cast<HttpParser *>(parser->data)->completeRequest();
-    }
-
-    namespace
-    {
-        const http_parser_settings ParserSettings =
+        .on_message_begin = [](http_parser *parser)
         {
-            &HttpParserOnMessageBegin,
-            &HttpParserOnUrl, // on_url
-            nullptr, // on_status
-            &HttpParserOnHeaderField, // on_header_field
-            &HttpParserOnHeaderValue, // on_header_value
-            &HttpParserOnHeadersComplete, // on_headers_complete
-            &HttpParserOnBody, // on_body
-            &HttpParserOnMessageComplete, // on_message_complete
-            nullptr, // on_chunk_header
-            nullptr, // on_chunk_complete
-        };
-    }
+            static_cast<HttpParser *>(parser->data)->inMessage_ = true;
+            return 0;
+        },
+        .on_url = [](http_parser *parser, const char *str, size_t length)
+        {
+            static_cast<HttpParser *>(parser->data)->appendTarget(str, length);
+            return 0;
+        },
+        .on_status = nullptr,
+        .on_header_field = [](http_parser *parser, const char *str, size_t length)
+        {
+            static_cast<HttpParser *>(parser->data)->appendHeaderName(str, length);
+            return 0;
+        },
+        .on_header_value = [](http_parser *parser, const char *str, size_t length)
+        {
+            static_cast<HttpParser *>(parser->data)->appendHeaderValue(str, length);
+            return 0;
+        },
+        .on_headers_complete = [](http_parser *parser)
+        {
+            static_cast<HttpParser *>(parser->data)->completeHeaders();
+            return 0;
+        },
+        .on_body = [](http_parser *parser, const char *str, size_t length) -> int
+        {
+            return !static_cast<HttpParser *>(parser->data)->appendBody(str, length);
+        },
+        .on_message_complete = [](http_parser *parser) -> int
+        {
+            return !static_cast<HttpParser *>(parser->data)->completeRequest();
+        },
+        .on_chunk_header = nullptr,
+        .on_chunk_complete = nullptr,
+    };
 
     HttpParser::HttpParser()
         : calledHeaderValue_(false)
@@ -76,7 +59,7 @@ namespace SudaGureum
     {
         currentCallback_ = std::move(cb);
 
-        size_t parsed = http_parser_execute(&parser_, &ParserSettings, reinterpret_cast<const char *>(data.data()), data.size());
+        size_t parsed = http_parser_execute(&parser_, &settings_, reinterpret_cast<const char *>(data.data()), data.size());
 
         if(parser_.upgrade)
         {
