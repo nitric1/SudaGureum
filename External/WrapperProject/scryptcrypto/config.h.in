@@ -1,0 +1,2 @@
+#cmakedefine HAVE_MMAP 1
+#cmakedefine HAVE_POSIX_MEMALIGN 1
