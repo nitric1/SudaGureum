@@ -1,7 +1,7 @@
 ﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
-# Visual Studio Version 17
-VisualStudioVersion = 17.7.34031.279
+# Visual Studio Version 18
+VisualStudioVersion = 18.12.12412.261 stable
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "SudaGureum", "SudaGureum\SudaGureum.vcxproj", "{B16607EA-BBEA-4E25-853B-ECD733ADA18D}"
 	ProjectSection(ProjectDependencies) = postProject
@@ -31,42 +31,24 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "http-parser", "External\Wra
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
-		Debug|Win32 = Debug|Win32
 		Debug|x64 = Debug|x64
-		Release|Win32 = Release|Win32
 		Release|x64 = Release|x64
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
-		{B16607EA-BBEA-4E25-853B-ECD733ADA18D}.Debug|Win32.ActiveCfg = Debug|Win32
-		{B16607EA-BBEA-4E25-853B-ECD733ADA18D}.Debug|Win32.Build.0 = Debug|Win32
 		{B16607EA-BBEA-4E25-853B-ECD733ADA18D}.Debug|x64.ActiveCfg = Debug|x64
 		{B16607EA-BBEA-4E25-853B-ECD733ADA18D}.Debug|x64.Build.0 = Debug|x64
-		{B16607EA-BBEA-4E25-853B-ECD733ADA18D}.Release|Win32.ActiveCfg = Release|Win32
-		{B16607EA-BBEA-4E25-853B-ECD733ADA18D}.Release|Win32.Build.0 = Release|Win32
 		{B16607EA-BBEA-4E25-853B-ECD733ADA18D}.Release|x64.ActiveCfg = Release|x64
 		{B16607EA-BBEA-4E25-853B-ECD733ADA18D}.Release|x64.Build.0 = Release|x64
-		{3E7A43E2-D2C0-4B49-BC93-AC4A4AAFFCA9}.Debug|Win32.ActiveCfg = Debug|Win32
-		{3E7A43E2-D2C0-4B49-BC93-AC4A4AAFFCA9}.Debug|Win32.Build.0 = Debug|Win32
 		{3E7A43E2-D2C0-4B49-BC93-AC4A4AAFFCA9}.Debug|x64.ActiveCfg = Debug|x64
 		{3E7A43E2-D2C0-4B49-BC93-AC4A4AAFFCA9}.Debug|x64.Build.0 = Debug|x64
-		{3E7A43E2-D2C0-4B49-BC93-AC4A4AAFFCA9}.Release|Win32.ActiveCfg = Release|Win32
-		{3E7A43E2-D2C0-4B49-BC93-AC4A4AAFFCA9}.Release|Win32.Build.0 = Release|Win32
 		{3E7A43E2-D2C0-4B49-BC93-AC4A4AAFFCA9}.Release|x64.ActiveCfg = Release|x64
 		{3E7A43E2-D2C0-4B49-BC93-AC4A4AAFFCA9}.Release|x64.Build.0 = Release|x64
-		{C2BF3A1A-303A-45D9-8399-2E702CF36370}.Debug|Win32.ActiveCfg = Debug|Win32
-		{C2BF3A1A-303A-45D9-8399-2E702CF36370}.Debug|Win32.Build.0 = Debug|Win32
 		{C2BF3A1A-303A-45D9-8399-2E702CF36370}.Debug|x64.ActiveCfg = Debug|x64
 		{C2BF3A1A-303A-45D9-8399-2E702CF36370}.Debug|x64.Build.0 = Debug|x64
-		{C2BF3A1A-303A-45D9-8399-2E702CF36370}.Release|Win32.ActiveCfg = Release|Win32
-		{C2BF3A1A-303A-45D9-8399-2E702CF36370}.Release|Win32.Build.0 = Release|Win32
 		{C2BF3A1A-303A-45D9-8399-2E702CF36370}.Release|x64.ActiveCfg = Release|x64
 		{C2BF3A1A-303A-45D9-8399-2E702CF36370}.Release|x64.Build.0 = Release|x64
-		{91F31986-FD5D-4601-8BDC-1CDC8FD113BB}.Debug|Win32.ActiveCfg = Debug|Win32
-		{91F31986-FD5D-4601-8BDC-1CDC8FD113BB}.Debug|Win32.Build.0 = Debug|Win32
 		{91F31986-FD5D-4601-8BDC-1CDC8FD113BB}.Debug|x64.ActiveCfg = Debug|x64
 		{91F31986-FD5D-4601-8BDC-1CDC8FD113BB}.Debug|x64.Build.0 = Debug|x64
-		{91F31986-FD5D-4601-8BDC-1CDC8FD113BB}.Release|Win32.ActiveCfg = Release|Win32
-		{91F31986-FD5D-4601-8BDC-1CDC8FD113BB}.Release|Win32.Build.0 = Release|Win32
 		{91F31986-FD5D-4601-8BDC-1CDC8FD113BB}.Release|x64.ActiveCfg = Release|x64
 		{91F31986-FD5D-4601-8BDC-1CDC8FD113BB}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
