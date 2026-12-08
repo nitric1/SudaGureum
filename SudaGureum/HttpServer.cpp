@@ -356,7 +356,7 @@ namespace SudaGureum
         });
     }
 
-    void HttpConnection::handleWrite(const std::error_code &ec, size_t bytesTransferred)
+    void HttpConnection::handleWrite(const std::error_code &ec, size_t)
     {
         --pendingWrites_;
         if(ec)
@@ -480,7 +480,7 @@ namespace SudaGureum
         return true;
     }
 
-    std::string HttpServer::handleGetPassword(size_t maxLength, asio::ssl::context::password_purpose purpose)
+    std::string HttpServer::handleGetPassword(size_t, asio::ssl::context::password_purpose)
     {
         return Configure::instance().get("ssl_certificate_password").value_or("");
     }

@@ -16,7 +16,8 @@ namespace SudaGureum
         struct NotifyConversation
         {
             User &user;
-            std::string server, channel;
+            std::string server;
+            std::string channel{};
             ~NotifyConversation() { try { user.publishChannelConversation(server, channel); } catch(...) {} }
         };
         struct NotifyStoredConversation
@@ -127,7 +128,7 @@ namespace SudaGureum
         if(displayName == server->displayName_) return;
         validateServerDisplayName(displayName);
         ArchiveDB::instance().renameServer(userId_, server->name_, displayName);
-        const auto modified = servers_.modify(server, [&displayName](Server &profile) { profile.displayName_.swap(displayName); });
+        [[maybe_unused]] const auto modified = servers_.modify(server, [&displayName](Server &profile) { profile.displayName_.swap(displayName); });
         assert(modified);
     }
 
@@ -332,7 +333,7 @@ namespace SudaGureum
                 auto editRevision = newOpaqueToken();
                 const auto client = server->ircClient_.lock();
                 ArchiveDB::instance().editServer(self->userId_, profile);
-                const auto modified = self->servers_.modify(server, [&](Server &value)
+                [[maybe_unused]] const auto modified = self->servers_.modify(server, [&](Server &value)
                 {
                     static_cast<UserServerInfo &>(value) = std::move(profile);
                     value.editRevision_.swap(editRevision);
@@ -798,7 +799,7 @@ namespace SudaGureum
                 info.nicknames_, info.ssl_, info.connectionOptions_,
                 std::bind(&User::onIrcClientCreate, this, std::placeholders::_1));
             std::lock_guard<std::mutex> lock(serversLock_);
-            const auto res = servers_.modify(servers_.find(info.name_), [&client](Server &server) { server.ircClient_ = client; });
+            [[maybe_unused]] const auto res = servers_.modify(servers_.find(info.name_), [&client](Server &server) { server.ircClient_ = client; });
             assert(res);
         }
     }

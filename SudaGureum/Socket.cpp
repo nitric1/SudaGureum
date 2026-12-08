@@ -14,7 +14,7 @@ namespace SudaGureum
     {
     }
 
-    void TcpSocket::asyncHandshakeAsServer(std::function<void (const std::error_code &)> handler)
+    void TcpSocket::asyncHandshakeAsServer(std::function<void (const std::error_code &)>)
     {
         throw(std::logic_error("asyncHandshakeAsServer is not implemented in TcpSocket"));
     }

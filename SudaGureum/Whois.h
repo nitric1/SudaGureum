@@ -15,8 +15,8 @@ namespace SudaGureum
         struct Result
         {
             std::string error_;
-            std::string nickname_, username_, hostname_, realname_;
-            std::optional<std::string> server_, account_, away_;
+            std::string nickname_{}, username_{}, hostname_{}, realname_{};
+            std::optional<std::string> server_{}, account_{}, away_{};
             std::string json() const;
         };
         struct Reply { bool private_ = false; std::optional<Result> result_; bool redact_ = false; };

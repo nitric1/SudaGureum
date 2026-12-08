@@ -43,7 +43,6 @@ namespace SudaGureum
             const auto conversation = resolveJsonConversation(*user, request.queries_, response);
             if(!conversation) return true;
             const auto &server = conversation->server_;
-            const auto &channel = conversation->record_.target_;
             rapidjson::StringBuffer buffer;
             rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
             json.StartObject();

@@ -151,7 +151,7 @@ namespace SudaGureum
             bool sendAvailable_;
             std::string feedback_;
             uint64_t sendRevision_;
-            std::string joinToken_, membershipRevision_;
+            std::string joinToken_{}, membershipRevision_{};
         };
         ConversationState conversationState(const std::string &serverName, int64_t conversationId);
 

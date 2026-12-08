@@ -8,7 +8,8 @@
 
 namespace SQLite // SQLiteCpp custom function implementation
 {
-    void assertion_failed(const char *file, const int line, const char *func, const char *expr, const char *message)
+    void assertion_failed([[maybe_unused]] const char *file, [[maybe_unused]] int line,
+        [[maybe_unused]] const char *func, [[maybe_unused]] const char *expr, [[maybe_unused]] const char *message)
     {
 #ifdef _DEBUG
         auto &log = SudaGureum::Log::instance();

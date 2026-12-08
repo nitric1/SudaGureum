@@ -73,7 +73,7 @@ namespace SudaGureum
         UnreadSnapshot unread_;
         MentionSnapshot mentions_;
         int64_t mentionThrough_ = 0;
-        std::vector<ConversationRecord> catalog_;
+        std::vector<ConversationRecord> catalog_{};
     };
 
     struct MentionChanges
@@ -93,9 +93,9 @@ namespace SudaGureum
         std::string id_;
         std::string text_;
         State state_ = Pending;
-        std::string nickname_;
-        std::optional<int64_t> archiveId_;
-        std::string error_;
+        std::string nickname_{};
+        std::optional<int64_t> archiveId_{};
+        std::string error_{};
     };
 
     struct SubmissionReservation
@@ -174,9 +174,9 @@ namespace SudaGureum
         LogType logType_;
         std::string message_;
         int64_t id_ = 0;
-        std::optional<Submission::State> sendState_;
-        std::string sendError_;
-        std::string submissionId_;
+        std::optional<Submission::State> sendState_{};
+        std::string sendError_{};
+        std::string submissionId_{};
         bool incoming_ = true;
         bool mention_ = false;
     };

@@ -36,9 +36,9 @@ namespace SudaGureum
             enum State { Stopped, Connecting, Connected, WaitingToRetry, NeedsAttention };
             State state_ = Stopped;
             std::string diagnostic_;
-            std::string retryToken_;
-            std::string attempt_; // Ready attempt identity for dispatch guards; never an authorization token.
-            std::optional<std::string> channelTypes_;
+            std::string retryToken_{};
+            std::string attempt_{}; // Ready attempt identity for dispatch guards; never an authorization token.
+            std::optional<std::string> channelTypes_{};
         };
         ConnectionInfo connectionInfo() const;
         struct PeerAvailability
@@ -149,12 +149,12 @@ namespace SudaGureum
             std::weak_ptr<IrcClient> ircClient_;
             std::string command_;
             std::string text_;
-            std::vector<std::string> params_;
-            std::string label_;
+            std::vector<std::string> params_{};
+            std::string label_{};
             bool attributed_ = false;
-            std::string rejectedSubmission_;
+            std::string rejectedSubmission_{};
             int64_t rejectedChannelId_ = 0;
-            std::string target_;
+            std::string target_{};
         };
 
         struct JoinChannelArgs
@@ -162,7 +162,7 @@ namespace SudaGureum
             std::weak_ptr<IrcClient> ircClient_;
             std::string channel_;
             std::string nickname_; // empty if self
-            std::string attempt_;
+            std::string attempt_{};
             uint64_t membership_ = 0;
         };
 
@@ -222,7 +222,7 @@ namespace SudaGureum
             bool ownIdentity_ = false;
             std::string label_; // Resolved negotiated label/BATCH identity on own echoes only.
             bool labeled_ = false;
-            std::string echoSubmission_;
+            std::string echoSubmission_{};
             int64_t echoConversationId_ = 0;
         };
 
@@ -269,8 +269,8 @@ namespace SudaGureum
         {
             NoticeOutcome outcome_;
             const char *error_ = nullptr;
-            std::string sender_, target_, caseMapping_;
-            std::optional<int64_t> channel_;
+            std::string sender_{}, target_{}, caseMapping_{};
+            std::optional<int64_t> channel_{};
         };
         // Runs on the IRC worker. Authorization and saved channel resolution run again at dispatch.
         void submitNotice(std::string target, std::string text, std::string attempt, Whois::Clock::time_point deadline,

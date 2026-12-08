@@ -155,8 +155,8 @@ namespace SudaGureum
 
     std::string generateHttpDateTime(time_t time)
     {
-        struct tm t = {0,};
-#ifdef _MSC_VER
+        struct tm t{};
+#ifdef _WIN32
         if(gmtime_s(&t, &time) != 0)
         {
             return {};

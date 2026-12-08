@@ -136,6 +136,9 @@ namespace SudaGureum
         {
             switch(state_)
             {
+            case State::Error:
+                return false;
+
             case State::None:
                 if(ch == '\r' || ch == '\n')
                 {

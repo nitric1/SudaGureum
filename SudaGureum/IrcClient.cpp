@@ -351,6 +351,7 @@ namespace SudaGureum
         : pool_(pool)
         , connectionId_(connectionId)
         , ioc_(pool.ioc_)
+        , responseTimer_(ioc_)
         , inWrite_(false)
         , nicknamePrefixMap_(DefaultNicknamePrefixMap)
         , connectBeginning_(false)
@@ -360,7 +361,6 @@ namespace SudaGureum
         , closed_(true)
         , closeTimer_(ioc_)
         , retryTimer_(ioc_)
-        , responseTimer_(ioc_)
     {
     }
 

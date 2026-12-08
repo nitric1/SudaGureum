@@ -62,7 +62,8 @@ namespace SudaGureum
 
     WebSocketConnection::WebSocketConnection(asio::strand<asio::io_context::executor_type> strand,
         std::shared_ptr<BufferedWriterSocketBase> socket, UserSession session)
-        : strand_(std::move(strand)), socket_(std::move(socket)), session_(std::move(session)), closeTimer_(strand_), membersCursorTimer_(strand_), whoisTimer_(strand_) {}
+        : strand_(std::move(strand)), socket_(std::move(socket)), session_(std::move(session)),
+          membersCursorTimer_(strand_), whoisTimer_(strand_), closeTimer_(strand_) {}
 
     WebSocketConnection::~WebSocketConnection()
     {
