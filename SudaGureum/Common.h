@@ -95,7 +95,7 @@ using std::max; using std::min;
 
 #include <asio.hpp>
 #include <asio/ssl.hpp>
-#include <External/Mustache/mustache.hpp>
+#include <Mustache/mustache.hpp>
 #include <http-parser/http_parser.h>
 #include <openssl/sha.h>
 #include <openssl/tls1.h>

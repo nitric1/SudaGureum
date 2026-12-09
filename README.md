@@ -4,6 +4,8 @@ SudaGureum runs on your own server and stays connected to IRC networks so you ca
 
 ## Setup
 
+Before building from a Git checkout, run `git submodule update --init --recursive` to fetch the pinned dependencies.
+
 Copy [SudaGureum.conf.example](SudaGureum.conf.example) to a local configuration file. Configure the IRC server, TLS, nickname and channel, the local `user_id`, HTTPS certificate and private key, and writable data and log directories. Relative paths are resolved from the process working directory.
 
 Set `web_path` to this release's web resource directory, such as `web_path=./Web` when starting from the repository root. Absolute paths work from any working directory; relative paths use the process working directory, independently of the executable and configuration locations. Deploy the `templates/` and `static/` subdirectories together. Both Visual Studio and CMake builds read these files in place at startup and validate required template syntax, UTF-8 text and named partials before opening network workers. Restart the service after editing them. When upgrading from 0.5, add `web_path` to the existing configuration and deploy the matching `Web` directory. Account setup does not require web resources.
