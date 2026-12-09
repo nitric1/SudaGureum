@@ -53,7 +53,7 @@ int main(int argc, char **argv)
         message.set("outcome", outcome);
         row = templates.render("history_row", message);
         check(row.find("<em>* 닉&lt;&amp;&quot;&apos;</em>") != row.npos &&
-            row.find("unsafe\" hidden></p>") != row.npos, "Empty action or successful outcome visibility changed");
+            row.find("role=\"status\" hidden></p>") != row.npos, "Empty action or successful outcome visibility changed");
 
         TemplateData gap("gap_id", "42");
         gap.set("stopped_at", "2026-12-01 00:00:00 UTC");
